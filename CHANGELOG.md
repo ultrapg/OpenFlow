@@ -2,6 +2,15 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.24.0] - 2026-12-05
+
+### Added
+- **Experimental Nemotron 3.5 Live Mode (`core/speech/NemotronFbankExtractor`, `NemotronStreamingRecognizer`, `NemotronLiveDictationSession`, `SmartPipeline`):**
+  - Added support for **NVIDIA Nemotron 3.5 ASR Streaming 0.6B INT8 (`560ms`, ONNX, `651 MB` / `682,215,356` bytes)** running strictly **CPU-only** (`addCPU(true)`) via the bundled `onnxruntime-android:1.20.0` runtime with **text formatting strictly off**.
+  - Implemented pure Kotlin/JVM 128-bin Librosa Slaney log-mel feature extraction (`16 kHz`, `400/160` windowing, `512` FFT, periodic Hann, `0.97` pre-emphasis, `snipEdges = false` reflection padding, `2^-24` log guard) and greedy RNN-T decoding with dynamic tensor I/O binding, NeMo `vocab_size` blank handling, language-tag filtering, and refcounted session lifecycle.
+  - Added atomic live PCM draining (`AudioRecordingController.drainLivePcmSamples()`) with preserved stop-flush HAL grace windows, live partial transcript preview inside the floating recording pill (`BubbleOverlayComponent`), and single unformatted full-text paste on Stop (`FloatingBubbleService`).
+  - Added resumable HTTP Range downloads with pinned SHA-256 checksums (`ModelDownloadManager`), Settings toggle card with auto-language option, Resource Summary / bypass indicators, and Storage Management cleanup (`SpeechRecognitionSettingsSection`), plus unit tests in `NemotronStreamingTest`.
+
 ## [2.23.1] - 2026-11-19
 
 ### Changed

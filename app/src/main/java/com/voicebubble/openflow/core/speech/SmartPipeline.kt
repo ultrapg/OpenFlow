@@ -244,7 +244,9 @@ data class PipelineStatus(
             phase == PipelinePhase.STANDBY_EVICTED ||
             modelStates[DesertAntModel.VOZ] == ModelLoadState.LOADED ||
             modelStates[DesertAntModel.VOZ] == ModelLoadState.REMOTE ||
-            modelStates[DesertAntModel.VOZ] == ModelLoadState.ACTIVE
+            modelStates[DesertAntModel.VOZ] == ModelLoadState.ACTIVE ||
+            modelStates[DesertAntModel.NEMOTRON_3_5_INT8] == ModelLoadState.LOADED ||
+            modelStates[DesertAntModel.NEMOTRON_3_5_INT8] == ModelLoadState.ACTIVE
 }
 
 /**
@@ -375,6 +377,10 @@ class SmartPipeline(
     private var gemmaProcessor: GemmaTextProcessor? = null
     @Volatile
     private var loadedLlmChoice: LlmModelChoice? = null
+    @Volatile
+    private var nemotronRecognizer: NemotronStreamingRecognizer? = null
+    @Volatile
+    private var isNemotronSessionActive: Boolean = false
 
     private var vozWarmedUp: Boolean = false
     private var earWarmedUp: Boolean = false
@@ -388,16 +394,20 @@ class SmartPipeline(
     val isVozReady: Boolean
         get() = settings.isRemoteVozActive || voz != null
 
+    /** `true` when Nemotron 3.5 CPU streaming ONNX sessions are loaded in RAM (lock-free check). */
+    val isNemotronReady: Boolean
+        get() = nemotronRecognizer != null
+
     /** `true` if inference is running OR a real audio chunk / stop-tap is queued at [pipelineMutex]. */
     val hasPendingOrActiveInference: Boolean
-        get() = isTranscribing || pendingInferenceRequests.get() > 0
+        get() = isTranscribing || isNemotronSessionActive || pendingInferenceRequests.get() > 0
 
     /**
-     * `true` whenever audio transcription (`Ear` / `Voz`) or post-processing (`Punct` / on-device LLM)
+     * `true` whenever audio transcription (`Ear` / `Voz` / `Nemotron`) or post-processing (`Punct` / on-device LLM)
      * is actively executing or queued to execute immediately.
      */
     val isActivelyProcessing: Boolean
-        get() = isTranscribing || pendingInferenceRequests.get() > 0
+        get() = isTranscribing || isNemotronSessionActive || pendingInferenceRequests.get() > 0
 
     private val _pipelineStatus = MutableStateFlow(
         PipelineStatus(
@@ -461,6 +471,82 @@ class SmartPipeline(
     suspend fun initialize(warmUp: Boolean = true, forceReload: Boolean = false): Boolean = withContext(Dispatchers.Default) {
         pipelineMutex.withLock {
             val currentSettings = settings
+            if (currentSettings.nemotronLiveModeEnabled) {
+                val nemotronAlreadyReady = !forceReload && nemotronRecognizer != null &&
+                    ear == null && punctRestorer == null && gemmaProcessor == null && voz == null
+                if (nemotronAlreadyReady) {
+                    val msg = readyStatusMessageLocked(currentSettings)
+                    updateStatusSnapshot(
+                        activeSettings = currentSettings,
+                        phaseOverride = PipelinePhase.READY,
+                        messageOverride = msg
+                    )
+                    resetIdleEvictionTimerLocked()
+                    return@withLock true
+                }
+
+                val startMs = SystemClock.elapsedRealtime()
+                if (startupPrepJob.isActive) {
+                    startupPrepJob.join()
+                }
+                closeEarLocked()
+                closePunctLocked()
+                closeGemmaLocked()
+                closeVozLocked()
+
+                updateStatusSnapshot(
+                    activeSettings = currentSettings,
+                    phaseOverride = PipelinePhase.LOADING,
+                    messageOverride = "Loading Nemotron 3.5 (CPU)..."
+                )
+
+                val nemotronDownloaded = DesertAntModelStorage.isModelDownloaded(
+                    appContext,
+                    DesertAntModel.NEMOTRON_3_5_INT8
+                )
+                val ready = if (nemotronDownloaded) {
+                    try {
+                        if (forceReload && nemotronRecognizer != null) {
+                            closeNemotronLocked()
+                        }
+                        ensureNemotronLocked(currentSettings)
+                        true
+                    } catch (t: Throwable) {
+                        DebugLogManager.logError(TAG, "Failed to load Nemotron 3.5", t)
+                        closeNemotronLocked()
+                        false
+                    }
+                } else {
+                    false
+                }
+
+                appliedSettingsSnapshot = currentSettings
+                resetIdleEvictionTimerLocked()
+                val elapsedMs = SystemClock.elapsedRealtime() - startMs
+                val finalPhase = when {
+                    ready -> PipelinePhase.READY
+                    !nemotronDownloaded -> PipelinePhase.UNINITIALIZED
+                    else -> PipelinePhase.ERROR
+                }
+                val finalMsg = when (finalPhase) {
+                    PipelinePhase.READY -> readyStatusMessageLocked(currentSettings)
+                    PipelinePhase.UNINITIALIZED -> "Nemotron 3.5 not downloaded yet"
+                    else -> "Failed to load Nemotron 3.5 speech model"
+                }
+                _pipelineStatus.value = _pipelineStatus.value.copy(
+                    lastWarmupMs = if (ready) elapsedMs else _pipelineStatus.value.lastWarmupMs
+                )
+                updateStatusSnapshot(
+                    activeSettings = currentSettings,
+                    phaseOverride = finalPhase,
+                    messageOverride = finalMsg
+                )
+                return@withLock ready
+            }
+
+            if (nemotronRecognizer != null) {
+                closeNemotronLocked()
+            }
             val accelUnchanged = appliedAccelerator == currentSettings.hardwareAccelerator
             val alreadyReady = !forceReload &&
                 accelUnchanged &&
@@ -603,6 +689,50 @@ class SmartPipeline(
             pipelineMutex.withLock {
                 if (!isRecordingActive || hasPendingOrActiveInference) return@withLock
                 val activeSnap = settings
+                if (activeSnap.nemotronLiveModeEnabled) {
+                    closeEarLocked()
+                    closePunctLocked()
+                    closeGemmaLocked()
+                    closeVozLocked()
+                    if (!DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.NEMOTRON_3_5_INT8)) {
+                        updateStatusSnapshot(
+                            activeSettings = activeSnap,
+                            phaseOverride = PipelinePhase.UNINITIALIZED,
+                            messageOverride = "Nemotron 3.5 not downloaded yet"
+                        )
+                        return@withLock
+                    }
+                    if (nemotronRecognizer == null) {
+                        updateStatusSnapshot(
+                            activeSettings = activeSnap,
+                            phaseOverride = PipelinePhase.LOADING,
+                            messageOverride = "Loading Nemotron 3.5 (CPU)..."
+                        )
+                        try {
+                            ensureNemotronLocked(activeSnap)
+                        } catch (t: Throwable) {
+                            DebugLogManager.logError(TAG, "Failed to load Nemotron 3.5 on tap", t)
+                            closeNemotronLocked()
+                            updateStatusSnapshot(
+                                activeSettings = activeSnap,
+                                phaseOverride = PipelinePhase.ERROR,
+                                messageOverride = "Failed to load Nemotron 3.5 speech model"
+                            )
+                            return@withLock
+                        }
+                    }
+                    appliedSettingsSnapshot = activeSnap
+                    updateStatusSnapshot(
+                        activeSettings = activeSnap,
+                        phaseOverride = PipelinePhase.READY,
+                        messageOverride = readyStatusMessageLocked(activeSnap)
+                    )
+                    return@withLock
+                }
+
+                if (nemotronRecognizer != null) {
+                    closeNemotronLocked()
+                }
                 if (!activeSnap.isRemoteVozActive &&
                     !DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)
                 ) {
@@ -713,6 +843,7 @@ class SmartPipeline(
     fun preparePostProcessorWhileRecordingAsync(initialDelayMs: Long = 0L) {
         if (!isRecordingActive || hasPendingOrActiveInference) return
         val quickSettings = settings
+        if (quickSettings.nemotronLiveModeEnabled) return
         /* GEMINI_NANO_DISABLED
         if (quickSettings.isGeminiNanoEnabled) {
             GeminiNanoManager.refreshStatusesAsync(force = false)
@@ -969,6 +1100,102 @@ class SmartPipeline(
     }
 
     /**
+     * Loads `Nemotron 3.5 INT8 (560ms)` strictly CPU-only (releasing `Voz`, `Ear`, `Punct`, and any LLM)
+     * and opens a stateful streaming session for live dictation with text formatting OFF.
+     */
+    suspend fun acquireNemotronLiveSession(
+        onStageProgress: ((String) -> Unit)? = null,
+        onProgress: ((ProcessingProgress) -> Unit)? = null
+    ): NemotronStreamingRecognizer.NemotronLiveSession = withContext(Dispatchers.Default) {
+        pendingInferenceRequests.incrementAndGet()
+        try {
+            pipelineMutex.withLock {
+                idleEvictionJob?.cancel()
+                idleEvictionJob = null
+                llmIdleEvictionJob?.cancel()
+                llmIdleEvictionJob = null
+                promptPrewarmJob?.cancel()
+                promptPrewarmJob = null
+
+                val snap = settings
+                closeEarLocked()
+                closePunctLocked()
+                closeGemmaLocked()
+                closeVozLocked()
+
+                val recognizer = nemotronRecognizer ?: run {
+                    onStageProgress?.invoke("Loading Nemotron")
+                    onProgress?.invoke(
+                        ProcessingProgress(
+                            label = "Loading Nemotron",
+                            stage = ProcessingStageKind.LOADING_MODEL
+                        )
+                    )
+                    updateSingleModelStateLocked(
+                        activeSettings = snap,
+                        model = DesertAntModel.NEMOTRON_3_5_INT8,
+                        state = ModelLoadState.LOADING,
+                        message = "Loading Nemotron 3.5 (CPU)..."
+                    )
+                    ensureNemotronLocked(snap)
+                }
+
+                val languageCode = if (snap.nemotronAutoLanguage) null else snap.preferredLanguage
+                val session = recognizer.openSession(
+                    languageCode = languageCode,
+                    autoLanguage = snap.nemotronAutoLanguage
+                )
+                isNemotronSessionActive = true
+                setModelActiveStatusLocked(
+                    activeSettings = snap,
+                    model = DesertAntModel.NEMOTRON_3_5_INT8,
+                    message = "Streaming live with Nemotron 3.5 (CPU • formatting off)..."
+                )
+                session
+            }
+        } finally {
+            pendingInferenceRequests.decrementAndGet()
+        }
+    }
+
+    /**
+     * Closes an active Nemotron live streaming session, records latency telemetry, and applies
+     * the configured idle auto-unload policy.
+     */
+    suspend fun releaseNemotronLiveSession(
+        session: NemotronStreamingRecognizer.NemotronLiveSession?,
+        audioDurationMs: Long,
+        inferenceDurationMs: Long
+    ) = withContext(Dispatchers.Default) {
+        runCatching { session?.close() }
+        pipelineMutex.withLock {
+            isNemotronSessionActive = false
+            val snap = settings
+            if (audioDurationMs > 0L) {
+                _pipelineStatus.value = _pipelineStatus.value.copy(
+                    lastAudioDurationMs = audioDurationMs,
+                    lastInferenceMs = inferenceDurationMs.coerceAtLeast(1L)
+                )
+            }
+            if (!isRecordingActive && snap.modelAutoUnloadMinutes == ModelSettings.AUTO_UNLOAD_IMMEDIATELY) {
+                evictAllModelsLocked(snap, "immediate auto-unload after Nemotron live dictation")
+            } else {
+                val ready = if (snap.nemotronLiveModeEnabled) {
+                    nemotronRecognizer != null
+                } else {
+                    snap.isRemoteVozActive || voz != null
+                }
+                updateStatusSnapshot(
+                    activeSettings = snap,
+                    phaseOverride = if (ready) PipelinePhase.READY else PipelinePhase.UNINITIALIZED,
+                    messageOverride = if (ready) readyStatusMessageLocked(snap) else standbyStatusMessageLocked(snap)
+                )
+                resetIdleEvictionTimerLocked()
+            }
+        }
+    }
+
+    /**
      * Finalizes a live-streaming dictation session: clears [isRecordingActive] and either unloads
      * all models immediately (when `modelAutoUnloadMinutes == 0`) or starts the configured idle timer.
      */
@@ -1072,6 +1299,8 @@ class SmartPipeline(
 
             val accelChanged = appliedAccelerator != null && appliedAccelerator != snapshot.hardwareAccelerator
             val modelSelectionUnchanged = appliedSettingsSnapshot != null &&
+                appliedSettingsSnapshot?.nemotronLiveModeEnabled == snapshot.nemotronLiveModeEnabled &&
+                appliedSettingsSnapshot?.nemotronAutoLanguage == snapshot.nemotronAutoLanguage &&
                 appliedSettingsSnapshot?.earEnabled == snapshot.earEnabled &&
                 appliedSettingsSnapshot?.punctEnabled == snapshot.punctEnabled &&
                 appliedSettingsSnapshot?.gemmaEnabled == snapshot.gemmaEnabled &&
@@ -1084,6 +1313,54 @@ class SmartPipeline(
                 appliedSettingsSnapshot?.isRemoteVozActive == snapshot.isRemoteVozActive &&
                 appliedSettingsSnapshot?.isRemoteEarActive == snapshot.isRemoteEarActive &&
                 appliedSettingsSnapshot?.hardwareAccelerator == snapshot.hardwareAccelerator
+            if (snapshot.nemotronLiveModeEnabled) {
+                if (modelSelectionUnchanged && areEnabledModelsReadyOrStandbyLocked(snapshot)) {
+                    appliedSettingsSnapshot = snapshot
+                    val ready = nemotronRecognizer != null
+                    updateStatusSnapshot(
+                        activeSettings = snapshot,
+                        phaseOverride = if (ready) PipelinePhase.READY else PipelinePhase.UNINITIALIZED,
+                        messageOverride = if (ready) readyStatusMessageLocked(snapshot) else standbyStatusMessageLocked(snapshot)
+                    )
+                    resetIdleEvictionTimerLocked()
+                    return@withLock
+                }
+                closeEarLocked()
+                closePunctLocked()
+                closeGemmaLocked()
+                closeVozLocked()
+                val nemotronDownloaded = DesertAntModelStorage.isModelDownloaded(
+                    appContext,
+                    DesertAntModel.NEMOTRON_3_5_INT8
+                )
+                if (nemotronDownloaded && nemotronRecognizer == null) {
+                    updateStatusSnapshot(
+                        activeSettings = snapshot,
+                        phaseOverride = PipelinePhase.LOADING,
+                        messageOverride = "Loading Nemotron 3.5 (CPU)..."
+                    )
+                    try {
+                        ensureNemotronLocked(snapshot)
+                    } catch (t: Throwable) {
+                        DebugLogManager.logError(TAG, "reloadSettings Nemotron load failed", t)
+                        closeNemotronLocked()
+                    }
+                }
+                appliedSettingsSnapshot = snapshot
+                resetIdleEvictionTimerLocked()
+                val ready = nemotronRecognizer != null
+                updateStatusSnapshot(
+                    activeSettings = snapshot,
+                    phaseOverride = if (ready) PipelinePhase.READY else PipelinePhase.UNINITIALIZED,
+                    messageOverride = if (ready) readyStatusMessageLocked(snapshot) else standbyStatusMessageLocked(snapshot)
+                )
+                return@withLock
+            }
+
+            if (nemotronRecognizer != null) {
+                closeNemotronLocked()
+            }
+
             if (!accelChanged &&
                 modelSelectionUnchanged &&
                 (snapshot.isRemoteVozActive || voz != null) &&
@@ -1974,7 +2251,7 @@ class SmartPipeline(
      */
     suspend fun evictAllModels(reason: String = "idle timeout") = withContext(Dispatchers.Default) {
         pipelineMutex.withLock {
-            if (!isTranscribing && !isRecordingActive && hasAnyLoadedModelLocked()) {
+            if (!isTranscribing && !isRecordingActive && !isNemotronSessionActive && hasAnyLoadedModelLocked()) {
                 evictAllModelsLocked(settings, reason)
             }
         }
@@ -1986,7 +2263,7 @@ class SmartPipeline(
      */
     suspend fun unloadModelForDeletion(model: DesertAntModel): Boolean = withContext(Dispatchers.Default) {
         pipelineMutex.withLock {
-            if (isTranscribing || isRecordingActive) {
+            if (isTranscribing || isRecordingActive || isNemotronSessionActive) {
                 return@withLock false
             }
             var closedAny = false
@@ -2001,6 +2278,10 @@ class SmartPipeline(
                 }
                 model == DesertAntModel.PUNCT && punctRestorer != null -> {
                     closePunctLocked()
+                    closedAny = true
+                }
+                model == DesertAntModel.NEMOTRON_3_5_INT8 && nemotronRecognizer != null -> {
+                    closeNemotronLocked()
                     closedAny = true
                 }
                 model.isLlmModel && gemmaProcessor != null && loadedLlmChoice?.desertAntModel == model -> {
@@ -2056,10 +2337,10 @@ class SmartPipeline(
      */
     suspend fun evictOptionalModels() = withContext(Dispatchers.Default) {
         pipelineMutex.withLock {
-            if (!isTranscribing) {
+            if (!isTranscribing && !isNemotronSessionActive) {
                 llmIdleEvictionJob?.cancel()
                 llmIdleEvictionJob = null
-                Log.i(TAG, "Evicting optional models (Ear, Punct, LLM) to free native RAM; keeping Voz resident.")
+                Log.i(TAG, "Evicting optional models (Ear, Punct, LLM) to free native RAM; keeping primary STT resident.")
                 DebugLogManager.logInfo(TAG, "Evicting optional models (Ear, Punct, LLM) from native RAM", includeMemory = true)
                 closeEarLocked()
                 closePunctLocked()
@@ -2068,8 +2349,16 @@ class SmartPipeline(
                 val snap = settings
                 updateStatusSnapshot(
                     activeSettings = snap,
-                    phaseOverride = if (voz != null) PipelinePhase.STANDBY_EVICTED else PipelinePhase.UNINITIALIZED,
-                    messageOverride = "Voz loaded in RAM • Optional models on dynamic standby"
+                    phaseOverride = when {
+                        voz != null -> PipelinePhase.STANDBY_EVICTED
+                        snap.nemotronLiveModeEnabled && nemotronRecognizer != null -> PipelinePhase.READY
+                        else -> PipelinePhase.UNINITIALIZED
+                    },
+                    messageOverride = when {
+                        snap.nemotronLiveModeEnabled && nemotronRecognizer != null -> readyStatusMessageLocked(snap)
+                        voz != null -> "Voz loaded in RAM • Optional models on dynamic standby"
+                        else -> standbyStatusMessageLocked(snap)
+                    }
                 )
             }
         }
@@ -2096,7 +2385,7 @@ class SmartPipeline(
         if (action == TrimMemoryAction.SEVERE_EVICT) {
             idleScope.launch {
                 pipelineMutex.withLock {
-                    if (!isTranscribing && !isRecordingActive) {
+                    if (!isTranscribing && !isRecordingActive && !isNemotronSessionActive) {
                         llmIdleEvictionJob?.cancel()
                         llmIdleEvictionJob = null
                         closeEarLocked()
@@ -2108,19 +2397,24 @@ class SmartPipeline(
                         if (unloadVozToo) {
                             DebugLogManager.logWarn(
                                 TAG,
-                                "Severe OS memory trim ($level); unloading Voz to prevent LMKD kill"
+                                "Severe OS memory trim ($level); unloading primary speech model to prevent LMKD kill"
                             )
                             closeVozLocked()
+                            closeNemotronLocked()
                         }
                         System.gc()
                         val snap = settings
                         updateStatusSnapshot(
                             activeSettings = snap,
-                            phaseOverride = if (voz != null) PipelinePhase.STANDBY_EVICTED else PipelinePhase.UNINITIALIZED,
-                            messageOverride = if (voz != null) {
-                                "Voz loaded in RAM • Optional models on dynamic standby"
-                            } else {
-                                standbyStatusMessageLocked(snap)
+                            phaseOverride = when {
+                                voz != null -> PipelinePhase.STANDBY_EVICTED
+                                snap.nemotronLiveModeEnabled && nemotronRecognizer != null -> PipelinePhase.READY
+                                else -> PipelinePhase.UNINITIALIZED
+                            },
+                            messageOverride = when {
+                                snap.nemotronLiveModeEnabled && nemotronRecognizer != null -> readyStatusMessageLocked(snap)
+                                voz != null -> "Voz loaded in RAM • Optional models on dynamic standby"
+                                else -> standbyStatusMessageLocked(snap)
                             }
                         )
                     }
@@ -2148,6 +2442,7 @@ class SmartPipeline(
             closePunctLocked()
             closeGemmaLocked()
             closeVozLocked()
+            closeNemotronLocked()
             System.gc()
             val snap = settings
             updateStatusSnapshot(
@@ -2252,6 +2547,18 @@ class SmartPipeline(
     }
 
     private fun areEnabledModelsReadyOrStandbyLocked(activeSettings: ModelSettings): Boolean {
+        if (activeSettings.nemotronLiveModeEnabled) {
+            if (voz != null || ear != null || punctRestorer != null || gemmaProcessor != null) {
+                return false
+            }
+            if (DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.NEMOTRON_3_5_INT8) &&
+                nemotronRecognizer == null
+            ) {
+                return false
+            }
+            return true
+        }
+        if (nemotronRecognizer != null) return false
         if (!activeSettings.isRemoteVozActive && voz == null) return false
         if (activeSettings.isRemoteVozActive && voz != null) return false
         if (!activeSettings.isLocalLlmEnabled && gemmaProcessor != null) return false
@@ -2462,6 +2769,7 @@ class SmartPipeline(
             closePunctLocked()
             closeGemmaLocked()
             closeVozLocked()
+            closeNemotronLocked()
             System.gc()
             System.runFinalization()
 
@@ -3340,6 +3648,9 @@ class SmartPipeline(
     }
 
     private fun countLoadedModelsLocked(activeSettings: ModelSettings): Int {
+        if (activeSettings.nemotronLiveModeEnabled) {
+            return if (nemotronRecognizer != null) 1 else 0
+        }
         var count = 0
         if (!activeSettings.isRemoteVozActive && voz != null) count++
         if (activeSettings.earEnabled && !activeSettings.isRemoteEarActive && ear != null) count++
@@ -3351,6 +3662,9 @@ class SmartPipeline(
     }
 
     private fun readyStatusMessageLocked(activeSettings: ModelSettings): String {
+        if (activeSettings.nemotronLiveModeEnabled) {
+            return "Nemotron 3.5 Live ready (CPU • formatting off)"
+        }
         val enabledLocalCount = activeSettings.enabledModels().size
         /* GEMINI_NANO_DISABLED
         val nanoSuffix = if (activeSettings.isGeminiNanoEnabled) {
@@ -3375,7 +3689,32 @@ class SmartPipeline(
         loadingModel: DesertAntModel? = null
     ): Map<DesertAntModel, ModelLoadState> {
         val result = linkedMapOf<DesertAntModel, ModelLoadState>()
+        if (activeSettings.nemotronLiveModeEnabled) {
+            for (model in DesertAntModel.entries) {
+                if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
+                    val downloaded = try {
+                        DesertAntModelStorage.isModelDownloaded(appContext, model)
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    result[model] = when {
+                        !downloaded -> ModelLoadState.NOT_DOWNLOADED
+                        activeStageModel == model -> ModelLoadState.ACTIVE
+                        loadingModel == model -> ModelLoadState.LOADING
+                        nemotronRecognizer != null -> ModelLoadState.LOADED
+                        else -> ModelLoadState.STANDBY
+                    }
+                } else {
+                    result[model] = ModelLoadState.DISABLED
+                }
+            }
+            return result
+        }
         for (model in DesertAntModel.entries) {
+            if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
+                result[model] = ModelLoadState.DISABLED
+                continue
+            }
             if (model == DesertAntModel.VOZ && activeSettings.isRemoteVozActive) {
                 result[model] = if (activeStageModel == model) ModelLoadState.ACTIVE else ModelLoadState.REMOTE
                 continue
@@ -3458,10 +3797,22 @@ class SmartPipeline(
     }
 
     private fun hasAnyLoadedModelLocked(): Boolean {
-        return voz != null || ear != null || punctRestorer != null || gemmaProcessor != null
+        return voz != null || ear != null || punctRestorer != null || gemmaProcessor != null || nemotronRecognizer != null
     }
 
     private fun standbyStatusMessageLocked(activeSettings: ModelSettings): String {
+        if (activeSettings.nemotronLiveModeEnabled) {
+            val downloaded = try {
+                DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.NEMOTRON_3_5_INT8)
+            } catch (_: Throwable) {
+                false
+            }
+            return if (!downloaded) {
+                "Nemotron 3.5 not downloaded yet"
+            } else {
+                "Standby — Nemotron 3.5 Live (0 MB in RAM)"
+            }
+        }
         if (activeSettings.isRemoteVozActive) {
             return "Standby — Remote Voz (${activeSettings.remoteAudioSummaryLabel})"
         }
@@ -3493,6 +3844,7 @@ class SmartPipeline(
         closePunctLocked()
         closeGemmaLocked()
         closeVozLocked()
+        closeNemotronLocked()
         System.gc()
         updateStatusSnapshot(
             activeSettings = activeSettings,
@@ -3511,11 +3863,11 @@ class SmartPipeline(
         val enabled = activeSettings.enabledModels().size
         val anyLoaded = hasAnyLoadedModelLocked()
         val resolvedPhase = phaseOverride ?: when {
-            isTranscribing -> PipelinePhase.TRANSCRIBING
+            isTranscribing || isNemotronSessionActive -> PipelinePhase.TRANSCRIBING
             anyLoaded -> PipelinePhase.READY
             else -> PipelinePhase.UNINITIALIZED
         }
-        val resolvedMsg = messageOverride ?: if (!anyLoaded && !isTranscribing) {
+        val resolvedMsg = messageOverride ?: if (!anyLoaded && !isTranscribing && !isNemotronSessionActive) {
             standbyStatusMessageLocked(activeSettings)
         } else {
             _pipelineStatus.value.statusMessage
@@ -3539,7 +3891,7 @@ class SmartPipeline(
         llmIdleEvictionJob?.cancel()
         llmIdleEvictionJob = null
 
-        if (isTranscribing || isRecordingActive || !hasAnyLoadedModelLocked()) {
+        if (isTranscribing || isRecordingActive || isNemotronSessionActive || !hasAnyLoadedModelLocked()) {
             return
         }
 
@@ -3614,6 +3966,28 @@ class SmartPipeline(
         gemmaProcessor = null
         loadedLlmChoice = null
         gemmaWarmedUp = false
+        if (instance != null) {
+            try {
+                instance.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun ensureNemotronLocked(@Suppress("UNUSED_PARAMETER") activeSettings: ModelSettings): NemotronStreamingRecognizer {
+        nemotronRecognizer?.let { return it }
+        require(DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.NEMOTRON_3_5_INT8)) {
+            "Nemotron 3.5 model is not downloaded yet."
+        }
+        val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.NEMOTRON_3_5_INT8)
+        return NemotronStreamingRecognizer(modelDir).also {
+            nemotronRecognizer = it
+        }
+    }
+
+    private fun closeNemotronLocked() {
+        val instance = nemotronRecognizer
+        nemotronRecognizer = null
         if (instance != null) {
             try {
                 instance.close()

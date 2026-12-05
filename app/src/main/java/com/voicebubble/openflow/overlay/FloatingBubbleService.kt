@@ -64,12 +64,15 @@ import com.voicebubble.openflow.core.audio.StoppedRecordingTail
 import com.voicebubble.openflow.core.database.AppDatabase
 import com.voicebubble.openflow.core.database.TranscriptionRecord
 import com.voicebubble.openflow.core.debug.DebugLogManager
+import com.voicebubble.openflow.core.speech.NemotronLiveDictationSession
 import com.voicebubble.openflow.core.speech.PipelinePhase
 import com.voicebubble.openflow.core.speech.PipelineStatus
 import com.voicebubble.openflow.core.speech.ProcessingProgress
 import com.voicebubble.openflow.core.speech.ProcessingStageKind
 import com.voicebubble.openflow.core.speech.SmartPipeline
 import com.voicebubble.openflow.core.speech.StreamingDictationSession
+import com.voicebubble.openflow.settings.DesertAntModel
+import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.DictationChunkSettings
 import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.ui.theme.OpenFlowTheme
@@ -304,11 +307,15 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
 
     /** Active "transcribe while recording" session, or `null` when live transcription is off / not recording. */
     private var streamingSession: StreamingDictationSession? = null
+    /** Active Experimental Nemotron 3.5 live CPU streaming session, or `null` when off / not recording. */
+    private var nemotronLiveSession: NemotronLiveDictationSession? = null
     private val recordingCycleId = AtomicLong(0L)
 
     private val bubbleState = MutableStateFlow(OverlayBubbleState.IDLE)
     private val processingProgress = MutableStateFlow("")
     private val processingProgressState = MutableStateFlow(ProcessingProgress.EMPTY)
+    private val liveTranscriptText = MutableStateFlow("")
+    private val isNemotronLiveModeFlow = MutableStateFlow(false)
     private val isScreenInteractive = MutableStateFlow(true)
     private val isBubbleVisibleFlow = MutableStateFlow(false)
     private val bubbleSizeFlow = MutableStateFlow(52f)
@@ -335,6 +342,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
 
     private val modelPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         val updatedSettings = ModelSettings.load(this@FloatingBubbleService)
+        isNemotronLiveModeFlow.value = updatedSettings.nemotronLiveModeEnabled
         serviceScope.launch(Dispatchers.Default) {
             smartPipeline.reloadSettings(updatedSettings)
         }
@@ -361,6 +369,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         savedStateRegistryController.performRestore(null)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         smartPipeline = SmartPipeline.getInstance(this)
+        isNemotronLiveModeFlow.value = ModelSettings.load(this).nemotronLiveModeEnabled
         val interactive = checkScreenInteractive()
         isScreenInteractive.value = interactive
         TextInjectionAccessibilityService.isScreenInteractive.value = interactive
@@ -758,10 +767,27 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         initPipelineJob = serviceScope.launch(Dispatchers.IO) {
             previousJob?.cancelAndJoin()
             try {
-                val activeSettings = com.voicebubble.openflow.settings.ModelSettings.load(this@FloatingBubbleService)
-                val vozDownloaded = com.voicebubble.openflow.settings.DesertAntModelStorage.isModelDownloaded(
+                val activeSettings = ModelSettings.load(this@FloatingBubbleService)
+                isNemotronLiveModeFlow.value = activeSettings.nemotronLiveModeEnabled
+                if (activeSettings.nemotronLiveModeEnabled) {
+                    val nemotronDownloaded = DesertAntModelStorage.isModelDownloaded(
+                        this@FloatingBubbleService,
+                        DesertAntModel.NEMOTRON_3_5_INT8
+                    )
+                    if (!nemotronDownloaded) {
+                        withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(
+                                this@FloatingBubbleService,
+                                "Please download Nemotron 3.5 in OpenFlow Settings first.",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                    return@launch
+                }
+                val vozDownloaded = DesertAntModelStorage.isModelDownloaded(
                     this@FloatingBubbleService,
-                    com.voicebubble.openflow.settings.DesertAntModel.VOZ
+                    DesertAntModel.VOZ
                 )
                 if (!activeSettings.isRemoteVozActive && !vozDownloaded) {
                     val promptMsg = if (activeSettings.remoteVozEnabled && !activeSettings.isRemoteVozConfigured) {
@@ -943,6 +969,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                     val pipelineStatus by smartPipeline.pipelineStatus.collectAsState()
                     val progressText by processingProgress.collectAsState()
                     val progressState by processingProgressState.collectAsState()
+                    val liveTranscript by liveTranscriptText.collectAsState()
+                    val isNemotronLiveMode by isNemotronLiveModeFlow.collectAsState()
                     val settingsPrefs = androidx.compose.runtime.remember {
                         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     }
@@ -956,6 +984,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                         bubbleSize = bubbleSize,
                         pipelinePhase = pipelineStatus.phase,
                         isModelLoaded = pipelineStatus.isReady,
+                        liveTranscriptText = liveTranscript,
+                        isLiveStreamingMode = isNemotronLiveMode,
                         onDragDelta = { dx, dy ->
                             if (dx.isNaN() || dy.isNaN()) return@BubbleOverlayComponent
                             val dm = resources.displayMetrics
@@ -1002,9 +1032,13 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                 return@BubbleOverlayComponent
                             }
 
+                            val activeModelSettings = ModelSettings.load(this@FloatingBubbleService)
+                            isNemotronLiveModeFlow.value = activeModelSettings.nemotronLiveModeEnabled
+
                             val cycleId = recordingCycleId.incrementAndGet()
                             processingProgress.value = ""
                             processingProgressState.value = ProcessingProgress.EMPTY
+                            liveTranscriptText.value = ""
                             bubbleState.value = OverlayBubbleState.RECORDING
                             if (settingsPrefs.getBoolean("haptic_feedback", true)) vibrate(20, 180)
                             acquireDictationWakeLock()
@@ -1016,48 +1050,120 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                             // Fast (<2ms, zero-BFS) pin of the currently focused editable field
                             TextInjectionAccessibilityService.getSharedInstance()?.captureTargetNodeForDictation()
 
-                            // Start overlapping Ear + Voz + LLM preparation immediately at t = 0 ms in parallel
-                            // with AudioRecord Binder initialization on Dispatchers.IO
-                            smartPipeline.onRecordingStartedAsync()
-
-                            // "Transcribe while recording": create the session now, start it before the mic so a very
-                            // quick stop-tap can never race a not-yet-started session (poller just sees an empty buffer)
                             streamingSession?.cancel()
-                            val chunkSettings = DictationChunkSettings.load(this@FloatingBubbleService)
-                            val session = if (chunkSettings.liveActive) {
-                                StreamingDictationSession(
+                            streamingSession = null
+                            nemotronLiveSession?.cancel()
+                            nemotronLiveSession = null
+
+                            if (activeModelSettings.nemotronLiveModeEnabled) {
+                                // Trigger CPU Nemotron preload immediately while microphone opens
+                                smartPipeline.onRecordingStartedAsync()
+                                val nemotronSession = NemotronLiveDictationSession(
                                     scope = serviceScope,
                                     audio = audioController,
                                     pipeline = smartPipeline,
-                                    config = chunkSettings,
+                                    onPartialTranscript = { partial -> liveTranscriptText.value = partial },
                                     onStageProgress = { stageLabel -> processingProgress.value = stageLabel },
                                     onProgress = { state -> processingProgressState.value = state }
                                 ).also {
-                                    streamingSession = it
+                                    nemotronLiveSession = it
                                     it.start()
                                 }
-                            } else {
-                                streamingSession = null
-                                null
-                            }
-                            serviceScope.launch {
-                                val started = audioController.startRecording(serviceScope)
-                                if (!started) {
-                                    if (recordingCycleId.get() == cycleId) {
-                                        smartPipeline.onRecordingStopped()
-                                        session?.cancel()
-                                        if (streamingSession === session) streamingSession = null
-                                        bubbleState.value = OverlayBubbleState.IDLE
-                                        releaseDictationWakeLock()
-                                        syncBubbleVisibility()
-                                        syncScreenKeepAwakeState()
-                                    }
-                                    withContext(Dispatchers.Main) {
-                                        android.widget.Toast.makeText(
+                                serviceScope.launch {
+                                    val isDownloaded = withContext(Dispatchers.IO) {
+                                        DesertAntModelStorage.isModelDownloaded(
                                             this@FloatingBubbleService,
-                                            "Could not access microphone (may be in use by another app).",
-                                            android.widget.Toast.LENGTH_SHORT
-                                        ).show()
+                                            DesertAntModel.NEMOTRON_3_5_INT8
+                                        )
+                                    }
+                                    if (!isDownloaded) {
+                                        if (recordingCycleId.get() == cycleId) {
+                                            smartPipeline.onRecordingStopped()
+                                            nemotronSession.cancel()
+                                            if (nemotronLiveSession === nemotronSession) nemotronLiveSession = null
+                                            liveTranscriptText.value = ""
+                                            processingProgress.value = ""
+                                            processingProgressState.value = ProcessingProgress.EMPTY
+                                            bubbleState.value = OverlayBubbleState.IDLE
+                                            releaseDictationWakeLock()
+                                            syncBubbleVisibility()
+                                            syncScreenKeepAwakeState()
+                                        }
+                                        withContext(Dispatchers.Main) {
+                                            android.widget.Toast.makeText(
+                                                this@FloatingBubbleService,
+                                                "Please download Nemotron 3.5 in OpenFlow Settings first.",
+                                                android.widget.Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                        return@launch
+                                    }
+                                    val started = audioController.startRecording(serviceScope)
+                                    if (!started) {
+                                        if (recordingCycleId.get() == cycleId) {
+                                            smartPipeline.onRecordingStopped()
+                                            nemotronSession.cancel()
+                                            if (nemotronLiveSession === nemotronSession) nemotronLiveSession = null
+                                            liveTranscriptText.value = ""
+                                            processingProgress.value = ""
+                                            processingProgressState.value = ProcessingProgress.EMPTY
+                                            bubbleState.value = OverlayBubbleState.IDLE
+                                            releaseDictationWakeLock()
+                                            syncBubbleVisibility()
+                                            syncScreenKeepAwakeState()
+                                        }
+                                        withContext(Dispatchers.Main) {
+                                            android.widget.Toast.makeText(
+                                                this@FloatingBubbleService,
+                                                "Could not access microphone (may be in use by another app).",
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            } else {
+                                // Start overlapping Ear + Voz + LLM preparation immediately at t = 0 ms in parallel
+                                // with AudioRecord Binder initialization on Dispatchers.IO
+                                smartPipeline.onRecordingStartedAsync()
+
+                                // "Transcribe while recording": create the session now, start it before the mic so a very
+                                // quick stop-tap can never race a not-yet-started session (poller just sees an empty buffer)
+                                val chunkSettings = DictationChunkSettings.load(this@FloatingBubbleService)
+                                val session = if (chunkSettings.liveActive) {
+                                    StreamingDictationSession(
+                                        scope = serviceScope,
+                                        audio = audioController,
+                                        pipeline = smartPipeline,
+                                        config = chunkSettings,
+                                        onStageProgress = { stageLabel -> processingProgress.value = stageLabel },
+                                        onProgress = { state -> processingProgressState.value = state }
+                                    ).also {
+                                        streamingSession = it
+                                        it.start()
+                                    }
+                                } else {
+                                    streamingSession = null
+                                    null
+                                }
+                                serviceScope.launch {
+                                    val started = audioController.startRecording(serviceScope)
+                                    if (!started) {
+                                        if (recordingCycleId.get() == cycleId) {
+                                            smartPipeline.onRecordingStopped()
+                                            session?.cancel()
+                                            if (streamingSession === session) streamingSession = null
+                                            bubbleState.value = OverlayBubbleState.IDLE
+                                            releaseDictationWakeLock()
+                                            syncBubbleVisibility()
+                                            syncScreenKeepAwakeState()
+                                        }
+                                        withContext(Dispatchers.Main) {
+                                            android.widget.Toast.makeText(
+                                                this@FloatingBubbleService,
+                                                "Could not access microphone (may be in use by another app).",
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
                                     }
                                 }
                             }
@@ -1069,33 +1175,61 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                             val cycleId = recordingCycleId.incrementAndGet()
                             smartPipeline.onRecordingStopped()
                             acquireDictationWakeLock()
-                            if (smartPipeline.isVozReady) {
-                                processingProgress.value = "Transcribing"
-                                processingProgressState.value = ProcessingProgress(
-                                    label = "Transcribing",
-                                    stage = ProcessingStageKind.TRANSCRIBING
-                                )
-                            } else {
-                                processingProgress.value = "Loading Voz"
-                                processingProgressState.value = ProcessingProgress(
-                                    label = "Loading Voz",
-                                    stage = ProcessingStageKind.LOADING_MODEL
-                                )
-                            }
-                            bubbleState.value = OverlayBubbleState.PROCESSING
-                            // Keep the screen awake throughout Voz transcription and LLM post-processing!
-                            syncScreenKeepAwakeState(forceRefreshWakeLock = true)
+
+                            val activeNemotron = nemotronLiveSession
+                            nemotronLiveSession = null
                             val session = streamingSession
                             streamingSession = null
-                            serviceScope.launch {
-                                if (session != null) {
-                                    // Stop looking for new pauses first so the tail below is the very last piece
-                                    session.stopPolling()
-                                    val tailDetail = audioController.stopRecordingDetailed()
-                                    processAudio(tailDetail.samples, session, cycleId, tailDetail)
+
+                            if (activeNemotron != null) {
+                                if (smartPipeline.isNemotronReady) {
+                                    processingProgress.value = "Finalizing"
+                                    processingProgressState.value = ProcessingProgress(
+                                        label = "Finalizing",
+                                        detail = "Nemotron 3.5",
+                                        stage = ProcessingStageKind.TRANSCRIBING
+                                    )
                                 } else {
-                                    val samples = audioController.stopRecording()
-                                    processAudio(samples, null, cycleId, null)
+                                    processingProgress.value = "Loading Nemotron"
+                                    processingProgressState.value = ProcessingProgress(
+                                        label = "Loading Nemotron",
+                                        stage = ProcessingStageKind.LOADING_MODEL
+                                    )
+                                }
+                                bubbleState.value = OverlayBubbleState.PROCESSING
+                                syncScreenKeepAwakeState(forceRefreshWakeLock = true)
+                                serviceScope.launch {
+                                    activeNemotron.stopLiveLoop()
+                                    val tailDetail = audioController.stopRecordingDetailed()
+                                    processNemotronAudio(activeNemotron, tailDetail, cycleId)
+                                }
+                            } else {
+                                if (smartPipeline.isVozReady) {
+                                    processingProgress.value = "Transcribing"
+                                    processingProgressState.value = ProcessingProgress(
+                                        label = "Transcribing",
+                                        stage = ProcessingStageKind.TRANSCRIBING
+                                    )
+                                } else {
+                                    processingProgress.value = "Loading Voz"
+                                    processingProgressState.value = ProcessingProgress(
+                                        label = "Loading Voz",
+                                        stage = ProcessingStageKind.LOADING_MODEL
+                                    )
+                                }
+                                bubbleState.value = OverlayBubbleState.PROCESSING
+                                // Keep the screen awake throughout Voz transcription and LLM post-processing!
+                                syncScreenKeepAwakeState(forceRefreshWakeLock = true)
+                                serviceScope.launch {
+                                    if (session != null) {
+                                        // Stop looking for new pauses first so the tail below is the very last piece
+                                        session.stopPolling()
+                                        val tailDetail = audioController.stopRecordingDetailed()
+                                        processAudio(tailDetail.samples, session, cycleId, tailDetail)
+                                    } else {
+                                        val samples = audioController.stopRecording()
+                                        processAudio(samples, null, cycleId, null)
+                                    }
                                 }
                             }
                         }
@@ -1411,107 +1545,32 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                 }
 
                 if (finalText.isBlank()) {
-                    DebugLogManager.logInfo(
-                        "FloatingBubbleService",
-                        "No speech detected in captured audio (samples=$totalSamples)"
-                    )
-                    if (recordingCycleId.get() == cycleId) {
-                        processingProgress.value = ""
-                        processingProgressState.value = ProcessingProgress.EMPTY
-                        bubbleState.value = OverlayBubbleState.IDLE
-                    }
-                    withContext(Dispatchers.Main) {
-                        android.widget.Toast.makeText(
-                            this@FloatingBubbleService,
-                            "No speech detected",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
-                    }
+                    handleEmptySpeechResult(totalSamples, cycleId)
                     return@launch
                 }
 
-                val autoPasteEnabled = prefs.getBoolean("auto_paste", true)
-                val accessibilityService = TextInjectionAccessibilityService.getSharedInstance()
-                val injectionResult = if (autoPasteEnabled && accessibilityService != null) {
-                    accessibilityService.injectTextSuspend(finalText)
-                } else {
-                    copyTextToClipboardSafely(finalText)
-                    TextInjectionAccessibilityService.TextInjectionResult.COPIED_TO_CLIPBOARD_ONLY
-                }
-
-                val injected = injectionResult == TextInjectionAccessibilityService.TextInjectionResult.INJECTED
-                if (!injected) {
-                    if (injectionResult == TextInjectionAccessibilityService.TextInjectionResult.NOT_INJECTED_NO_CLIPBOARD) {
-                        copyTextToClipboardSafely(finalText)
-                    }
-                    withContext(Dispatchers.Main) {
-                        android.widget.Toast.makeText(
-                            this@FloatingBubbleService,
-                            "Copied to clipboard",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                val modelId = buildString {
+                    append("desert-ant-voz-4.0.0")
+                    if (activeModelSettings.punctEnabled && !activeModelSettings.gemmaEnabled) append("+punct")
+                    if (activeModelSettings.isOpenAiApiEnabled) {
+                        append("+api:${activeModelSettings.openAiModel.trim()}")
+                    /* GEMINI_NANO_DISABLED
+                    } else if (activeModelSettings.isGeminiNanoEnabled) {
+                        append("+gemini-nano:${activeModelSettings.geminiNanoVariant.id}")
+                    */
+                    } else if (activeModelSettings.isLocalLlmEnabled) {
+                        append("+${activeModelSettings.selectedLlmModel.id}")
                     }
                 }
-
-                if (prefs.getBoolean("haptic_feedback", true)) vibrate(15, 120)
-
-                try {
-                    val modelId = buildString {
-                        append("desert-ant-voz-4.0.0")
-                        if (activeModelSettings.punctEnabled && !activeModelSettings.gemmaEnabled) append("+punct")
-                        if (activeModelSettings.isOpenAiApiEnabled) {
-                            append("+api:${activeModelSettings.openAiModel.trim()}")
-                        /* GEMINI_NANO_DISABLED
-                        } else if (activeModelSettings.isGeminiNanoEnabled) {
-                            append("+gemini-nano:${activeModelSettings.geminiNanoVariant.id}")
-                        */
-                        } else if (activeModelSettings.isLocalLlmEnabled) {
-                            append("+${activeModelSettings.selectedLlmModel.id}")
-                        }
-                    }
-                    val dao = AppDatabase.getDatabase(this@FloatingBubbleService).transcriptionDao()
-                    dao.insert(
-                        TranscriptionRecord(
-                            transcribedText = finalText,
-                            durationMs = totalSamples / 16L,
-                            audioSamplesCount = totalSamples.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                            modelIdentifier = modelId,
-                            wasInjectedSuccessfully = injected
-                        )
-                    )
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-
-                if (recordingCycleId.get() == cycleId) {
-                    bubbleState.value = OverlayBubbleState.SUCCESS
-                    delay(1200)
-                    if (recordingCycleId.get() == cycleId) {
-                        processingProgress.value = ""
-                        processingProgressState.value = ProcessingProgress.EMPTY
-                        bubbleState.value = OverlayBubbleState.IDLE
-                    }
-                }
+                finishDictationWithText(
+                    finalText = finalText,
+                    totalSamples = totalSamples,
+                    modelId = modelId,
+                    cycleId = cycleId,
+                    prefs = prefs
+                )
             } catch (t: Throwable) {
-                t.printStackTrace()
-                DebugLogManager.logError("FloatingBubbleService", "processAudio transcription error", t)
-                if (recordingCycleId.get() == cycleId) {
-                    processingProgress.value = ""
-                    processingProgressState.value = ProcessingProgress.EMPTY
-                    bubbleState.value = OverlayBubbleState.IDLE
-                }
-                val errorDetail = if (t is LinkageError) {
-                    "${t.javaClass.simpleName}: ${t.message ?: "initialization error"}"
-                } else {
-                    t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
-                }
-                withContext(Dispatchers.Main) {
-                    android.widget.Toast.makeText(
-                        this@FloatingBubbleService,
-                        "Transcription error: $errorDetail",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                }
+                handleDictationError(t, cycleId, "processAudio transcription error")
             } finally {
                 if (recordingCycleId.get() == cycleId) {
                     releaseDictationWakeLock()
@@ -1519,6 +1578,147 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                 syncBubbleVisibility()
                 syncScreenKeepAwakeState()
             }
+        }
+    }
+
+    /**
+     * Flushes Experimental Nemotron 3.5 Live Mode (CPU-only, text formatting strictly off)
+     * and injects the complete accumulated text once at the end.
+     */
+    private fun processNemotronAudio(
+        session: NemotronLiveDictationSession,
+        tailDetail: StoppedRecordingTail,
+        cycleId: Long = recordingCycleId.get()
+    ) {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        serviceScope.launch {
+            try {
+                // Keep raw Nemotron streaming text verbatim with text formatting OFF
+                val finalText = session.finish(tailDetail.samples).trim()
+                val totalSamples = session.totalSamples
+                if (finalText.isBlank()) {
+                    handleEmptySpeechResult(totalSamples, cycleId)
+                    return@launch
+                }
+                finishDictationWithText(
+                    finalText = finalText,
+                    totalSamples = totalSamples,
+                    modelId = "nemotron-3.5-int8-560ms-cpu",
+                    cycleId = cycleId,
+                    prefs = prefs
+                )
+            } catch (t: Throwable) {
+                handleDictationError(t, cycleId, "processNemotronAudio transcription error")
+            } finally {
+                if (recordingCycleId.get() == cycleId) {
+                    liveTranscriptText.value = ""
+                    releaseDictationWakeLock()
+                }
+                syncBubbleVisibility()
+                syncScreenKeepAwakeState()
+            }
+        }
+    }
+
+    private suspend fun handleEmptySpeechResult(totalSamples: Long, cycleId: Long) {
+        DebugLogManager.logInfo(
+            "FloatingBubbleService",
+            "No speech detected in captured audio (samples=$totalSamples)"
+        )
+        if (recordingCycleId.get() == cycleId) {
+            liveTranscriptText.value = ""
+            processingProgress.value = ""
+            processingProgressState.value = ProcessingProgress.EMPTY
+            bubbleState.value = OverlayBubbleState.IDLE
+        }
+        withContext(Dispatchers.Main) {
+            android.widget.Toast.makeText(
+                this@FloatingBubbleService,
+                "No speech detected",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private suspend fun finishDictationWithText(
+        finalText: String,
+        totalSamples: Long,
+        modelId: String,
+        cycleId: Long,
+        prefs: android.content.SharedPreferences
+    ) {
+        val autoPasteEnabled = prefs.getBoolean("auto_paste", true)
+        val accessibilityService = TextInjectionAccessibilityService.getSharedInstance()
+        val injectionResult = if (autoPasteEnabled && accessibilityService != null) {
+            accessibilityService.injectTextSuspend(finalText)
+        } else {
+            copyTextToClipboardSafely(finalText)
+            TextInjectionAccessibilityService.TextInjectionResult.COPIED_TO_CLIPBOARD_ONLY
+        }
+
+        val injected = injectionResult == TextInjectionAccessibilityService.TextInjectionResult.INJECTED
+        if (!injected) {
+            if (injectionResult == TextInjectionAccessibilityService.TextInjectionResult.NOT_INJECTED_NO_CLIPBOARD) {
+                copyTextToClipboardSafely(finalText)
+            }
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    this@FloatingBubbleService,
+                    "Copied to clipboard",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
+        if (prefs.getBoolean("haptic_feedback", true)) vibrate(15, 120)
+
+        try {
+            val dao = AppDatabase.getDatabase(this@FloatingBubbleService).transcriptionDao()
+            dao.insert(
+                TranscriptionRecord(
+                    transcribedText = finalText,
+                    durationMs = totalSamples / 16L,
+                    audioSamplesCount = totalSamples.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    modelIdentifier = modelId,
+                    wasInjectedSuccessfully = injected
+                )
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+
+        if (recordingCycleId.get() == cycleId) {
+            liveTranscriptText.value = ""
+            bubbleState.value = OverlayBubbleState.SUCCESS
+            delay(1200)
+            if (recordingCycleId.get() == cycleId) {
+                processingProgress.value = ""
+                processingProgressState.value = ProcessingProgress.EMPTY
+                bubbleState.value = OverlayBubbleState.IDLE
+            }
+        }
+    }
+
+    private suspend fun handleDictationError(t: Throwable, cycleId: Long, logContext: String) {
+        t.printStackTrace()
+        DebugLogManager.logError("FloatingBubbleService", logContext, t)
+        if (recordingCycleId.get() == cycleId) {
+            liveTranscriptText.value = ""
+            processingProgress.value = ""
+            processingProgressState.value = ProcessingProgress.EMPTY
+            bubbleState.value = OverlayBubbleState.IDLE
+        }
+        val errorDetail = if (t is LinkageError) {
+            "${t.javaClass.simpleName}: ${t.message ?: "initialization error"}"
+        } else {
+            t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+        }
+        withContext(Dispatchers.Main) {
+            android.widget.Toast.makeText(
+                this@FloatingBubbleService,
+                "Transcription error: $errorDetail",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -1531,6 +1731,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         _isRunning.value = false
         streamingSession?.cancel()
         streamingSession = null
+        nemotronLiveSession?.cancel()
+        nemotronLiveSession = null
         unregisterScreenStateReceiver()
         releaseScreenWakeLock()
         releaseDictationWakeLock()

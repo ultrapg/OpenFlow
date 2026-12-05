@@ -239,8 +239,19 @@ fun SpeechRecognitionSettingsSection(
                         DesertAntModelStorage.cleanupLegacyRemovedModels(context)
                     }
 
-                    if (DesertAntModel.PUNCT in deletedModels && settings.punctEnabled) {
-                        persistAndReload(settings.copy(punctEnabled = false))
+                    val nextPunct = if (DesertAntModel.PUNCT in deletedModels) false else settings.punctEnabled
+                    val nextNemotron = if (DesertAntModel.NEMOTRON_3_5_INT8 in deletedModels) {
+                        false
+                    } else {
+                        settings.nemotronLiveModeEnabled
+                    }
+                    if (nextPunct != settings.punctEnabled || nextNemotron != settings.nemotronLiveModeEnabled) {
+                        persistAndReload(
+                            settings.copy(
+                                punctEnabled = nextPunct,
+                                nemotronLiveModeEnabled = nextNemotron
+                            )
+                        )
                     } else {
                         smartPipeline.refreshStatusSnapshotAsync()
                     }
@@ -277,6 +288,7 @@ fun SpeechRecognitionSettingsSection(
                 val updated = when (model) {
                     DesertAntModel.EAR -> settings.copy(earEnabled = false)
                     DesertAntModel.PUNCT -> settings.copy(punctEnabled = false)
+                    DesertAntModel.NEMOTRON_3_5_INT8 -> settings.copy(nemotronLiveModeEnabled = false)
                     else -> settings
                 }
                 persistAndReload(updated)
@@ -312,6 +324,7 @@ fun SpeechRecognitionSettingsSection(
                         val updated = when (model) {
                             DesertAntModel.EAR -> settings.copy(earEnabled = true)
                             DesertAntModel.PUNCT -> settings.copy(punctEnabled = true)
+                            DesertAntModel.NEMOTRON_3_5_INT8 -> settings.copy(nemotronLiveModeEnabled = true)
                             else -> settings
                         }
                         persistAndReload(updated)
@@ -483,13 +496,24 @@ fun SpeechRecognitionSettingsSection(
                     color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
 
-                // Per-model live status pills (core audio + single selected AI model)
-                val visibleStatusModels = listOf(
-                    DesertAntModel.VOZ,
-                    DesertAntModel.EAR,
-                    DesertAntModel.PUNCT,
-                    settings.selectedLlmModel.desertAntModel
-                )
+                // Per-model live status pills (active streaming mode first)
+                val visibleStatusModels = if (settings.nemotronLiveModeEnabled) {
+                    listOf(
+                        DesertAntModel.NEMOTRON_3_5_INT8,
+                        DesertAntModel.VOZ,
+                        DesertAntModel.EAR,
+                        DesertAntModel.PUNCT,
+                        settings.selectedLlmModel.desertAntModel
+                    )
+                } else {
+                    listOf(
+                        DesertAntModel.VOZ,
+                        DesertAntModel.EAR,
+                        DesertAntModel.PUNCT,
+                        settings.selectedLlmModel.desertAntModel,
+                        DesertAntModel.NEMOTRON_3_5_INT8
+                    )
+                }
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -729,6 +753,128 @@ fun SpeechRecognitionSettingsSection(
             }
         }
 
+        // 2b. Experimental: Nemotron 3.5 Live Mode (CPU-only ONNX, text formatting off)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Experimental: Nemotron 3.5 Live Mode",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer
+                    ) {
+                        Text(
+                            text = "EXPERIMENTAL",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                ModelToggleItem(
+                    title = "Nemotron 3.5 INT8 (560ms • ${DesertAntModel.NEMOTRON_3_5_INT8.sizeMb} MB)",
+                    subtitle = "CPU-only ONNX streaming • Text formatting off • Builds transcript live and pastes full text on Stop",
+                    loadState = pipelineStatus.modelStates[DesertAntModel.NEMOTRON_3_5_INT8],
+                    checked = settings.nemotronLiveModeEnabled || DesertAntModel.NEMOTRON_3_5_INT8 in downloadState.pendingAutoEnableModels,
+                    enabled = !(downloadState.isRunning && downloadState.activeModel == DesertAntModel.NEMOTRON_3_5_INT8),
+                    isLocked = false,
+                    activeDownloadState = if (downloadState.activeModel == DesertAntModel.NEMOTRON_3_5_INT8 && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
+                    onPause = { ModelDownloadManager.pauseDownloads() },
+                    onResume = { handleOptionalToggle(DesertAntModel.NEMOTRON_3_5_INT8, true) },
+                    onCheckedChange = { handleOptionalToggle(DesertAntModel.NEMOTRON_3_5_INT8, it) }
+                )
+
+                if (downloadState.errorMessage != null && downloadState.activeModel == DesertAntModel.NEMOTRON_3_5_INT8) {
+                    Text(
+                        text = downloadState.errorMessage ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Button(
+                        onClick = { handleOptionalToggle(DesertAntModel.NEMOTRON_3_5_INT8, true) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Resume Nemotron Download")
+                    }
+                }
+
+                if (settings.nemotronLiveModeEnabled) {
+                    Text(
+                        text = "Active: CPU-only ONNX • 560ms chunks • Formatting, Punct & AI Post-Processing bypassed",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                persistAndReload(settings.copy(nemotronAutoLanguage = !settings.nemotronAutoLanguage))
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp)
+                        ) {
+                            Text(
+                                text = "Auto-detect language (40 locales)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (settings.nemotronAutoLanguage) {
+                                    "Built-in multilingual prompt (auto)"
+                                } else {
+                                    "Using Preferred Language (${ModelSettings.languageDisplayName(settings.preferredLanguage)})"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.nemotronAutoLanguage,
+                            onCheckedChange = {
+                                persistAndReload(settings.copy(nemotronAutoLanguage = it))
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
         // 3. Model Toggle Rows (Specification Section 5.2.2)
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -745,6 +891,13 @@ fun SpeechRecognitionSettingsSection(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
+                if (settings.nemotronLiveModeEnabled) {
+                    Text(
+                        text = "Bypassed while Experimental Nemotron Live Mode is active (CPU-only, text formatting off).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
 
                 // Voz (Local or Remote API)
                 val vozTitle = if (settings.isRemoteVozActive) {
@@ -908,7 +1061,7 @@ fun SpeechRecognitionSettingsSection(
             settings.llmProvider == LlmProviderMode.OPENAI_API &&
             !settings.isOpenAiApiEnabled
         var aiSectionExpanded by rememberSaveable { mutableStateOf(openAiSetupPending) }
-        val isAiActive = settings.isAiPostProcessingActive
+        val isAiActive = !settings.nemotronLiveModeEnabled && settings.isAiPostProcessingActive
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -952,7 +1105,7 @@ fun SpeechRecognitionSettingsSection(
                             shape = RoundedCornerShape(10.dp),
                             color = when {
                                 isAiActive -> MaterialTheme.colorScheme.primaryContainer
-                                settings.formattingEngineEnabled -> MaterialTheme.colorScheme.secondaryContainer
+                                !settings.nemotronLiveModeEnabled && settings.formattingEngineEnabled -> MaterialTheme.colorScheme.secondaryContainer
                                 else -> MaterialTheme.colorScheme.surface
                             },
                             modifier = Modifier.padding(top = 2.dp)
@@ -963,7 +1116,7 @@ fun SpeechRecognitionSettingsSection(
                                 fontWeight = FontWeight.Bold,
                                 color = when {
                                     isAiActive -> MaterialTheme.colorScheme.onPrimaryContainer
-                                    settings.formattingEngineEnabled -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    !settings.nemotronLiveModeEnabled && settings.formattingEngineEnabled -> MaterialTheme.colorScheme.onSecondaryContainer
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 1,
@@ -984,6 +1137,13 @@ fun SpeechRecognitionSettingsSection(
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        if (settings.nemotronLiveModeEnabled) {
+                            Text(
+                                text = "Bypassed while Experimental Nemotron Live Mode is active (text formatting off).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         Text(
                             text = "Removes fillers ('um', 'uh'), fixes self-corrections, and formats numbers & lists via the Instant Engine, an offline LiteRT-LM model, or an OpenAI-compatible API. AI LLM is disabled by default.",
                             style = MaterialTheme.typography.bodySmall,
@@ -1669,6 +1829,7 @@ fun SpeechRecognitionSettingsSection(
                 )
 
                 val storageModels = buildList {
+                    add(DesertAntModel.NEMOTRON_3_5_INT8)
                     add(DesertAntModel.VOZ)
                     add(DesertAntModel.EAR)
                     add(DesertAntModel.PUNCT)
@@ -1713,6 +1874,8 @@ fun SpeechRecognitionSettingsSection(
                                 "${model.sizeMb} MB"
                             }
                             val statusText = when {
+                                settings.nemotronLiveModeEnabled && model != DesertAntModel.NEMOTRON_3_5_INT8 && isDownloaded ->
+                                    "Downloaded • $sizeLabel (Bypassed — Nemotron Live active)"
                                 model == DesertAntModel.VOZ && settings.isRemoteVozActive ->
                                     if (isOnDisk) "Downloaded • $sizeLabel (Unused — Remote Voz API active)" else "Using Remote Voz API (${model.sizeMb} MB saved)"
                                 model == DesertAntModel.EAR && settings.isRemoteEarActive ->

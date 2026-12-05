@@ -78,6 +78,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -103,6 +104,8 @@ fun BubbleOverlayComponent(
     bubbleSize: Float = 52f,
     pipelinePhase: PipelinePhase = PipelinePhase.READY,
     isModelLoaded: Boolean = true,
+    liveTranscriptText: String = "",
+    isLiveStreamingMode: Boolean = false,
     onDragDelta: (Float, Float) -> Unit,
     onStartRecording: () -> Unit,
     onStopRecording: () -> Unit
@@ -208,8 +211,43 @@ fun BubbleOverlayComponent(
         }
     }
 
+    val livePreviewText = remember(isLiveStreamingMode, liveTranscriptText, effectiveState.label) {
+        if (!isLiveStreamingMode) {
+            ""
+        } else {
+            val clean = liveTranscriptText.trim()
+            when {
+                clean.length > 36 -> "…" + clean.takeLast(35).trimStart()
+                clean.isNotEmpty() -> clean
+                effectiveState.label.isNotBlank() -> effectiveState.label
+                else -> "Live"
+            }
+        }
+    }
+
+    val measuredLivePreviewDp = remember(livePreviewText, labelStyle, density) {
+        if (livePreviewText.isEmpty()) {
+            0.dp
+        } else {
+            val widthPx = textMeasurer.measure(
+                text = livePreviewText,
+                style = labelStyle,
+                maxLines = 1,
+                softWrap = false
+            ).size.width
+            with(density) { widthPx.toDp() }
+        }
+    }
+
     val targetWidth = when (bubbleState) {
-        OverlayBubbleState.RECORDING -> (bubbleSize + 40f).dp
+        OverlayBubbleState.RECORDING -> {
+            val baseRecordingDp = (bubbleSize + 40f).dp
+            if (isLiveStreamingMode && livePreviewText.isNotEmpty()) {
+                (baseRecordingDp + measuredLivePreviewDp + 18.dp).coerceIn(baseRecordingDp, 260.dp)
+            } else {
+                baseRecordingDp
+            }
+        }
         OverlayBubbleState.PROCESSING -> {
             if (hasAnyProgressText) {
                 (measuredContentWidthDp + 44.dp).coerceAtLeast(bubbleSize.dp)
@@ -388,11 +426,43 @@ fun BubbleOverlayComponent(
                         }
 
                         OverlayBubbleState.RECORDING -> {
-                            RecordingBarsComponent(
-                                rms = rms,
-                                bubbleSize = bubbleSize,
-                                contentColor = contentColor
-                            )
+                            if (isLiveStreamingMode && livePreviewText.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    RecordingBarsComponent(
+                                        rms = rms,
+                                        bubbleSize = bubbleSize,
+                                        contentColor = contentColor,
+                                        modifier = Modifier
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(1.dp)
+                                            .height((bubbleSize * 0.36f).dp)
+                                            .background(contentColor.copy(alpha = 0.22f))
+                                    )
+                                    Text(
+                                        text = livePreviewText,
+                                        color = contentColor,
+                                        style = labelStyle,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                }
+                            } else {
+                                RecordingBarsComponent(
+                                    rms = rms,
+                                    bubbleSize = bubbleSize,
+                                    contentColor = contentColor
+                                )
+                            }
                         }
 
                         OverlayBubbleState.PROCESSING -> {
@@ -575,7 +645,8 @@ private fun SuccessCheckComponent(
 fun RecordingBarsComponent(
     rms: Float,
     bubbleSize: Float,
-    contentColor: Color
+    contentColor: Color,
+    modifier: Modifier = Modifier.fillMaxSize()
 ) {
     val clampedRms = rms.coerceIn(0f, 1f)
     val maxBarHeight = (bubbleSize * 0.48f).coerceAtLeast(16f)
@@ -610,7 +681,7 @@ fun RecordingBarsComponent(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
-        modifier = Modifier.fillMaxSize()
+        modifier = modifier
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

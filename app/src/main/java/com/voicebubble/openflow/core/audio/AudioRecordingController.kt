@@ -6,6 +6,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import android.os.SystemClock
 import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.core.speech.CutKind
 import com.voicebubble.openflow.core.speech.findStreamingCut
@@ -113,6 +114,10 @@ class AudioRecordingController {
     private var streamBaseSampleOffset: Long = 0L
     private var lastPendingNominalCutSample: Long? = null
     private var lastPendingCutKind: CutKind? = null
+    @Volatile
+    private var lastTrailingSpeechElapsedMs: Long = 0L
+    @Volatile
+    private var lastRecentSpeechElapsedMs: Long = 0L
 
     /**
      * Lock-free snapshot of the number of unread PCM samples currently buffered in [pcmBuffer].
@@ -120,6 +125,26 @@ class AudioRecordingController {
      * audio has accumulated to form a valid chunk without waking a background thread every 150 ms.
      */
     fun bufferedSampleCount(): Int = pcmSize
+
+    /**
+     * Atomically drains all currently buffered PCM samples for continuous live ASR streaming
+     * while advancing [streamBaseSampleOffset] so [stopRecordingDetailed] returns only the unread tail.
+     */
+    fun drainLivePcmSamples(): FloatArray? {
+        synchronized(bufferLock) {
+            val buf = pcmBuffer ?: return null
+            val size = pcmSize
+            if (size <= 0) return null
+            val drained = try {
+                buf.copyOf(size)
+            } catch (_: OutOfMemoryError) {
+                return null
+            }
+            streamBaseSampleOffset += size.toLong()
+            pcmSize = 0
+            return drained
+        }
+    }
 
     /**
      * Non-destructively copies up to [maxSamples] leading samples from the live capture buffer without
@@ -176,6 +201,8 @@ class AudioRecordingController {
             streamBaseSampleOffset = 0L
             lastPendingNominalCutSample = null
             lastPendingCutKind = null
+            lastTrailingSpeechElapsedMs = 0L
+            lastRecentSpeechElapsedMs = 0L
         }
         releaseInternal()
     }
@@ -228,6 +255,10 @@ class AudioRecordingController {
                 streamBaseSampleOffset = 0L
                 lastPendingNominalCutSample = null
                 lastPendingCutKind = null
+                lastTrailingSpeechElapsedMs = 0L
+                lastRecentSpeechElapsedMs = 0L
+                lastTrailingSpeechElapsedMs = 0L
+                lastRecentSpeechElapsedMs = 0L
                 pcmBuffer = try {
                     FloatArray(INITIAL_CAPACITY_SAMPLES)
                 } catch (_: OutOfMemoryError) {
@@ -322,6 +353,7 @@ class AudioRecordingController {
 
     private fun appendSamplesToBuffer(shortBuffer: ShortArray, readCount: Int): Double {
         var sumSquares = 0.0
+        var rmsSampleCount = 0
         synchronized(bufferLock) {
             val currentBuf = pcmBuffer ?: FloatArray(INITIAL_CAPACITY_SAMPLES).also { pcmBuffer = it }
             val availableSpace = MAX_RECORDING_SAMPLES - pcmSize
@@ -372,11 +404,23 @@ class AudioRecordingController {
                     targetBuf[pcmSize + i] = normalized
                 }
                 pcmSize += actualCopy
+                rmsSampleCount = actualCopy
             } else {
                 for (i in 0 until readCount) {
                     val normalized = shortBuffer[i] / 32768.0f
                     sumSquares += normalized * normalized
                 }
+                rmsSampleCount = readCount
+            }
+        }
+        if (rmsSampleCount > 0) {
+            val blockRms = sqrt(sumSquares / rmsSampleCount).toFloat()
+            val nowMs = SystemClock.elapsedRealtime()
+            if (blockRms >= TRAILING_SPEECH_RMS_THRESHOLD) {
+                lastTrailingSpeechElapsedMs = nowMs
+            }
+            if (blockRms >= RECENT_SPEECH_RMS_THRESHOLD) {
+                lastRecentSpeechElapsedMs = nowMs
             }
         }
         return sumSquares
@@ -479,7 +523,23 @@ class AudioRecordingController {
                 activeRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING
             ) {
                 val graceMs = synchronized(bufferLock) {
-                    computeStopFlushGraceMs(pcmBuffer, pcmSize)
+                    val bufferGrace = computeStopFlushGraceMs(pcmBuffer, pcmSize)
+                    if (streamBaseSampleOffset > 0L) {
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val totalCaptured = streamBaseSampleOffset + pcmSize.toLong()
+                        val trackedGrace = when {
+                            lastTrailingSpeechElapsedMs > 0L && nowMs - lastTrailingSpeechElapsedMs <= POST_STOP_TAIL_GRACE_MS ->
+                                POST_STOP_TAIL_GRACE_MS
+                            totalCaptured < RECENT_SPEECH_WINDOW_SAMPLES ->
+                                POST_STOP_HAL_FLUSH_MS
+                            lastRecentSpeechElapsedMs > 0L && nowMs - lastRecentSpeechElapsedMs <= 450L ->
+                                POST_STOP_HAL_FLUSH_MS
+                            else -> 0L
+                        }
+                        maxOf(bufferGrace, trackedGrace)
+                    } else {
+                        bufferGrace
+                    }
                 }
                 if (graceMs > 0L) {
                     delay(graceMs)
@@ -523,6 +583,8 @@ class AudioRecordingController {
                 streamBaseSampleOffset = 0L
                 lastPendingNominalCutSample = null
                 lastPendingCutKind = null
+                lastTrailingSpeechElapsedMs = 0L
+                lastRecentSpeechElapsedMs = 0L
                 val tailSamples = if (buf == null || size <= 0) {
                     FloatArray(0)
                 } else if (size == buf.size) {

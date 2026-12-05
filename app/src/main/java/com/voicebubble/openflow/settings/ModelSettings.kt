@@ -91,6 +91,17 @@ enum class DesertAntModel(
         isRequired = false,
         isExperimental = true,
         isLlmModel = true
+    ),
+    NEMOTRON_3_5_INT8(
+        id = "nemotron3_5_int8",
+        shortLabel = "Nemotron 3.5",
+        displayName = "Nemotron 3.5 — Live Streaming ASR (INT8, 560ms)",
+        roleSummary = "Experimental • CPU-only ONNX streaming ASR (40 languages, text formatting off)",
+        sizeMb = 651,
+        expectedBytes = 682_215_356L,
+        isRequired = false,
+        isExperimental = true,
+        isLlmModel = false
     );
 
     val sizeGbLabel: String
@@ -610,7 +621,9 @@ data class ModelSettings(
     val preferredLanguage: String = defaultPreferredLanguage(),
     val customVocabulary: List<String> = emptyList(),
     val hardwareAccelerator: HardwareAccelerator = HardwareAccelerator.AUTO,
-    val modelAutoUnloadMinutes: Int = DEFAULT_MODEL_AUTO_UNLOAD_MINUTES
+    val modelAutoUnloadMinutes: Int = DEFAULT_MODEL_AUTO_UNLOAD_MINUTES,
+    val nemotronLiveModeEnabled: Boolean = false,
+    val nemotronAutoLanguage: Boolean = true
 ) {
     /**
      * `Voz` is the core STT engine (on-device unless [isRemoteVozActive] is true) and cannot be disabled.
@@ -696,13 +709,14 @@ data class ModelSettings(
     val hasAnyRemoteApiActive: Boolean
         get() = isRemoteVozActive || isRemoteEarActive || isOpenAiApiEnabled
 
-    /** `true` when local `Punct` is enabled and not bypassed by an active AI post-processor. */
+    /** `true` when local `Punct` is enabled and not bypassed by an active AI post-processor or Nemotron Live Mode. */
     val isPunctEffectivelyActive: Boolean
-        get() = punctEnabled && !isAiPostProcessingActive
+        get() = !nemotronLiveModeEnabled && punctEnabled && !isAiPostProcessingActive
 
     /** Concise status badge text for the collapsed AI Post-Processing card header. */
     val aiSectionSummaryLabel: String
         get() = when {
+            nemotronLiveModeEnabled -> "Off (Nemotron Live)"
             isOpenAiApiEnabled -> "API · ${openAiModel.trim()}"
             /* GEMINI_NANO_DISABLED
             isGeminiNanoEnabled -> "Local · ${geminiNanoVariant.shortLabel}"
@@ -732,13 +746,18 @@ data class ModelSettings(
      * (`0 MB` extra for cloud APIs).
      */
     val activeDiskFootprintMb: Int
-        get() = (if (isRemoteVozActive) 0 else DesertAntModel.VOZ.sizeMb) +
-            (if (earEnabled && !isRemoteEarActive) DesertAntModel.EAR.sizeMb else 0) +
-            (if (punctEnabled) DesertAntModel.PUNCT.sizeMb else 0) +
-            (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
+        get() = if (nemotronLiveModeEnabled) {
+            DesertAntModel.NEMOTRON_3_5_INT8.sizeMb
+        } else {
+            (if (isRemoteVozActive) 0 else DesertAntModel.VOZ.sizeMb) +
+                (if (earEnabled && !isRemoteEarActive) DesertAntModel.EAR.sizeMb else 0) +
+                (if (punctEnabled) DesertAntModel.PUNCT.sizeMb else 0) +
+                (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
+        }
 
     /**
      * Estimated peak app RAM in MB based on models that can ever co-reside in RAM:
+     * - Nemotron Live Mode (CPU-only ONNX INT8 560ms, solo, formatting off): 850 MB
      * - Local `Voz` (1,187 MB weights + runtime buffers): 1,400 MB (0 MB when [isRemoteVozActive])
      * - Local `Ear` (10 MB weights + runtime buffers): +50 MB (0 MB when [isRemoteEarActive])
      * - Text cleanup stage (strictly mutually exclusive in RAM — `Punct` is never loaded alongside an active LLM):
@@ -747,33 +766,42 @@ data class ModelSettings(
      *   - `Punct` (+120 MB) when AI post-processing is disabled.
      */
     val estimatedPeakRamMb: Int
-        get() = (if (isRemoteVozActive) 0 else 1400) +
-            (if (earEnabled && !isRemoteEarActive) 50 else 0) +
-            when {
-                isLocalLlmEnabled -> selectedLlmModel.estimatedIncrementalRamMb
-                isOpenAiApiEnabled -> 0
-                punctEnabled -> 120
-                else -> 0
-            }
+        get() = if (nemotronLiveModeEnabled) {
+            850
+        } else {
+            (if (isRemoteVozActive) 0 else 1400) +
+                (if (earEnabled && !isRemoteEarActive) 50 else 0) +
+                when {
+                    isLocalLlmEnabled -> selectedLlmModel.estimatedIncrementalRamMb
+                    isOpenAiApiEnabled -> 0
+                    punctEnabled -> 120
+                    else -> 0
+                }
+        }
 
-    fun isModelEnabled(model: DesertAntModel): Boolean = when (model) {
-        DesertAntModel.VOZ -> !isRemoteVozActive
-        DesertAntModel.EAR -> earEnabled && !isRemoteEarActive
-        DesertAntModel.PUNCT -> punctEnabled
-        DesertAntModel.GEMMA_4_E2B -> isLocalLlmEnabled && model == selectedLlmModel.desertAntModel
+    fun isModelEnabled(model: DesertAntModel): Boolean = if (nemotronLiveModeEnabled) {
+        model == DesertAntModel.NEMOTRON_3_5_INT8
+    } else {
+        when (model) {
+            DesertAntModel.VOZ -> !isRemoteVozActive
+            DesertAntModel.EAR -> earEnabled && !isRemoteEarActive
+            DesertAntModel.PUNCT -> punctEnabled
+            DesertAntModel.GEMMA_4_E2B -> isLocalLlmEnabled && model == selectedLlmModel.desertAntModel
+            DesertAntModel.NEMOTRON_3_5_INT8 -> false
+        }
     }
 
     /**
-     * `true` when [model] is currently required locally (`Voz` when Remote Voz API is not active).
-     * When Remote Voz API is connected (`isRemoteVozActive == true`), local `Voz` is no longer
-     * required and can be deleted cleanly to reclaim 1.18 GB.
+     * `true` when [model] is currently required locally (`Voz` when Remote Voz API and Nemotron Live Mode are not active).
+     * When Remote Voz API or Nemotron Live Mode is active, local `Voz` is no longer required and can be
+     * deleted cleanly to reclaim 1.18 GB.
      */
     fun isModelLocallyRequired(model: DesertAntModel): Boolean =
-        model == DesertAntModel.VOZ && !isRemoteVozActive
+        model == DesertAntModel.VOZ && !isRemoteVozActive && !nemotronLiveModeEnabled
 
     /**
      * `true` when any cached files for [model] can safely be deleted without breaking the active
-     * configuration (including local `Voz` when Remote Voz API is active, bypassed `Punct` when AI
+     * configuration (including local `Voz` when Remote Voz API or Nemotron Live Mode is active, bypassed `Punct` when AI
      * post-processing handles formatting, or any disabled/inactive model).
      */
     fun canDeleteModel(model: DesertAntModel): Boolean = when {
@@ -785,11 +813,15 @@ data class ModelSettings(
     val autoUnloadSummary: String
         get() = autoUnloadSummary(modelAutoUnloadMinutes)
 
-    fun enabledModels(): List<DesertAntModel> = buildList {
-        if (!isRemoteVozActive) add(DesertAntModel.VOZ)
-        if (earEnabled && !isRemoteEarActive) add(DesertAntModel.EAR)
-        if (punctEnabled) add(DesertAntModel.PUNCT)
-        if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
+    fun enabledModels(): List<DesertAntModel> = if (nemotronLiveModeEnabled) {
+        listOf(DesertAntModel.NEMOTRON_3_5_INT8)
+    } else {
+        buildList {
+            if (!isRemoteVozActive) add(DesertAntModel.VOZ)
+            if (earEnabled && !isRemoteEarActive) add(DesertAntModel.EAR)
+            if (punctEnabled) add(DesertAntModel.PUNCT)
+            if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
+        }
     }
 
     /**
@@ -797,19 +829,25 @@ data class ModelSettings(
      * before remote API URLs and keys are filled in, so API-mode selections require zero
      * downloadable local LLM weights.
      */
-    fun plannedLocalModels(): List<DesertAntModel> = buildList {
-        if (!remoteVozEnabled) add(DesertAntModel.VOZ)
-        if (earEnabled && !remoteEarEnabled) add(DesertAntModel.EAR)
-        if (punctEnabled) add(DesertAntModel.PUNCT)
-        if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
-            add(selectedLlmModel.desertAntModel)
+    fun plannedLocalModels(): List<DesertAntModel> = if (nemotronLiveModeEnabled) {
+        listOf(DesertAntModel.NEMOTRON_3_5_INT8)
+    } else {
+        buildList {
+            if (!remoteVozEnabled) add(DesertAntModel.VOZ)
+            if (earEnabled && !remoteEarEnabled) add(DesertAntModel.EAR)
+            if (punctEnabled) add(DesertAntModel.PUNCT)
+            if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                add(selectedLlmModel.desertAntModel)
+            }
         }
     }
 
     /**
      * Estimated peak local RAM (MB) matching [plannedLocalModels] before API credentials are entered.
      */
-    fun plannedPeakRamMb(): Int =
+    fun plannedPeakRamMb(): Int = if (nemotronLiveModeEnabled) {
+        850
+    } else {
         (if (!remoteVozEnabled) 1400 else 0) +
             (if (earEnabled && !remoteEarEnabled) 50 else 0) +
             when {
@@ -818,6 +856,7 @@ data class ModelSettings(
                 punctEnabled && !gemmaEnabled -> 120
                 else -> 0
             }
+    }
 
     companion object {
         const val PREFS_NAME = "openflow_model_settings"
@@ -860,6 +899,8 @@ data class ModelSettings(
         const val KEY_CUSTOM_VOCABULARY = "custom_vocabulary"
         const val KEY_HARDWARE_ACCELERATOR = "hardware_accelerator"
         const val KEY_MODEL_AUTO_UNLOAD_MINUTES = "model_auto_unload_minutes"
+        const val KEY_NEMOTRON_LIVE_MODE_ENABLED = "nemotron_live_mode_enabled"
+        const val KEY_NEMOTRON_AUTO_LANGUAGE = "nemotron_auto_language"
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 
         const val DEFAULT_MODEL_AUTO_UNLOAD_MINUTES = 5
@@ -1051,7 +1092,9 @@ data class ModelSettings(
                 preferredLanguage = sanitizedLang,
                 customVocabulary = vocabList,
                 hardwareAccelerator = accel,
-                modelAutoUnloadMinutes = autoUnloadMinutes
+                modelAutoUnloadMinutes = autoUnloadMinutes,
+                nemotronLiveModeEnabled = prefs.getBoolean(KEY_NEMOTRON_LIVE_MODE_ENABLED, false),
+                nemotronAutoLanguage = prefs.getBoolean(KEY_NEMOTRON_AUTO_LANGUAGE, true)
             )
         }
 
@@ -1111,6 +1154,8 @@ data class ModelSettings(
                 .putString(KEY_CUSTOM_VOCABULARY, jsonArray.toString())
                 .putString(KEY_HARDWARE_ACCELERATOR, settings.hardwareAccelerator.id)
                 .putInt(KEY_MODEL_AUTO_UNLOAD_MINUTES, validAutoUnload)
+                .putBoolean(KEY_NEMOTRON_LIVE_MODE_ENABLED, settings.nemotronLiveModeEnabled)
+                .putBoolean(KEY_NEMOTRON_AUTO_LANGUAGE, settings.nemotronAutoLanguage)
                 .apply()
         }
 
@@ -1166,7 +1211,8 @@ object DesertAntModelStorage {
         DesertAntModel.VOZ to "v0.4.0",
         DesertAntModel.EAR to "v0.2.0",
         DesertAntModel.PUNCT to "v1.0.0",
-        DesertAntModel.GEMMA_4_E2B to "v1.0.0"
+        DesertAntModel.GEMMA_4_E2B to "v1.0.0",
+        DesertAntModel.NEMOTRON_3_5_INT8 to "v1.0.0"
     )
 
     // In-memory cache of (targetDir.absolutePath -> (lastModifiedSum, sizeSum)) for verified model directories
