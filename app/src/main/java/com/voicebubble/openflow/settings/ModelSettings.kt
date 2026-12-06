@@ -623,7 +623,8 @@ data class ModelSettings(
     val hardwareAccelerator: HardwareAccelerator = HardwareAccelerator.AUTO,
     val modelAutoUnloadMinutes: Int = DEFAULT_MODEL_AUTO_UNLOAD_MINUTES,
     val nemotronLiveModeEnabled: Boolean = false,
-    val nemotronAutoLanguage: Boolean = true
+    val nemotronAutoLanguage: Boolean = true,
+    val nemotronLivePreviewInBubble: Boolean = false
 ) {
     /**
      * `Voz` is the core STT engine (on-device unless [isRemoteVozActive] is true) and cannot be disabled.
@@ -901,6 +902,7 @@ data class ModelSettings(
         const val KEY_MODEL_AUTO_UNLOAD_MINUTES = "model_auto_unload_minutes"
         const val KEY_NEMOTRON_LIVE_MODE_ENABLED = "nemotron_live_mode_enabled"
         const val KEY_NEMOTRON_AUTO_LANGUAGE = "nemotron_auto_language"
+        const val KEY_NEMOTRON_LIVE_PREVIEW_IN_BUBBLE = "nemotron_live_preview_in_bubble"
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 
         const val DEFAULT_MODEL_AUTO_UNLOAD_MINUTES = 5
@@ -1094,7 +1096,8 @@ data class ModelSettings(
                 hardwareAccelerator = accel,
                 modelAutoUnloadMinutes = autoUnloadMinutes,
                 nemotronLiveModeEnabled = prefs.getBoolean(KEY_NEMOTRON_LIVE_MODE_ENABLED, false),
-                nemotronAutoLanguage = prefs.getBoolean(KEY_NEMOTRON_AUTO_LANGUAGE, true)
+                nemotronAutoLanguage = prefs.getBoolean(KEY_NEMOTRON_AUTO_LANGUAGE, true),
+                nemotronLivePreviewInBubble = prefs.getBoolean(KEY_NEMOTRON_LIVE_PREVIEW_IN_BUBBLE, false)
             )
         }
 
@@ -1156,6 +1159,7 @@ data class ModelSettings(
                 .putInt(KEY_MODEL_AUTO_UNLOAD_MINUTES, validAutoUnload)
                 .putBoolean(KEY_NEMOTRON_LIVE_MODE_ENABLED, settings.nemotronLiveModeEnabled)
                 .putBoolean(KEY_NEMOTRON_AUTO_LANGUAGE, settings.nemotronAutoLanguage)
+                .putBoolean(KEY_NEMOTRON_LIVE_PREVIEW_IN_BUBBLE, settings.nemotronLivePreviewInBubble)
                 .apply()
         }
 

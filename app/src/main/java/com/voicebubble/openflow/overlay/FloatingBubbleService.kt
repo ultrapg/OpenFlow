@@ -315,7 +315,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
     private val processingProgress = MutableStateFlow("")
     private val processingProgressState = MutableStateFlow(ProcessingProgress.EMPTY)
     private val liveTranscriptText = MutableStateFlow("")
-    private val isNemotronLiveModeFlow = MutableStateFlow(false)
+    private val showLiveTranscriptInBubbleFlow = MutableStateFlow(false)
     private val isScreenInteractive = MutableStateFlow(true)
     private val isBubbleVisibleFlow = MutableStateFlow(false)
     private val bubbleSizeFlow = MutableStateFlow(52f)
@@ -342,7 +342,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
 
     private val modelPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         val updatedSettings = ModelSettings.load(this@FloatingBubbleService)
-        isNemotronLiveModeFlow.value = updatedSettings.nemotronLiveModeEnabled
+        showLiveTranscriptInBubbleFlow.value =
+            updatedSettings.nemotronLiveModeEnabled && updatedSettings.nemotronLivePreviewInBubble
         serviceScope.launch(Dispatchers.Default) {
             smartPipeline.reloadSettings(updatedSettings)
         }
@@ -369,7 +370,9 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         savedStateRegistryController.performRestore(null)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         smartPipeline = SmartPipeline.getInstance(this)
-        isNemotronLiveModeFlow.value = ModelSettings.load(this).nemotronLiveModeEnabled
+        val initialModelSettings = ModelSettings.load(this)
+        showLiveTranscriptInBubbleFlow.value =
+            initialModelSettings.nemotronLiveModeEnabled && initialModelSettings.nemotronLivePreviewInBubble
         val interactive = checkScreenInteractive()
         isScreenInteractive.value = interactive
         TextInjectionAccessibilityService.isScreenInteractive.value = interactive
@@ -768,7 +771,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
             previousJob?.cancelAndJoin()
             try {
                 val activeSettings = ModelSettings.load(this@FloatingBubbleService)
-                isNemotronLiveModeFlow.value = activeSettings.nemotronLiveModeEnabled
+                showLiveTranscriptInBubbleFlow.value =
+                    activeSettings.nemotronLiveModeEnabled && activeSettings.nemotronLivePreviewInBubble
                 if (activeSettings.nemotronLiveModeEnabled) {
                     val nemotronDownloaded = DesertAntModelStorage.isModelDownloaded(
                         this@FloatingBubbleService,
@@ -970,7 +974,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                     val progressText by processingProgress.collectAsState()
                     val progressState by processingProgressState.collectAsState()
                     val liveTranscript by liveTranscriptText.collectAsState()
-                    val isNemotronLiveMode by isNemotronLiveModeFlow.collectAsState()
+                    val showLiveTranscriptInBubble by showLiveTranscriptInBubbleFlow.collectAsState()
                     val settingsPrefs = androidx.compose.runtime.remember {
                         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     }
@@ -985,7 +989,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                         pipelinePhase = pipelineStatus.phase,
                         isModelLoaded = pipelineStatus.isReady,
                         liveTranscriptText = liveTranscript,
-                        isLiveStreamingMode = isNemotronLiveMode,
+                        isLiveStreamingMode = showLiveTranscriptInBubble,
                         onDragDelta = { dx, dy ->
                             if (dx.isNaN() || dy.isNaN()) return@BubbleOverlayComponent
                             val dm = resources.displayMetrics
@@ -1033,7 +1037,9 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                             }
 
                             val activeModelSettings = ModelSettings.load(this@FloatingBubbleService)
-                            isNemotronLiveModeFlow.value = activeModelSettings.nemotronLiveModeEnabled
+                            val showLivePreview = activeModelSettings.nemotronLiveModeEnabled &&
+                                activeModelSettings.nemotronLivePreviewInBubble
+                            showLiveTranscriptInBubbleFlow.value = showLivePreview
 
                             val cycleId = recordingCycleId.incrementAndGet()
                             processingProgress.value = ""
@@ -1062,7 +1068,11 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                     scope = serviceScope,
                                     audio = audioController,
                                     pipeline = smartPipeline,
-                                    onPartialTranscript = { partial -> liveTranscriptText.value = partial },
+                                    onPartialTranscript = { partial ->
+                                        if (showLivePreview) {
+                                            liveTranscriptText.value = partial
+                                        }
+                                    },
                                     onStageProgress = { stageLabel -> processingProgress.value = stageLabel },
                                     onProgress = { state -> processingProgressState.value = state }
                                 ).also {

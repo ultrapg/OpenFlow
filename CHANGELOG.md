@@ -2,6 +2,17 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.24.1] - 2026-12-06
+
+### Changed
+- **Top Speech Recognition Engine Dropdown Picker (`SpeechRecognitionSettingsSection`):**
+  - Replaced the standalone Nemotron card with a top-level **Speech Recognition Engine** dropdown switching between **`Voz + Ear (Standard)`** and **`Nemotron 3.5 Live (Experimental)`**.
+  - Shows only the active engine's supported model controls directly beneath the dropdown and filters live Pipeline Status chips to the selected engine.
+- **Live Bubble Transcript Preview Off by Default (`ModelSettings`, `FloatingBubbleService`):**
+  - Added `nemotronLivePreviewInBubble` (default `false`) so Nemotron keeps the recording bubble compact while streaming in the background and pasting the full accumulated transcript once on Stop, with an optional opt-in switch under Nemotron's Settings controls.
+- **Capability-Aware Settings Layout (`SpeechRecognitionSettingsSection`, `DictationChunkingSettingsSection`, `MainActivity`):**
+  - Reorganized Settings cleanly top-to-bottom and visually grayed out + disabled features unsupported by Nemotron (`AI Post-Processing & Formatting`, `Hardware Acceleration`, `Custom Vocabulary`, `Dictation Chunking`, and manual `Language` selection when Auto-detect is enabled).
+
 ## [2.24.0] - 2026-12-05
 
 ### Added

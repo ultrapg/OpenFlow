@@ -201,14 +201,15 @@ class NemotronStreamingTest {
             assertTrue(artifact.downloadUrl!!.startsWith("https://huggingface.co/"))
         }
 
-        // Disabled by default
+        // Disabled by default (including live transcript preview in bubble)
         val defaults = ModelSettings()
         assertFalse(defaults.nemotronLiveModeEnabled)
         assertTrue(defaults.nemotronAutoLanguage)
+        assertFalse(defaults.nemotronLivePreviewInBubble)
         assertFalse(defaults.isModelEnabled(model))
         assertTrue(defaults.canDeleteModel(model))
 
-        // Enabled enforces formatting off and replaces Voz/Ear/Punct/LLM
+        // Enabled enforces formatting off, keeps bubble preview off by default, and replaces Voz/Ear/Punct/LLM
         val nemotronOn = defaults.copy(
             nemotronLiveModeEnabled = true,
             earEnabled = true,
@@ -217,6 +218,7 @@ class NemotronStreamingTest {
             formattingEngineEnabled = true,
             llmProvider = LlmProviderMode.LOCAL
         )
+        assertFalse(nemotronOn.nemotronLivePreviewInBubble)
         assertEquals(listOf(model), nemotronOn.enabledModels())
         assertEquals(listOf(model), nemotronOn.plannedLocalModels())
         assertEquals(850, nemotronOn.estimatedPeakRamMb)
@@ -224,6 +226,11 @@ class NemotronStreamingTest {
         assertEquals(model.sizeMb, nemotronOn.activeDiskFootprintMb)
         assertFalse(nemotronOn.isPunctEffectivelyActive)
         assertEquals("Off (Nemotron Live)", nemotronOn.aiSectionSummaryLabel)
+
+        val nemotronWithBubblePreview = nemotronOn.copy(nemotronLivePreviewInBubble = true)
+        assertTrue(nemotronWithBubblePreview.nemotronLivePreviewInBubble)
+        assertEquals("Off (Nemotron Live)", nemotronWithBubblePreview.aiSectionSummaryLabel)
+        assertFalse(nemotronWithBubblePreview.isPunctEffectivelyActive)
 
         assertTrue(nemotronOn.isModelEnabled(model))
         assertFalse(nemotronOn.canDeleteModel(model))

@@ -387,7 +387,8 @@ class MainActivity : ComponentActivity() {
                             Spacer(modifier = Modifier.height(24.dp))
 
                             DictationChunkingSettingsSection(
-                                earEnabled = modelSettings.earEnabled
+                                earEnabled = modelSettings.earEnabled,
+                                isNemotronLiveMode = modelSettings.nemotronLiveModeEnabled
                             )
 
                             Spacer(modifier = Modifier.height(24.dp))

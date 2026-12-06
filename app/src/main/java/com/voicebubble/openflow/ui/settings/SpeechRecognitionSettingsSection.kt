@@ -18,6 +18,7 @@ package com.voicebubble.openflow.ui.settings
 
 import ai.desertant.voz.Voz
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -93,6 +94,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -424,6 +426,9 @@ fun SpeechRecognitionSettingsSection(
         }
     }
 
+    val isNemotronPendingDownload = DesertAntModel.NEMOTRON_3_5_INT8 in downloadState.pendingAutoEnableModels
+    val isNemotronSelected = settings.nemotronLiveModeEnabled || isNemotronPendingDownload
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -435,7 +440,463 @@ fun SpeechRecognitionSettingsSection(
             color = MaterialTheme.colorScheme.onBackground
         )
 
-        // 1. Resource Summary & Live Model Status Card
+        // 1. Top Speech Recognition Engine Dropdown Picker + Active Engine Supported Features
+        var engineDropdownExpanded by remember { mutableStateOf(false) }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Speech Recognition Engine",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { engineDropdownExpanded = true },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (isNemotronSelected) "Nemotron 3.5 Live" else "Voz + Ear",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (isNemotronSelected) {
+                                        CapabilityBadge(
+                                            text = "EXPERIMENTAL",
+                                            emphasized = true
+                                        )
+                                    } else {
+                                        CapabilityBadge(text = "Standard")
+                                    }
+                                }
+                                Text(
+                                    text = if (isNemotronSelected) {
+                                        "560ms INT8 ONNX • CPU-only • 40 locales • Text formatting off"
+                                    } else {
+                                        "25 languages • NPU / GPU / CPU • Supports Ear, Punct & AI"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "Choose speech recognition engine",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = engineDropdownExpanded,
+                        onDismissRequest = { engineDropdownExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        text = "Voz + Ear (Standard)",
+                                        fontWeight = if (!isNemotronSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "Supports Ear, Punct, AI Post-Processing, NPU/GPU & Chunking",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            onClick = {
+                                engineDropdownExpanded = false
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
+                                if (settings.nemotronLiveModeEnabled) {
+                                    persistAndReload(settings.copy(nemotronLiveModeEnabled = false))
+                                }
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        text = "Nemotron 3.5 Live (Experimental)",
+                                        fontWeight = if (isNemotronSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "560ms INT8 ONNX (${DesertAntModel.NEMOTRON_3_5_INT8.sizeMb} MB) • CPU-only • Formatting off",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            onClick = {
+                                engineDropdownExpanded = false
+                                if (!isNemotronSelected) {
+                                    handleOptionalToggle(DesertAntModel.NEMOTRON_3_5_INT8, true)
+                                }
+                            }
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
+                if (isNemotronSelected) {
+                    val nemotronLoadState = pipelineStatus.modelStates[DesertAntModel.NEMOTRON_3_5_INT8]
+                    val nemotronDownloadState = if (downloadState.activeModel == DesertAntModel.NEMOTRON_3_5_INT8 &&
+                        (downloadState.isRunning || downloadState.isPaused)
+                    ) {
+                        downloadState
+                    } else {
+                        null
+                    }
+                    val nemotronDownloaded = downloadedStatusMap[DesertAntModel.NEMOTRON_3_5_INT8] == true
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Nemotron 3.5 INT8 (560ms • ${DesertAntModel.NEMOTRON_3_5_INT8.sizeMb} MB)",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            CapabilityBadge(text = "CPU-Only ONNX", emphasized = true)
+                            CapabilityBadge(text = "560ms Streaming")
+                            CapabilityBadge(text = "Text Formatting Off")
+                            CapabilityBadge(text = "Pastes Full Text on Stop")
+                        }
+                        if (nemotronLoadState != null) {
+                            val statusColor = when (nemotronLoadState) {
+                                ModelLoadState.LOADED -> Color(0xFF2E7D32)
+                                ModelLoadState.ACTIVE -> MaterialTheme.colorScheme.primary
+                                ModelLoadState.LOADING -> Color(0xFFEF6C00)
+                                ModelLoadState.ERROR -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Text(
+                                text = "Status: ${nemotronLoadState.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = statusColor
+                            )
+                        }
+
+                        if (nemotronDownloadState != null) {
+                            ModelDownloadProgressSection(
+                                activeDownloadState = nemotronDownloadState,
+                                onPause = { ModelDownloadManager.pauseDownloads() },
+                                onResume = { handleOptionalToggle(DesertAntModel.NEMOTRON_3_5_INT8, true) }
+                            )
+                        } else if (!nemotronDownloaded) {
+                            OutlinedButton(
+                                onClick = { handleOptionalToggle(DesertAntModel.NEMOTRON_3_5_INT8, true) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudDownload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Download Nemotron 3.5 (${DesertAntModel.NEMOTRON_3_5_INT8.sizeMb} MB)")
+                            }
+                        }
+
+                        if (downloadState.errorMessage != null &&
+                            downloadState.activeModel == DesertAntModel.NEMOTRON_3_5_INT8
+                        ) {
+                            Text(
+                                text = downloadState.errorMessage ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Button(
+                                onClick = { handleOptionalToggle(DesertAntModel.NEMOTRON_3_5_INT8, true) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Resume Nemotron Download")
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    persistAndReload(settings.copy(nemotronAutoLanguage = !settings.nemotronAutoLanguage))
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp)
+                            ) {
+                                Text(
+                                    text = "Auto-detect language (40 locales)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = if (settings.nemotronAutoLanguage) {
+                                        "Built-in multilingual prompt (auto)"
+                                    } else {
+                                        "Using Language setting below (${ModelSettings.languageDisplayName(settings.preferredLanguage)})"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.nemotronAutoLanguage,
+                                onCheckedChange = {
+                                    persistAndReload(settings.copy(nemotronAutoLanguage = it))
+                                }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    persistAndReload(
+                                        settings.copy(nemotronLivePreviewInBubble = !settings.nemotronLivePreviewInBubble)
+                                    )
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp)
+                            ) {
+                                Text(
+                                    text = "Show live transcript in bubble",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Off by default — keeps the recording bubble compact while streaming in the background and pasting full text on Stop.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.nemotronLivePreviewInBubble,
+                                onCheckedChange = {
+                                    persistAndReload(settings.copy(nemotronLivePreviewInBubble = it))
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    // Voz (Local or Remote API)
+                    val vozTitle = if (settings.isRemoteVozActive) {
+                        "Voz — Speech Recognition (Remote API)"
+                    } else {
+                        "Voz — Speech Recognition (${DesertAntModel.VOZ.sizeMb} MB)"
+                    }
+                    val vozSubtitle = when {
+                        settings.isRemoteVozActive ->
+                            "Using remote model '${settings.remoteVozModel.trim()}' • 0 MB local RAM"
+                        settings.remoteVozEnabled ->
+                            "Remote Voz selected • Finish configuring URL & model below (local fallback active)"
+                        else ->
+                            "Required • Core transcription across 25 European languages"
+                    }
+                    ModelToggleItem(
+                        title = vozTitle,
+                        subtitle = vozSubtitle,
+                        loadState = pipelineStatus.modelStates[DesertAntModel.VOZ],
+                        checked = true,
+                        enabled = false,
+                        isLocked = true,
+                        activeDownloadState = if (!settings.isRemoteVozActive && downloadState.activeModel == DesertAntModel.VOZ && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
+                        onPause = { ModelDownloadManager.pauseDownloads() },
+                        onResume = { handleOptionalToggle(DesertAntModel.VOZ, true) },
+                        onCheckedChange = {}
+                    )
+                    if (!settings.isRemoteVozActive &&
+                        downloadedStatusMap[DesertAntModel.VOZ] == false &&
+                        downloadState.activeModel != DesertAntModel.VOZ
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                ModelDownloadManager.startQueue(
+                                    context = context,
+                                    models = listOf(DesertAntModel.VOZ),
+                                    autoEnableOnComplete = false,
+                                    onAllCompleted = {
+                                        storageRefreshTick++
+                                        val latest = ModelSettings.load(context)
+                                        onSettingsChanged(latest)
+                                        smartPipeline.reloadSettingsAsync(latest)
+                                    }
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Download Local Voz (${DesertAntModel.VOZ.sizeMb} MB)")
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    // Ear (Local or Remote API)
+                    val earTitle = if (settings.isRemoteEarActive) {
+                        "Ear — Auto Language Detection (Remote API)"
+                    } else {
+                        "Ear — Auto Language Detection (${DesertAntModel.EAR.sizeMb} MB)"
+                    }
+                    val earSubtitle = if (settings.isRemoteEarActive) {
+                        val endpointTag = if (settings.remoteEarUseSameEndpoint && settings.remoteVozEnabled) {
+                            "shared endpoint"
+                        } else {
+                            "separate endpoint"
+                        }
+                        "Using remote model '${settings.remoteEarModel.trim()}' ($endpointTag) • 0 MB local RAM"
+                    } else {
+                        DesertAntModel.EAR.roleSummary
+                    }
+                    ModelToggleItem(
+                        title = earTitle,
+                        subtitle = earSubtitle,
+                        loadState = pipelineStatus.modelStates[DesertAntModel.EAR],
+                        checked = settings.earEnabled || DesertAntModel.EAR in downloadState.pendingAutoEnableModels,
+                        enabled = !(downloadState.isRunning && downloadState.activeModel == DesertAntModel.EAR),
+                        isLocked = false,
+                        activeDownloadState = if (!settings.isRemoteEarActive && downloadState.activeModel == DesertAntModel.EAR && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
+                        onPause = { ModelDownloadManager.pauseDownloads() },
+                        onResume = { handleOptionalToggle(DesertAntModel.EAR, true) },
+                        onCheckedChange = { handleOptionalToggle(DesertAntModel.EAR, it) }
+                    )
+
+                    HorizontalDivider()
+
+                    // Punct (Off by default)
+                    val punctSubtitle = when {
+                        settings.isOpenAiApiEnabled ->
+                            "Automatically bypassed & kept out of RAM while OpenAI API (${settings.openAiModel.trim()}) is active"
+                        /* GEMINI_NANO_DISABLED
+                        settings.isGeminiNanoEnabled ->
+                            "Automatically bypassed & kept out of RAM while ${settings.geminiNanoVariant.shortLabel} is active"
+                        */
+                        settings.isLocalLlmEnabled ->
+                            "Automatically bypassed & kept out of RAM while ${settings.selectedLlmModel.shortLabel} is active"
+                        else ->
+                            DesertAntModel.PUNCT.roleSummary
+                    }
+                    ModelToggleItem(
+                        title = "Punct — Text & Punctuation Cleanup (${DesertAntModel.PUNCT.sizeMb} MB)",
+                        subtitle = punctSubtitle,
+                        loadState = pipelineStatus.modelStates[DesertAntModel.PUNCT],
+                        checked = settings.punctEnabled || DesertAntModel.PUNCT in downloadState.pendingAutoEnableModels,
+                        enabled = !(downloadState.isRunning && downloadState.activeModel == DesertAntModel.PUNCT),
+                        isLocked = false,
+                        activeDownloadState = if (downloadState.activeModel == DesertAntModel.PUNCT && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
+                        onPause = { ModelDownloadManager.pauseDownloads() },
+                        onResume = { handleOptionalToggle(DesertAntModel.PUNCT, true) },
+                        onCheckedChange = { handleOptionalToggle(DesertAntModel.PUNCT, it) }
+                    )
+
+                    if (downloadState.errorMessage != null &&
+                        downloadState.activeModel != DesertAntModel.NEMOTRON_3_5_INT8
+                    ) {
+                        Text(
+                            text = downloadState.errorMessage ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        val targetModels = (downloadState.pendingAutoEnableModels + listOfNotNull(downloadState.activeModel))
+                            .filterNot { it == DesertAntModel.NEMOTRON_3_5_INT8 }
+                            .distinct()
+                        if (targetModels.isNotEmpty()) {
+                            Button(
+                                onClick = {
+                                    ModelDownloadManager.startQueue(
+                                        context = context,
+                                        models = targetModels,
+                                        autoEnableOnComplete = downloadState.pendingAutoEnableModels.isNotEmpty(),
+                                        onAllCompleted = {
+                                            storageRefreshTick++
+                                            val latest = ModelSettings.load(context)
+                                            onSettingsChanged(latest)
+                                            smartPipeline.reloadSettingsAsync(latest)
+                                        }
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Resume Download")
+                            }
+                        }
+                    }
+
+                    RemoteAudioModelsCollapsibleSection(
+                        settings = settings,
+                        onPersistSettings = persistAndReload
+                    )
+                }
+            }
+        }
+
+        // 2. Resource Summary & Live Model Status Card
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -496,22 +957,15 @@ fun SpeechRecognitionSettingsSection(
                     color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
 
-                // Per-model live status pills (active streaming mode first)
-                val visibleStatusModels = if (settings.nemotronLiveModeEnabled) {
-                    listOf(
-                        DesertAntModel.NEMOTRON_3_5_INT8,
-                        DesertAntModel.VOZ,
-                        DesertAntModel.EAR,
-                        DesertAntModel.PUNCT,
-                        settings.selectedLlmModel.desertAntModel
-                    )
+                // Per-model live status pills filtered strictly to the active engine
+                val visibleStatusModels = if (isNemotronSelected) {
+                    listOf(DesertAntModel.NEMOTRON_3_5_INT8)
                 } else {
                     listOf(
                         DesertAntModel.VOZ,
                         DesertAntModel.EAR,
                         DesertAntModel.PUNCT,
-                        settings.selectedLlmModel.desertAntModel,
-                        DesertAntModel.NEMOTRON_3_5_INT8
+                        settings.selectedLlmModel.desertAntModel
                     )
                 }
                 FlowRow(
@@ -673,7 +1127,8 @@ fun SpeechRecognitionSettingsSection(
             }
         }
 
-        // 2. Hardware Acceleration Selector (Auto / NPU / GPU / CPU)
+        // 3. Language Selector (Active for Voz+Ear or Nemotron manual language; grayed out when Nemotron Auto is on)
+        val languageSelectorEnabled = !isNemotronSelected || !settings.nemotronAutoLanguage
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -681,193 +1136,64 @@ fun SpeechRecognitionSettingsSection(
             )
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier
+                    .padding(16.dp)
+                    .alpha(if (languageSelectorEnabled) 1f else DISABLED_SECTION_ALPHA),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Hardware Acceleration (NPU / GPU / CPU)",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Active delegate: ${pipelineStatus.activeAcceleratorLabel}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "Detected NPU / SoC: ${pipelineStatus.detectedNpuSummary}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Default.Bolt,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                val selectorTitle = when {
+                    isNemotronSelected && settings.nemotronAutoLanguage -> "Language"
+                    isNemotronSelected -> "Nemotron Language Hint"
+                    settings.earEnabled -> "Fallback Language (Used if auto-detect is uncertain)"
+                    else -> "Transcription Language (Manual)"
+                }
+                val selectorSubtitle = when {
+                    isNemotronSelected && settings.nemotronAutoLanguage ->
+                        "Handled automatically by Nemotron 3.5 across 40 locales. Turn off 'Auto-detect language' above to pick a manual hint."
+                    isNemotronSelected ->
+                        "Preferred language hint passed to Nemotron's multilingual prompt."
+                    else ->
+                        "Supported by Voz (${Voz.supportedLanguages.size} European languages)"
                 }
 
-                HardwareAccelerator.entries.forEach { accelerator ->
-                    val selected = settings.hardwareAccelerator == accelerator
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                if (!selected) {
-                                    persistAndReload(settings.copy(hardwareAccelerator = accelerator))
-                                }
-                            }
-                            .padding(vertical = 4.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = selected,
-                            onClick = {
-                                if (!selected) {
-                                    persistAndReload(settings.copy(hardwareAccelerator = accelerator))
-                                }
-                            }
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = accelerator.displayName,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                            )
-                            Text(
-                                text = accelerator.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2b. Experimental: Nemotron 3.5 Live Mode (CPU-only ONNX, text formatting off)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Experimental: Nemotron 3.5 Live Mode",
+                        text = selectorTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.tertiaryContainer
-                    ) {
-                        Text(
-                            text = "EXPERIMENTAL",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
+                    if (isNemotronSelected && settings.nemotronAutoLanguage) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        CapabilityBadge(text = "Auto (40 locales)")
                     }
                 }
-
-                ModelToggleItem(
-                    title = "Nemotron 3.5 INT8 (560ms • ${DesertAntModel.NEMOTRON_3_5_INT8.sizeMb} MB)",
-                    subtitle = "CPU-only ONNX streaming • Text formatting off • Builds transcript live and pastes full text on Stop",
-                    loadState = pipelineStatus.modelStates[DesertAntModel.NEMOTRON_3_5_INT8],
-                    checked = settings.nemotronLiveModeEnabled || DesertAntModel.NEMOTRON_3_5_INT8 in downloadState.pendingAutoEnableModels,
-                    enabled = !(downloadState.isRunning && downloadState.activeModel == DesertAntModel.NEMOTRON_3_5_INT8),
-                    isLocked = false,
-                    activeDownloadState = if (downloadState.activeModel == DesertAntModel.NEMOTRON_3_5_INT8 && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
-                    onPause = { ModelDownloadManager.pauseDownloads() },
-                    onResume = { handleOptionalToggle(DesertAntModel.NEMOTRON_3_5_INT8, true) },
-                    onCheckedChange = { handleOptionalToggle(DesertAntModel.NEMOTRON_3_5_INT8, it) }
+                Text(
+                    text = selectorSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                if (downloadState.errorMessage != null && downloadState.activeModel == DesertAntModel.NEMOTRON_3_5_INT8) {
-                    Text(
-                        text = downloadState.errorMessage ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                    Button(
-                        onClick = { handleOptionalToggle(DesertAntModel.NEMOTRON_3_5_INT8, true) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Resume Nemotron Download")
-                    }
-                }
-
-                if (settings.nemotronLiveModeEnabled) {
-                    Text(
-                        text = "Active: CPU-only ONNX • 560ms chunks • Formatting, Punct & AI Post-Processing bypassed",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-
-                    HorizontalDivider()
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                persistAndReload(settings.copy(nemotronAutoLanguage = !settings.nemotronAutoLanguage))
-                            }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 12.dp)
-                        ) {
-                            Text(
-                                text = "Auto-detect language (40 locales)",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = if (settings.nemotronAutoLanguage) {
-                                    "Built-in multilingual prompt (auto)"
-                                } else {
-                                    "Using Preferred Language (${ModelSettings.languageDisplayName(settings.preferredLanguage)})"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = settings.nemotronAutoLanguage,
-                            onCheckedChange = {
-                                persistAndReload(settings.copy(nemotronAutoLanguage = it))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Voz.supportedLanguages.forEach { langCode ->
+                        val selected = settings.preferredLanguage == langCode
+                        FilterChip(
+                            selected = selected,
+                            enabled = languageSelectorEnabled,
+                            onClick = {
+                                persistAndReload(settings.copy(preferredLanguage = langCode))
+                            },
+                            label = {
+                                Text(ModelSettings.languageDisplayName(langCode))
                             }
                         )
                     }
@@ -875,7 +1201,14 @@ fun SpeechRecognitionSettingsSection(
             }
         }
 
-        // 3. Model Toggle Rows (Specification Section 5.2.2)
+        // 4. AI Post-Processing & Formatting (Collapsed by default; grayed out & disabled for Nemotron)
+        val openAiSetupPending = settings.gemmaEnabled &&
+            settings.llmProvider == LlmProviderMode.OPENAI_API &&
+            !settings.isOpenAiApiEnabled
+        var aiSectionExpanded by rememberSaveable { mutableStateOf(openAiSetupPending) }
+        val aiCardEnabled = !isNemotronSelected
+        val effectiveAiSectionExpanded = aiSectionExpanded && aiCardEnabled
+        val isAiActive = aiCardEnabled && settings.isAiPostProcessingActive
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -883,192 +1216,10 @@ fun SpeechRecognitionSettingsSection(
             )
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (aiCardEnabled) 1f else DISABLED_SECTION_ALPHA)
             ) {
-                Text(
-                    text = "Desert Ant Audio Models",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                if (settings.nemotronLiveModeEnabled) {
-                    Text(
-                        text = "Bypassed while Experimental Nemotron Live Mode is active (CPU-only, text formatting off).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                // Voz (Local or Remote API)
-                val vozTitle = if (settings.isRemoteVozActive) {
-                    "Voz — Speech Recognition (Remote API)"
-                } else {
-                    "Voz — Speech Recognition (${DesertAntModel.VOZ.sizeMb} MB)"
-                }
-                val vozSubtitle = when {
-                    settings.isRemoteVozActive ->
-                        "Using remote model '${settings.remoteVozModel.trim()}' • 0 MB local RAM"
-                    settings.remoteVozEnabled ->
-                        "Remote Voz selected • Finish configuring URL & model below (local fallback active)"
-                    else ->
-                        "Required • Core transcription across 25 European languages"
-                }
-                ModelToggleItem(
-                    title = vozTitle,
-                    subtitle = vozSubtitle,
-                    loadState = pipelineStatus.modelStates[DesertAntModel.VOZ],
-                    checked = true,
-                    enabled = false,
-                    isLocked = true,
-                    activeDownloadState = if (!settings.isRemoteVozActive && downloadState.activeModel == DesertAntModel.VOZ && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
-                    onPause = { ModelDownloadManager.pauseDownloads() },
-                    onResume = { handleOptionalToggle(DesertAntModel.VOZ, true) },
-                    onCheckedChange = {}
-                )
-                if (!settings.isRemoteVozActive &&
-                    downloadedStatusMap[DesertAntModel.VOZ] == false &&
-                    downloadState.activeModel != DesertAntModel.VOZ
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            ModelDownloadManager.startQueue(
-                                context = context,
-                                models = listOf(DesertAntModel.VOZ),
-                                autoEnableOnComplete = false,
-                                onAllCompleted = {
-                                    storageRefreshTick++
-                                    val latest = ModelSettings.load(context)
-                                    onSettingsChanged(latest)
-                                    smartPipeline.reloadSettingsAsync(latest)
-                                }
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Download Local Voz (${DesertAntModel.VOZ.sizeMb} MB)")
-                    }
-                }
-
-                HorizontalDivider()
-
-                // Ear (Local or Remote API)
-                val earTitle = if (settings.isRemoteEarActive) {
-                    "Ear — Auto Language Detection (Remote API)"
-                } else {
-                    "Ear — Auto Language Detection (${DesertAntModel.EAR.sizeMb} MB)"
-                }
-                val earSubtitle = if (settings.isRemoteEarActive) {
-                    val endpointTag = if (settings.remoteEarUseSameEndpoint && settings.remoteVozEnabled) {
-                        "shared endpoint"
-                    } else {
-                        "separate endpoint"
-                    }
-                    "Using remote model '${settings.remoteEarModel.trim()}' ($endpointTag) • 0 MB local RAM"
-                } else {
-                    DesertAntModel.EAR.roleSummary
-                }
-                ModelToggleItem(
-                    title = earTitle,
-                    subtitle = earSubtitle,
-                    loadState = pipelineStatus.modelStates[DesertAntModel.EAR],
-                    checked = settings.earEnabled || DesertAntModel.EAR in downloadState.pendingAutoEnableModels,
-                    enabled = !(downloadState.isRunning && downloadState.activeModel == DesertAntModel.EAR),
-                    isLocked = false,
-                    activeDownloadState = if (!settings.isRemoteEarActive && downloadState.activeModel == DesertAntModel.EAR && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
-                    onPause = { ModelDownloadManager.pauseDownloads() },
-                    onResume = { handleOptionalToggle(DesertAntModel.EAR, true) },
-                    onCheckedChange = { handleOptionalToggle(DesertAntModel.EAR, it) }
-                )
-
-                HorizontalDivider()
-
-                // Punct (Off by default)
-                val punctSubtitle = when {
-                    settings.isOpenAiApiEnabled ->
-                        "Automatically bypassed & kept out of RAM while OpenAI API (${settings.openAiModel.trim()}) is active"
-                    /* GEMINI_NANO_DISABLED
-                    settings.isGeminiNanoEnabled ->
-                        "Automatically bypassed & kept out of RAM while ${settings.geminiNanoVariant.shortLabel} is active"
-                    */
-                    settings.isLocalLlmEnabled ->
-                        "Automatically bypassed & kept out of RAM while ${settings.selectedLlmModel.shortLabel} is active"
-                    else ->
-                        DesertAntModel.PUNCT.roleSummary
-                }
-                ModelToggleItem(
-                    title = "Punct — Text & Punctuation Cleanup (${DesertAntModel.PUNCT.sizeMb} MB)",
-                    subtitle = punctSubtitle,
-                    loadState = pipelineStatus.modelStates[DesertAntModel.PUNCT],
-                    checked = settings.punctEnabled || DesertAntModel.PUNCT in downloadState.pendingAutoEnableModels,
-                    enabled = !(downloadState.isRunning && downloadState.activeModel == DesertAntModel.PUNCT),
-                    isLocked = false,
-                    activeDownloadState = if (downloadState.activeModel == DesertAntModel.PUNCT && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
-                    onPause = { ModelDownloadManager.pauseDownloads() },
-                    onResume = { handleOptionalToggle(DesertAntModel.PUNCT, true) },
-                    onCheckedChange = { handleOptionalToggle(DesertAntModel.PUNCT, it) }
-                )
-
-                if (downloadState.errorMessage != null) {
-                    Text(
-                        text = downloadState.errorMessage ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                    val targetModels = (downloadState.pendingAutoEnableModels + listOfNotNull(downloadState.activeModel)).distinct()
-                    if (targetModels.isNotEmpty()) {
-                        Button(
-                            onClick = {
-                                ModelDownloadManager.startQueue(
-                                    context = context,
-                                    models = targetModels,
-                                    autoEnableOnComplete = downloadState.pendingAutoEnableModels.isNotEmpty(),
-                                    onAllCompleted = {
-                                        storageRefreshTick++
-                                        val latest = ModelSettings.load(context)
-                                        onSettingsChanged(latest)
-                                        smartPipeline.reloadSettingsAsync(latest)
-                                    }
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Resume Download")
-                        }
-                    }
-                }
-
-                RemoteAudioModelsCollapsibleSection(
-                    settings = settings,
-                    onPersistSettings = persistAndReload
-                )
-            }
-        }
-
-        // 3b. AI Post-Processing & Formatting (Collapsed by default; auto-expands if API setup is pending)
-        val openAiSetupPending = settings.gemmaEnabled &&
-            settings.llmProvider == LlmProviderMode.OPENAI_API &&
-            !settings.isOpenAiApiEnabled
-        var aiSectionExpanded by rememberSaveable { mutableStateOf(openAiSetupPending) }
-        val isAiActive = !settings.nemotronLiveModeEnabled && settings.isAiPostProcessingActive
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
                 val selectedLlm = settings.selectedLlmModel
                 val selectedDesertModel = selectedLlm.desertAntModel
                 val anyLlmPendingAutoEnable = downloadState.pendingAutoEnableModels.any { it.isLlmModel }
@@ -1076,7 +1227,7 @@ fun SpeechRecognitionSettingsSection(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { aiSectionExpanded = !aiSectionExpanded }
+                        .clickable(enabled = aiCardEnabled) { aiSectionExpanded = !aiSectionExpanded }
                         .padding(16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1084,7 +1235,11 @@ fun SpeechRecognitionSettingsSection(
                     Icon(
                         imageVector = Icons.Default.AutoAwesome,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = if (aiCardEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         modifier = Modifier.size(20.dp)
                     )
                     Column(
@@ -1097,26 +1252,32 @@ fun SpeechRecognitionSettingsSection(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Instant Engine, Gemma 4 E2B & OpenAI API",
+                            text = if (aiCardEnabled) {
+                                "Instant Engine, Gemma 4 E2B & OpenAI API"
+                            } else {
+                                "Not supported in Experimental Nemotron Live Mode (text formatting off)"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = when {
+                                !aiCardEnabled -> MaterialTheme.colorScheme.surface
                                 isAiActive -> MaterialTheme.colorScheme.primaryContainer
-                                !settings.nemotronLiveModeEnabled && settings.formattingEngineEnabled -> MaterialTheme.colorScheme.secondaryContainer
+                                settings.formattingEngineEnabled -> MaterialTheme.colorScheme.secondaryContainer
                                 else -> MaterialTheme.colorScheme.surface
                             },
                             modifier = Modifier.padding(top = 2.dp)
                         ) {
                             Text(
-                                text = settings.aiSectionSummaryLabel,
+                                text = if (aiCardEnabled) settings.aiSectionSummaryLabel else "Disabled · Formatting Off",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = when {
+                                    !aiCardEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
                                     isAiActive -> MaterialTheme.colorScheme.onPrimaryContainer
-                                    !settings.nemotronLiveModeEnabled && settings.formattingEngineEnabled -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    settings.formattingEngineEnabled -> MaterialTheme.colorScheme.onSecondaryContainer
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 1,
@@ -1126,24 +1287,17 @@ fun SpeechRecognitionSettingsSection(
                         }
                     }
                     Icon(
-                        imageVector = if (aiSectionExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (aiSectionExpanded) "Collapse AI Post-Processing" else "Expand AI Post-Processing",
+                        imageVector = if (effectiveAiSectionExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (effectiveAiSectionExpanded) "Collapse AI Post-Processing" else "Expand AI Post-Processing",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                AnimatedVisibility(visible = aiSectionExpanded) {
+                AnimatedVisibility(visible = effectiveAiSectionExpanded) {
                     Column(
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (settings.nemotronLiveModeEnabled) {
-                            Text(
-                                text = "Bypassed while Experimental Nemotron Live Mode is active (text formatting off).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
                         Text(
                             text = "Removes fillers ('um', 'uh'), fixes self-corrections, and formats numbers & lists via the Instant Engine, an offline LiteRT-LM model, or an OpenAI-compatible API. AI LLM is disabled by default.",
                             style = MaterialTheme.typography.bodySmall,
@@ -1682,7 +1836,8 @@ fun SpeechRecognitionSettingsSection(
             }
         }
 
-        // 4. Manual / Fallback Language Selector (Always Visible, Specification Section 5.2.3)
+        // 5. Hardware Acceleration Selector (Auto / NPU / GPU / CPU) — CPU-Only for Nemotron
+        val accelEnabled = !isNemotronSelected
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -1690,49 +1845,104 @@ fun SpeechRecognitionSettingsSection(
             )
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .padding(16.dp)
+                    .alpha(if (accelEnabled) 1f else DISABLED_SECTION_ALPHA),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                val selectorTitle = if (settings.earEnabled) {
-                    "Fallback Language (Used if auto-detect is uncertain)"
-                } else {
-                    "Transcription Language (Manual)"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Hardware Acceleration (NPU / GPU / CPU)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (!accelEnabled) {
+                                CapabilityBadge(text = "CPU-Only (Nemotron)")
+                            }
+                        }
+                        if (accelEnabled) {
+                            Text(
+                                text = "Active delegate: ${pipelineStatus.activeAcceleratorLabel}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Detected NPU / SoC: ${pipelineStatus.detectedNpuSummary}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Text(
+                                text = "Nemotron 3.5 Live Mode runs strictly on CPU via ONNX Runtime; NPU/GPU delegate selection is disabled.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Default.Bolt,
+                        contentDescription = null,
+                        tint = if (accelEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
                 }
 
-                Text(
-                    text = selectorTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "Supported by Voz (${Voz.supportedLanguages.size} European languages)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Voz.supportedLanguages.forEach { langCode ->
-                        val selected = settings.preferredLanguage == langCode
-                        FilterChip(
+                HardwareAccelerator.entries.forEach { accelerator ->
+                    val selected = settings.hardwareAccelerator == accelerator
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = accelEnabled) {
+                                if (!selected) {
+                                    persistAndReload(settings.copy(hardwareAccelerator = accelerator))
+                                }
+                            }
+                            .padding(vertical = 4.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
                             selected = selected,
+                            enabled = accelEnabled,
                             onClick = {
-                                persistAndReload(settings.copy(preferredLanguage = langCode))
-                            },
-                            label = {
-                                Text(ModelSettings.languageDisplayName(langCode))
+                                if (!selected) {
+                                    persistAndReload(settings.copy(hardwareAccelerator = accelerator))
+                                }
                             }
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = accelerator.displayName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                            Text(
+                                text = accelerator.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // 5. Custom Vocabulary Editor (Specification Section 5.3)
+        // 6. Custom Vocabulary Editor (Unsupported / Grayed Out for Nemotron)
+        val vocabEnabled = !isNemotronSelected
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -1740,16 +1950,33 @@ fun SpeechRecognitionSettingsSection(
             )
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier
+                    .padding(16.dp)
+                    .alpha(if (vocabEnabled) 1f else DISABLED_SECTION_ALPHA),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Custom Vocabulary",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!vocabEnabled) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        CapabilityBadge(text = "Unsupported (Nemotron)")
+                    }
+                }
                 Text(
-                    text = "Custom Vocabulary",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "Add domain-specific terms, proper nouns, or acronyms to bias Voz transcription.",
+                    text = if (vocabEnabled) {
+                        "Add domain-specific terms, proper nouns, or acronyms to bias Voz transcription."
+                    } else {
+                        "Custom vocabulary biasing is only supported by Voz and AI Post-Processing."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1764,6 +1991,7 @@ fun SpeechRecognitionSettingsSection(
                         onValueChange = { newVocabInput = it },
                         label = { Text("Add word or phrase") },
                         singleLine = true,
+                        enabled = vocabEnabled,
                         modifier = Modifier.weight(1f)
                     )
                     Button(
@@ -1777,7 +2005,7 @@ fun SpeechRecognitionSettingsSection(
                                 newVocabInput = ""
                             }
                         },
-                        enabled = newVocabInput.trim().isNotEmpty()
+                        enabled = vocabEnabled && newVocabInput.trim().isNotEmpty()
                     ) {
                         Text("Add")
                     }
@@ -1792,6 +2020,7 @@ fun SpeechRecognitionSettingsSection(
                         settings.customVocabulary.forEach { term ->
                             InputChip(
                                 selected = false,
+                                enabled = vocabEnabled,
                                 onClick = {
                                     val updatedVocab = settings.customVocabulary.filterNot { it == term }
                                     persistAndReload(settings.copy(customVocabulary = updatedVocab))
@@ -1811,7 +2040,7 @@ fun SpeechRecognitionSettingsSection(
             }
         }
 
-        // 6. Storage Management Section (Specification Section 5.5)
+        // 7. Storage Management Section (Always active — active engine models listed first)
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -1829,11 +2058,19 @@ fun SpeechRecognitionSettingsSection(
                 )
 
                 val storageModels = buildList {
-                    add(DesertAntModel.NEMOTRON_3_5_INT8)
-                    add(DesertAntModel.VOZ)
-                    add(DesertAntModel.EAR)
-                    add(DesertAntModel.PUNCT)
-                    add(settings.selectedLlmModel.desertAntModel)
+                    if (isNemotronSelected) {
+                        add(DesertAntModel.NEMOTRON_3_5_INT8)
+                        add(DesertAntModel.VOZ)
+                        add(DesertAntModel.EAR)
+                        add(DesertAntModel.PUNCT)
+                        add(settings.selectedLlmModel.desertAntModel)
+                    } else {
+                        add(DesertAntModel.VOZ)
+                        add(DesertAntModel.EAR)
+                        add(DesertAntModel.PUNCT)
+                        add(settings.selectedLlmModel.desertAntModel)
+                        add(DesertAntModel.NEMOTRON_3_5_INT8)
+                    }
                     DesertAntModel.entries.forEach { candidate ->
                         val hasCache = downloadedStatusMap[candidate] == true || (diskBytesMap[candidate] ?: 0L) > 0L
                         if (candidate.isLlmModel && hasCache && candidate !in this) {
@@ -2241,56 +2478,98 @@ private fun ModelToggleItem(
         }
 
         if (activeDownloadState != null) {
-            LinearProgressIndicator(
-                progress = { activeDownloadState.modelProgress.coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
+            ModelDownloadProgressSection(
+                activeDownloadState = activeDownloadState,
+                onPause = onPause,
+                onResume = onResume
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (activeDownloadState.isRunning) {
-                            "${(activeDownloadState.modelProgress * 100).roundToInt()}% (${activeDownloadState.formattedModelBytes}) • ${activeDownloadState.formattedSpeed} • ${activeDownloadState.formattedEta}"
-                        } else {
-                            "Paused at ${(activeDownloadState.modelProgress * 100).roundToInt()}% (${activeDownloadState.formattedModelBytes})"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    if (activeDownloadState.statusNote != null) {
-                        Text(
-                            text = activeDownloadState.statusNote,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                if (activeDownloadState.isRunning) {
-                    OutlinedButton(onClick = onPause) {
-                        Icon(
-                            imageVector = Icons.Default.Pause,
-                            contentDescription = "Pause",
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Pause")
-                    }
-                } else if (activeDownloadState.isPaused) {
-                    Button(onClick = onResume) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Resume",
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Resume")
-                    }
-                }
+        }
+    }
+}
+
+private const val DISABLED_SECTION_ALPHA = 0.45f
+
+@Composable
+private fun CapabilityBadge(
+    text: String,
+    emphasized: Boolean = false
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = if (emphasized) {
+            MaterialTheme.colorScheme.tertiaryContainer
+        } else {
+            MaterialTheme.colorScheme.surface
+        }
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (emphasized) FontWeight.Bold else FontWeight.Medium,
+            color = if (emphasized) {
+                MaterialTheme.colorScheme.onTertiaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+private fun ModelDownloadProgressSection(
+    activeDownloadState: DownloadSessionState,
+    onPause: () -> Unit,
+    onResume: () -> Unit
+) {
+    LinearProgressIndicator(
+        progress = { activeDownloadState.modelProgress.coerceIn(0f, 1f) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(6.dp)
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (activeDownloadState.isRunning) {
+                    "${(activeDownloadState.modelProgress * 100).roundToInt()}% (${activeDownloadState.formattedModelBytes}) • ${activeDownloadState.formattedSpeed} • ${activeDownloadState.formattedEta}"
+                } else {
+                    "Paused at ${(activeDownloadState.modelProgress * 100).roundToInt()}% (${activeDownloadState.formattedModelBytes})"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            if (activeDownloadState.statusNote != null) {
+                Text(
+                    text = activeDownloadState.statusNote,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (activeDownloadState.isRunning) {
+            OutlinedButton(onClick = onPause) {
+                Icon(
+                    imageVector = Icons.Default.Pause,
+                    contentDescription = "Pause",
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Pause")
+            }
+        } else if (activeDownloadState.isPaused) {
+            Button(onClick = onResume) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Resume",
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Resume")
             }
         }
     }
