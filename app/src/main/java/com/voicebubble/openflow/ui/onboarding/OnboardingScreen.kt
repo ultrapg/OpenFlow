@@ -76,6 +76,7 @@ import com.voicebubble.openflow.settings.LlmProviderMode
 import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelQueueStatus
 import com.voicebubble.openflow.settings.ModelSettings
+import com.voicebubble.openflow.settings.PunctuationModelChoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
@@ -99,6 +100,7 @@ fun OnboardingScreen(
     var earSelected by remember { mutableStateOf(initialSettings.earEnabled) }
     var remoteEarSelected by remember { mutableStateOf(initialSettings.remoteEarEnabled) }
     var punctSelected by remember { mutableStateOf(initialSettings.punctEnabled) }
+    var selectedPunctModel by remember { mutableStateOf(initialSettings.selectedPunctModel) }
     var gemmaSelected by remember { mutableStateOf(initialSettings.gemmaEnabled) }
     var llmProvider by remember { mutableStateOf(initialSettings.llmProvider) }
 
@@ -117,6 +119,7 @@ fun OnboardingScreen(
         earEnabled = earSelected,
         remoteEarEnabled = earSelected && remoteEarSelected,
         punctEnabled = punctSelected,
+        selectedPunctModel = selectedPunctModel,
         gemmaEnabled = gemmaSelected,
         llmProvider = llmProvider
     )
@@ -319,19 +322,34 @@ fun OnboardingScreen(
 
                         HorizontalDivider()
 
-                        // Punct (Off by default)
+                        // Punct / MiniLM V2 (Off by default)
+                        val activeOnboardingPunctModel = selectedPunctModel.desertAntModel
                         OnboardingModelRow(
-                            title = "Punct — Text & Punctuation Cleanup (${DesertAntModel.PUNCT.sizeMb} MB, Optional)",
+                            title = "${selectedPunctModel.shortLabel} — Punctuation & Casing (${activeOnboardingPunctModel.sizeMb} MB, Optional)",
                             subtitle = if (gemmaSelected) {
                                 "Automatically bypassed while AI Post-Processing is enabled."
                             } else {
-                                DesertAntModel.PUNCT.roleSummary
+                                activeOnboardingPunctModel.roleSummary
                             },
                             checked = punctSelected,
                             enabled = true,
                             isLocked = false,
                             onCheckedChange = { punctSelected = it }
                         )
+                        if (punctSelected) {
+                            OnboardingModeChipRow(
+                                localLabel = "Punct (${DesertAntModel.PUNCT.sizeMb} MB)",
+                                remoteLabel = "MiniLM V2 (${DesertAntModel.MINILM_V2.sizeMb} MB)",
+                                isRemote = selectedPunctModel == PunctuationModelChoice.MINILM_V2,
+                                onSelectRemote = { useMiniLm ->
+                                    selectedPunctModel = if (useMiniLm) {
+                                        PunctuationModelChoice.MINILM_V2
+                                    } else {
+                                        PunctuationModelChoice.PUNCT
+                                    }
+                                }
+                            )
+                        }
 
                         HorizontalDivider()
 

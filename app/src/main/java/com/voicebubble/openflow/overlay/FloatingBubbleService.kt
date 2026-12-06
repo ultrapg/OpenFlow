@@ -1672,7 +1672,9 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                     } else {
                         append("desert-ant-voz-4.0.0")
                     }
-                    if (activeModelSettings.punctEnabled && !activeModelSettings.gemmaEnabled) append("+punct")
+                    if (activeModelSettings.isPunctEffectivelyActive) {
+                        append("+${activeModelSettings.selectedPunctModel.id}")
+                    }
                     if (activeModelSettings.isOpenAiApiEnabled) {
                         append("+api:${activeModelSettings.openAiModel.trim()}")
                     } else if (activeModelSettings.isLocalLlmEnabled) {

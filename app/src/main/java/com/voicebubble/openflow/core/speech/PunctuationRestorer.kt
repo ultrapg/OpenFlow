@@ -24,6 +24,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.settings.HardwareAccelerator
+import com.voicebubble.openflow.settings.PunctuationModelChoice
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -53,23 +54,25 @@ class PunctuationRestorer(
     @Suppress("UNUSED_PARAMETER") context: Context,
     modelDir: File,
     accelerator: HardwareAccelerator = HardwareAccelerator.AUTO,
-    lowMemoryPressure: Boolean = false
+    lowMemoryPressure: Boolean = false,
+    val modelChoice: PunctuationModelChoice = PunctuationModelChoice.PUNCT
 ) : AutoCloseable {
 
     companion object {
         private const val TAG = "PunctuationRestorer"
 
         const val MODEL_FILE_NAME = "model_int8.onnx"
+        const val MINILM_MODEL_FILE_NAME = "model_quantized.onnx"
         const val TOKENIZER_FILE_NAME = "tokenizer.json"
 
-        // XLM-RoBERTa SentencePiece special token IDs (verified in tokenizer.json)
+        // XLM-RoBERTa / MiniLM V2 SentencePiece special token IDs (verified in tokenizer.json)
         const val BOS_TOKEN_ID = 0L // <s>
         const val PAD_TOKEN_ID = 1L // <pad>
         const val EOS_TOKEN_ID = 2L // </s>
         const val UNK_TOKEN_ID = 3L // <unk>
         const val SPIECE_UNDERLINE = '\u2581'
 
-        // Token classification label IDs (verified in config.json id2label)
+        // Punct (`onnx-community/punctuate-all-ONNX`) label IDs (verified in config.json id2label)
         const val LABEL_NONE = 0
         const val LABEL_PERIOD = 1
         const val LABEL_COMMA = 2
@@ -77,89 +80,95 @@ class PunctuationRestorer(
         const val LABEL_HYPHEN = 4
         const val LABEL_COLON = 5
 
+        // MiniLM V2 (`ldenoue/punctuator-multilingual-minilm-v2`) dual-head logit layout:
+        // logits[0..4] = NONE, COMMA, PERIOD, QUESTION, EXCLAMATION
+        // logits[5..7] = LOWER, CAP, UPPER
+        const val MINILM_PUNCT_NONE = 0
+        const val MINILM_PUNCT_COMMA = 1
+        const val MINILM_PUNCT_PERIOD = 2
+        const val MINILM_PUNCT_QUESTION = 3
+        const val MINILM_PUNCT_EXCLAMATION = 4
+
+        const val MINILM_CASE_LOWER = 0
+        const val MINILM_CASE_CAP = 1
+        const val MINILM_CASE_UPPER = 2
+
         private const val MAX_WINDOW_WORDS = 96
         private const val WINDOW_OVERLAP_WORDS = 16
         private const val MAX_SUBWORDS_PER_WINDOW = 384
 
+        private const val MINILM_MAX_WINDOW_WORDS = 80
+        private const val MINILM_WINDOW_OVERLAP_WORDS = 16
+        private const val MINILM_MAX_SUBWORDS_PER_WINDOW = 126
+
         private val TRAILING_PUNCT_CHARS = charArrayOf('.', ',', '?', '!', ';', ':')
         private val LEADING_WRAP_CHARS = charArrayOf('"', '\'', '“', '„', '«', '»', '(', '[')
         private val TRAILING_WRAP_CHARS = charArrayOf('"', '\'', '”', '“', '«', '»', ')', ']')
-
-        /**
-         * High-frequency lowercase function words across European languages that are NEVER capitalized
-         * mid-sentence (including in German, where nouns are capitalized). Used as an extra safeguard
-         * when reconciling a removed mid-sentence period.
-         */
-        private val ALWAYS_LOWERCASE_CONTINUATION_WORDS = setOf(
-            // English
-            "and", "or", "but", "so", "because", "although", "though", "while", "if", "when", "where",
-            "which", "that", "who", "whom", "whose", "whether", "unless", "until", "since", "as", "than",
-            "to", "of", "in", "on", "at", "by", "for", "with", "from", "into", "onto", "upon", "about",
-            "above", "below", "under", "over", "between", "among", "through", "during", "before", "after",
-            "without", "within", "along", "around", "against", "the", "a", "an", "this", "these", "those",
-            "my", "your", "his", "her", "its", "our", "their", "is", "are", "was", "were", "be", "been",
-            "being", "have", "has", "had", "do", "does", "did", "will", "would", "shall", "should",
-            "can", "could", "may", "might", "must", "not", "also", "just", "only", "very", "too", "then",
-            "he", "she", "it", "we", "they", "you", "me", "him", "us", "them", "like",
-            // German (function words, pronouns, auxiliaries, prepositions, conjunctions, articles)
-            "und", "oder", "aber", "denn", "sondern", "doch", "jedoch", "weil", "da", "obwohl", "obgleich",
-            "wenn", "falls", "als", "wie", "dass", "ob", "damit", "sodass", "indem", "während", "bevor",
-            "nachdem", "seit", "seitdem", "bis", "solange", "sobald", "wobei", "wodurch", "wofür", "womit",
-            "worüber", "worauf", "woran", "wohin", "woher", "welche", "welcher", "welches", "welchem", "welchen",
-            "der", "die", "das", "den", "dem", "des", "ein", "eine", "einer", "eines", "einem", "einen",
-            "kein", "keine", "keiner", "keines", "keinem", "keinen", "mein", "meine", "dein", "deine",
-            "sein", "seine", "ihr", "ihre", "unser", "unsere", "euer", "eure", "dieser", "diese", "dieses",
-            "ich", "du", "er", "sie", "es", "wir", "ihr", "mich", "dich", "sich", "uns", "euch", "ihm", "ihn",
-            "ist", "sind", "war", "waren", "bin", "bist", "seid", "wird", "werden", "wurde", "wurden",
-            "hat", "haben", "hatte", "hatten", "kann", "können", "konnte", "konnten", "muss", "müssen",
-            "musste", "mussten", "soll", "sollen", "sollte", "sollten", "will", "wollen", "wollte", "wollten",
-            "darf", "dürfen", "durfte", "durften", "mag", "mögen", "mochte", "mochten", "möchte", "möchten",
-            "in", "im", "an", "am", "auf", "aus", "bei", "beim", "mit", "nach", "seit", "von", "vom",
-            "zu", "zum", "zur", "für", "fürs", "ohne", "um", "ums", "durch", "gegen", "über", "unter",
-            "vor", "hinter", "neben", "zwischen", "nicht", "auch", "noch", "schon", "nur", "sehr", "so",
-            "dann", "da", "hier", "dort", "immer", "wieder", "heute", "morgen", "gestern", "jetzt", "gleich",
-            // French / Spanish / Italian / Portuguese / Dutch common connectors
-            "et", "ou", "mais", "donc", "car", "que", "qui", "quoi", "dans", "sur", "avec", "pour", "par", "pas",
-            "y", "o", "pero", "porque", "que", "como", "cuando", "donde", "para", "por", "con", "sin", "es", "son",
-            "e", "ma", "perché", "che", "come", "quando", "dove", "per", "con", "non", "è", "sono",
-            "en", "of", "maar", "omdat", "dat", "die", "wat", "waar", "wanneer", "voor", "met", "niet", "is", "zijn"
-        )
     }
 
     private val ortEnv: OrtEnvironment = OrtEnvironment.getEnvironment()
-    private val sessionOptions: OrtSession.SessionOptions = OrtSession.SessionOptions()
+    private val sessionOptions: OrtSession.SessionOptions
     private val session: OrtSession
     private val tokenizer: UnigramSentencePieceTokenizer
     val activeProviderSummary: String
 
     init {
         val initStart = SystemClock.elapsedRealtime()
-        val modelFile = File(modelDir, MODEL_FILE_NAME)
+        val modelFileName = when (modelChoice) {
+            PunctuationModelChoice.PUNCT -> MODEL_FILE_NAME
+            PunctuationModelChoice.MINILM_V2 -> MINILM_MODEL_FILE_NAME
+        }
+        val modelFile = File(modelDir, modelFileName)
         val tokenizerFile = File(modelDir, TOKENIZER_FILE_NAME)
         require(modelFile.exists() && modelFile.length() > 0L) {
-            "Punct model file missing: ${modelFile.absolutePath}"
+            "${modelChoice.shortLabel} model file missing: ${modelFile.absolutePath}"
         }
         require(tokenizerFile.exists() && tokenizerFile.length() > 0L) {
-            "Punct tokenizer file missing: ${tokenizerFile.absolutePath}"
+            "${modelChoice.shortLabel} tokenizer file missing: ${tokenizerFile.absolutePath}"
         }
 
-        activeProviderSummary = NpuHardwareManager.configureOnnxSessionForNpu(
-            sessionOptions = sessionOptions,
+        tokenizer = UnigramSentencePieceTokenizer.fromTokenizerJson(tokenizerFile)
+
+        var workingOptions = OrtSession.SessionOptions()
+        var workingProvider = NpuHardwareManager.configureOnnxSessionForNpu(
+            sessionOptions = workingOptions,
             requested = accelerator,
             lowMemoryPressure = lowMemoryPressure
         )
-
-        tokenizer = UnigramSentencePieceTokenizer.fromTokenizerJson(tokenizerFile)
-        session = ortEnv.createSession(modelFile.absolutePath, sessionOptions)
+        session = try {
+            ortEnv.createSession(modelFile.absolutePath, workingOptions)
+        } catch (t: Throwable) {
+            runCatching { workingOptions.close() }
+            if (accelerator == HardwareAccelerator.CPU) {
+                throw t
+            }
+            Log.w(
+                TAG,
+                "${modelChoice.shortLabel} failed on $workingProvider (${t.message}); retrying CPU/XNNPACK"
+            )
+            DebugLogManager.logWarn(
+                TAG,
+                "${modelChoice.shortLabel} NPU/NNAPI fallback to CPU/XNNPACK: ${t.message}"
+            )
+            workingOptions = OrtSession.SessionOptions()
+            workingProvider = NpuHardwareManager.configureOnnxSessionForNpu(
+                sessionOptions = workingOptions,
+                requested = HardwareAccelerator.CPU,
+                lowMemoryPressure = lowMemoryPressure
+            )
+            ortEnv.createSession(modelFile.absolutePath, workingOptions)
+        }
+        sessionOptions = workingOptions
+        activeProviderSummary = workingProvider
 
         val elapsed = SystemClock.elapsedRealtime() - initStart
         Log.i(
             TAG,
-            "PunctuationRestorer initialized in ${elapsed}ms (vocab=${tokenizer.vocabSize}, providers=$activeProviderSummary)"
+            "${modelChoice.shortLabel} initialized in ${elapsed}ms (vocab=${tokenizer.vocabSize}, providers=$activeProviderSummary)"
         )
         DebugLogManager.logInfo(
             TAG,
-            "PunctuationRestorer loaded in ${elapsed}ms • vocab=${tokenizer.vocabSize} • providers=$activeProviderSummary",
+            "${modelChoice.shortLabel} loaded in ${elapsed}ms • vocab=${tokenizer.vocabSize} • providers=$activeProviderSummary",
             includeMemory = true
         )
     }
@@ -186,8 +195,8 @@ class PunctuationRestorer(
     }
 
     /**
-     * Restores punctuation and reconciles mid-sentence periods & casing across the transcript
-     * without adding, deleting, or changing any spoken word.
+     * Restores punctuation and reconciles casing across the transcript without adding, deleting,
+     * or changing any spoken word.
      */
     fun restore(
         text: String,
@@ -203,16 +212,29 @@ class PunctuationRestorer(
         val parsedWords = rawTokens.mapIndexed { idx, raw ->
             parseWordToken(raw, idx, rawTokens)
         }
+        val cleanWords = parsedWords.map { it.cleanForModel }
 
-        // Run sliding-window token classification over the clean lowercase words
-        val predictedLabels = predictWordLabels(parsedWords.map { it.cleanForModel })
-
-        return applyPunctuationAndCasing(
-            words = parsedWords,
-            predictedLabels = predictedLabels,
-            languageCode = languageCode,
-            customVocabulary = customVocabulary
-        )
+        return when (modelChoice) {
+            PunctuationModelChoice.PUNCT -> {
+                val predictedLabels = predictWordLabels(cleanWords)
+                applyPunctuationAndCasing(
+                    words = parsedWords,
+                    predictedLabels = predictedLabels,
+                    languageCode = languageCode,
+                    customVocabulary = customVocabulary
+                )
+            }
+            PunctuationModelChoice.MINILM_V2 -> {
+                val (punctLabels, caseLabels) = predictMiniLmLabels(cleanWords)
+                applyMiniLmPunctuationAndCasing(
+                    words = parsedWords,
+                    punctLabels = punctLabels,
+                    caseLabels = caseLabels,
+                    languageCode = languageCode,
+                    customVocabulary = customVocabulary
+                )
+            }
+        }
     }
 
     private fun predictWordLabels(cleanWords: List<String>): IntArray {
@@ -298,11 +320,109 @@ class PunctuationRestorer(
         return labels
     }
 
+    private fun predictMiniLmLabels(cleanWords: List<String>): Pair<IntArray, IntArray> {
+        val n = cleanWords.size
+        if (n == 0) return IntArray(0) to IntArray(0)
+
+        val wordSubwordIds = Array(n) { idx ->
+            val encoded = tokenizer.encodeWord(cleanWords[idx])
+            // Guarantee even an unusually long token stays well inside Bert's 512 position embeddings
+            if (encoded.size > 510) encoded.copyOf(510) else encoded
+        }
+
+        val punctLabels = IntArray(n) { MINILM_PUNCT_NONE }
+        val caseLabels = IntArray(n) { MINILM_CASE_LOWER }
+        var startWord = 0
+
+        while (startWord < n) {
+            val endWordExclusive = min(n, startWord + MINILM_MAX_WINDOW_WORDS)
+            // Build [<s>, ...subwords..., </s>] bounded by MINILM_MAX_SUBWORDS_PER_WINDOW (126 <= 128)
+            var actualEndWord = startWord
+            var subwordCount = 2 // <s> and </s>
+            while (actualEndWord < endWordExclusive) {
+                val ids = wordSubwordIds[actualEndWord]
+                if (subwordCount + ids.size > MINILM_MAX_SUBWORDS_PER_WINDOW && actualEndWord > startWord) {
+                    break
+                }
+                subwordCount += ids.size
+                actualEndWord++
+            }
+
+            val seqLen = subwordCount
+            val inputIds = LongArray(seqLen)
+            val attentionMask = LongArray(seqLen) { 1L }
+            val wordLastTokenPos = IntArray(actualEndWord - startWord)
+
+            var pos = 0
+            inputIds[pos++] = BOS_TOKEN_ID
+            for (wIdx in startWord until actualEndWord) {
+                val subIds = wordSubwordIds[wIdx]
+                for (id in subIds) {
+                    inputIds[pos++] = id
+                }
+                wordLastTokenPos[wIdx - startWord] = pos - 1
+            }
+            inputIds[pos] = EOS_TOKEN_ID
+
+            val shape = longArrayOf(1L, seqLen.toLong())
+            val windowPunct = IntArray(actualEndWord - startWord) { MINILM_PUNCT_NONE }
+            val windowCase = IntArray(actualEndWord - startWord) { MINILM_CASE_LOWER }
+
+            OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(inputIds), shape).use { idTensor ->
+                OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(attentionMask), shape).use { maskTensor ->
+                    val inputs = mapOf(
+                        "input_ids" to idTensor,
+                        "attention_mask" to maskTensor
+                    )
+                    session.run(inputs).use { results ->
+                        val rawValue = results[0].value
+                        val logits2d: Array<FloatArray>? = when (rawValue) {
+                            is Array<*> -> {
+                                @Suppress("UNCHECKED_CAST")
+                                (rawValue as? Array<Array<FloatArray>>)?.firstOrNull()
+                            }
+                            else -> null
+                        }
+                        if (logits2d != null) {
+                            for (localIdx in windowPunct.indices) {
+                                val tokPos = wordLastTokenPos[localIdx].coerceIn(0, logits2d.lastIndex)
+                                val row = logits2d[tokPos]
+                                windowPunct[localIdx] = argmaxInRange(row, start = 0, endExclusive = 5)
+                                windowCase[localIdx] = if (row.size >= 8) {
+                                    argmaxInRange(row, start = 5, endExclusive = 8) - 5
+                                } else {
+                                    MINILM_CASE_LOWER
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val commitStartOffset = if (startWord == 0) 0 else MINILM_WINDOW_OVERLAP_WORDS / 2
+            for (localIdx in commitStartOffset until windowPunct.size) {
+                punctLabels[startWord + localIdx] = windowPunct[localIdx]
+                caseLabels[startWord + localIdx] = windowCase[localIdx]
+            }
+
+            if (actualEndWord >= n) break
+            val nextStart = actualEndWord - MINILM_WINDOW_OVERLAP_WORDS
+            startWord = max(startWord + 1, nextStart)
+        }
+
+        return punctLabels to caseLabels
+    }
+
     private fun argmaxLabel(logits: FloatArray): Int {
-        if (logits.isEmpty()) return LABEL_NONE
-        var bestIdx = 0
-        var bestVal = logits[0]
-        for (i in 1 until logits.size) {
+        return argmaxInRange(logits, start = 0, endExclusive = logits.size)
+    }
+
+    private fun argmaxInRange(logits: FloatArray, start: Int, endExclusive: Int): Int {
+        val safeEnd = min(endExclusive, logits.size)
+        if (start >= safeEnd) return start
+        var bestIdx = start
+        var bestVal = logits[start]
+        for (i in (start + 1) until safeEnd) {
             if (logits[i] > bestVal) {
                 bestVal = logits[i]
                 bestIdx = i
@@ -316,6 +436,48 @@ class PunctuationRestorer(
         runCatching { sessionOptions.close() }
     }
 }
+
+/**
+ * High-frequency lowercase function words across European languages that are NEVER capitalized
+ * mid-sentence or immediately after a comma (used both by [PunctuationRestorer] period removal and
+ * MiniLM V2 post-comma continuation safeguarding).
+ */
+private val ALWAYS_LOWERCASE_CONTINUATION_WORDS = setOf(
+    // English
+    "and", "or", "but", "so", "because", "although", "though", "while", "if", "when", "where",
+    "which", "that", "who", "whom", "whose", "whether", "unless", "until", "since", "as", "than",
+    "to", "of", "in", "on", "at", "by", "for", "with", "from", "into", "onto", "upon", "about",
+    "above", "below", "under", "over", "between", "among", "through", "during", "before", "after",
+    "without", "within", "along", "around", "against", "the", "a", "an", "this", "these", "those",
+    "my", "your", "his", "her", "its", "our", "their", "is", "are", "was", "were", "be", "been",
+    "being", "have", "has", "had", "do", "does", "did", "will", "would", "shall", "should",
+    "can", "could", "may", "might", "must", "not", "also", "just", "only", "very", "too", "then",
+    "he", "she", "it", "we", "they", "you", "me", "him", "us", "them", "like",
+    // German (function words, pronouns, auxiliaries, prepositions, conjunctions, articles)
+    "und", "oder", "aber", "denn", "sondern", "doch", "jedoch", "weil", "da", "obwohl", "obgleich",
+    "wenn", "falls", "als", "wie", "dass", "ob", "damit", "sodass", "indem", "während", "bevor",
+    "nachdem", "seit", "seitdem", "bis", "solange", "sobald", "wobei", "wodurch", "wofür", "womit",
+    "worüber", "worauf", "woran", "wohin", "woher", "welche", "welcher", "welches", "welchem", "welchen",
+    "der", "die", "das", "den", "dem", "des", "ein", "eine", "einer", "eines", "einem", "einen",
+    "kein", "keine", "keiner", "keines", "keinem", "keinen", "mein", "meine", "dein", "deine",
+    "sein", "seine", "ihr", "ihre", "unser", "unsere", "euer", "eure", "dieser", "diese", "dieses",
+    "ich", "du", "er", "sie", "es", "wir", "ihr", "mich", "dich", "sich", "uns", "euch", "ihm", "ihn",
+    "ist", "sind", "war", "waren", "bin", "bist", "seid", "wird", "werden", "wurde", "wurden",
+    "hat", "haben", "hatte", "hatten", "kann", "können", "konnte", "konnten", "muss", "müssen",
+    "musste", "mussten", "soll", "sollen", "sollte", "sollten", "will", "wollen", "wollte", "wollten",
+    "darf", "dürfen", "durfte", "durften", "mag", "mögen", "mochte", "mochten", "möchte", "möchten",
+    "in", "im", "an", "am", "auf", "aus", "bei", "beim", "mit", "nach", "seit", "von", "vom",
+    "zu", "zum", "zur", "für", "fürs", "ohne", "um", "ums", "durch", "gegen", "über", "unter",
+    "vor", "hinter", "neben", "zwischen", "nicht", "auch", "noch", "schon", "nur", "sehr", "so",
+    "dann", "da", "hier", "dort", "immer", "wieder", "heute", "morgen", "gestern", "jetzt", "gleich",
+    // French / Spanish / Italian / Portuguese / Dutch common connectors, pronouns & articles
+    "et", "ou", "mais", "donc", "car", "que", "qui", "quoi", "dans", "sur", "avec", "pour", "par", "pas",
+    "je", "tu", "il", "elle", "on", "nous", "vous", "ils", "elles", "le", "la", "les", "un", "une", "des",
+    "du", "de", "ce", "cet", "cette", "ces", "mon", "ma", "mes",
+    "y", "o", "pero", "porque", "que", "como", "cuando", "donde", "para", "por", "con", "sin", "es", "son",
+    "e", "ma", "perché", "che", "come", "quando", "dove", "per", "con", "non", "è", "sono",
+    "en", "of", "maar", "omdat", "dat", "die", "wat", "waar", "wanneer", "voor", "met", "niet", "is", "zijn"
+)
 
 /**
  * Represents a single whitespace-delimited word from the raw `Voz` transcript along with its
@@ -474,6 +636,151 @@ internal fun applyPunctuationAndCasing(
     } else {
         result
     }
+}
+
+/**
+ * Pure, unit-testable reconciliation function for `ldenoue/punctuator-multilingual-minilm-v2`
+ * combining dual-head predictions (`punctLabels`: `0`=none, `1`=`,`, `2`=`.`, `3`=`?`, `4`=`!`;
+ * `caseLabels`: `0`=lower, `1`=cap, `2`=upper) with OpenFlow casing & vocabulary guards.
+ *
+ * Guarantees:
+ * - **0% Hallucination:** Every `coreWord` in [words] is emitted in exact order without lexical alteration.
+ * - **Truecasing + Acronyms:** Applies `CAP` and `UPPER` predictions while enforcing sentence-start
+ *   capitalization, English `"I"` / `"I'm"` capitalization, custom vocabulary canonical casing, and
+ *   post-comma continuation safeguarding against false capitals on common function words.
+ */
+internal fun applyMiniLmPunctuationAndCasing(
+    words: List<ParsedTranscriptWord>,
+    punctLabels: IntArray,
+    caseLabels: IntArray,
+    languageCode: String? = null,
+    customVocabulary: List<String> = emptyList()
+): String {
+    if (words.isEmpty()) return ""
+
+    val lang = languageCode?.lowercase(Locale.ROOT) ?: "en"
+    val customCanonicalMap = customVocabulary
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.contains(' ') }
+        .associateBy { it.lowercase(Locale.ROOT) }
+
+    val effectivePunct = Array<Char?>(words.size) { idx ->
+        val word = words[idx]
+        val isLastWord = idx == words.lastIndex
+        val label = if (idx < punctLabels.size) punctLabels[idx] else PunctuationRestorer.MINILM_PUNCT_NONE
+        val hasInternalDot = word.coreWord.contains('.') && word.coreWord.length > 1
+
+        when {
+            isLastWord -> when (label) {
+                PunctuationRestorer.MINILM_PUNCT_QUESTION -> '?'
+                PunctuationRestorer.MINILM_PUNCT_EXCLAMATION -> '!'
+                PunctuationRestorer.MINILM_PUNCT_PERIOD -> '.'
+                else -> when (word.trailingPunct) {
+                    '?', '!' -> word.trailingPunct
+                    else -> '.'
+                }
+            }
+            hasInternalDot -> word.trailingPunct
+            label == PunctuationRestorer.MINILM_PUNCT_PERIOD -> '.'
+            label == PunctuationRestorer.MINILM_PUNCT_QUESTION -> '?'
+            label == PunctuationRestorer.MINILM_PUNCT_EXCLAMATION -> '!'
+            label == PunctuationRestorer.MINILM_PUNCT_COMMA -> ','
+            else -> null
+        }
+    }
+
+    val sb = StringBuilder(words.size * 7)
+    for (idx in words.indices) {
+        val word = words[idx]
+        val prevPunct = if (idx > 0) effectivePunct[idx - 1] else null
+        val startsSentence = idx == 0 || prevPunct == '.' || prevPunct == '?' || prevPunct == '!'
+        val caseLabel = if (idx < caseLabels.size) caseLabels[idx] else PunctuationRestorer.MINILM_CASE_LOWER
+
+        val adjustedCore = reconcileMiniLmWordCasing(
+            word = word,
+            caseLabel = caseLabel,
+            startsSentenceNow = startsSentence,
+            precedingPunct = prevPunct,
+            language = lang,
+            customCanonicalMap = customCanonicalMap
+        )
+
+        if (idx > 0) sb.append(' ')
+        sb.append(word.leadingWrap)
+        sb.append(adjustedCore)
+        val punct = effectivePunct[idx]
+        if (punct != null) {
+            sb.append(punct)
+        }
+        sb.append(word.trailingWrap)
+    }
+
+    val result = sb.toString()
+    return if (customVocabulary.isNotEmpty()) {
+        applyCustomVocabulary(result, customVocabulary)
+    } else {
+        result
+    }
+}
+
+private fun reconcileMiniLmWordCasing(
+    word: ParsedTranscriptWord,
+    caseLabel: Int,
+    startsSentenceNow: Boolean,
+    precedingPunct: Char?,
+    language: String,
+    customCanonicalMap: Map<String, String>
+): String {
+    val core = word.coreWord
+    if (core.isEmpty()) return core
+
+    val lower = core.lowercase(Locale.ROOT)
+
+    // 1. Custom vocabulary canonical casing always wins
+    customCanonicalMap[lower]?.let { canonical ->
+        return if (startsSentenceNow && canonical.first().isLowerCase()) {
+            canonical.replaceFirstChar { it.titlecase(Locale.ROOT) }
+        } else {
+            canonical
+        }
+    }
+
+    // 2. Preserve pre-existing all-caps acronyms ("NPU", "API") or mixed-case ("OpenFlow", "iPhone")
+    if (core.drop(1).any { it.isUpperCase() }) {
+        return core
+    }
+
+    // 3. Model predicted ALL CAPS (only on non-contraction words containing letters)
+    val hasContractionApostrophe = core.contains('\'') || core.contains('’')
+    if (caseLabel == PunctuationRestorer.MINILM_CASE_UPPER &&
+        !hasContractionApostrophe &&
+        core.any { it.isLetter() }
+    ) {
+        return core.uppercase(Locale.ROOT)
+    }
+
+    // 4. Sentence start -> always capitalize first letter
+    if (startsSentenceNow) {
+        return lower.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+    }
+
+    // 5. English pronoun "I" and contractions "I'm" / "I'll" / "I've" / "I'd"
+    if (language == "en" && (lower == "i" || lower.startsWith("i'") || lower.startsWith("i’"))) {
+        return lower.replaceFirstChar { it.titlecase(Locale.ROOT) }
+    }
+
+    // 6. Mid-sentence model capitalization prediction (truecasing for proper nouns / German nouns)
+    if (caseLabel == PunctuationRestorer.MINILM_CASE_CAP ||
+        (caseLabel == PunctuationRestorer.MINILM_CASE_UPPER && hasContractionApostrophe)
+    ) {
+        // Post-comma continuation safeguard: never capitalize common lowercase function words after a comma
+        if (precedingPunct == ',' && lower in ALWAYS_LOWERCASE_CONTINUATION_WORDS) {
+            return lower
+        }
+        return lower.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+    }
+
+    return lower
 }
 
 private fun reconcileWordCasing(
@@ -834,9 +1141,19 @@ internal class UnigramSentencePieceTokenizer(
          * Parses 250,002 Unigram entries in ~150 ms with zero boxed `Integer` / `HashMap$Node` overhead.
          */
         fun fromTokenizerJson(file: File): UnigramSentencePieceTokenizer {
-            val estimatedEntries = if (file.length() > 1_000_000L) 524_288 else 1_024
+            val fileLen = file.length()
+            val estimatedEntries = when {
+                fileLen > 8_000_000L -> 524_288
+                fileLen > 1_000_000L -> 65_536
+                else -> 1_024
+            }
+            val initialScoresCapacity = when {
+                fileLen > 8_000_000L -> 250_016
+                fileLen > 1_000_000L -> 32_768
+                else -> 256
+            }
             val tokenTable = CompactTokenIdTable(estimatedEntries)
-            var scores = FloatArray(if (file.length() > 1_000_000L) 250_016 else 256)
+            var scores = FloatArray(initialScoresCapacity)
             var maxLen = 1
             var index = 0
 

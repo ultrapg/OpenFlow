@@ -57,7 +57,8 @@ enum class DesertAntModel(
     val expectedBytes: Long,
     val isRequired: Boolean,
     val isExperimental: Boolean = false,
-    val isLlmModel: Boolean = false
+    val isLlmModel: Boolean = false,
+    val isPunctuationModel: Boolean = false
 ) {
     VOZ(
         id = "voz",
@@ -84,7 +85,18 @@ enum class DesertAntModel(
         roleSummary = "Fixes periods, commas & casing on NPU · zero rewriting",
         sizeMb = 282,
         expectedBytes = 295_740_930L,
-        isRequired = false
+        isRequired = false,
+        isPunctuationModel = true
+    ),
+    MINILM_V2(
+        id = "minilm_v2",
+        shortLabel = "MiniLM V2",
+        displayName = "MiniLM V2 — Punctuation & Casing",
+        roleSummary = "Fast 35 MB multilingual punctuation & truecasing · zero rewriting",
+        sizeMb = 35,
+        expectedBytes = 36_764_638L,
+        isRequired = false,
+        isPunctuationModel = true
     ),
     GEMMA_4_E2B(
         id = "gemma4_e2b",
@@ -122,6 +134,45 @@ enum class DesertAntModel(
 
     val sizeGbLabel: String
         get() = String.format(Locale.US, "%.2f GB", expectedBytes.toDouble() / (1024.0 * 1024.0 * 1024.0))
+}
+
+/**
+ * Selectable non-generative neural punctuation & casing restoration backbones.
+ */
+enum class PunctuationModelChoice(
+    val id: String,
+    val desertAntModel: DesertAntModel,
+    val shortLabel: String,
+    val title: String,
+    val summary: String,
+    val estimatedIncrementalRamMb: Int
+) {
+    PUNCT(
+        id = "punct",
+        desertAntModel = DesertAntModel.PUNCT,
+        shortLabel = "Punct",
+        title = "Punct (XLM-R · 282 MB)",
+        summary = "Full XLM-RoBERTa · periods, commas, ?, : · 282 MB",
+        estimatedIncrementalRamMb = 120
+    ),
+    MINILM_V2(
+        id = "minilm_v2",
+        desertAntModel = DesertAntModel.MINILM_V2,
+        shortLabel = "MiniLM V2",
+        title = "MiniLM V2 (35 MB)",
+        summary = "Compact 35 MB · punctuation (.,?!) + truecasing · 13 langs",
+        estimatedIncrementalRamMb = 45
+    );
+
+    companion object {
+        fun fromId(id: String?): PunctuationModelChoice {
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: PUNCT
+        }
+
+        fun fromDesertAntModel(model: DesertAntModel): PunctuationModelChoice? {
+            return entries.firstOrNull { it.desertAntModel == model }
+        }
+    }
 }
 
 enum class ParakeetUltraRuntime {
@@ -806,6 +857,7 @@ enum class LlmThinkingEffort(
 data class ModelSettings(
     val earEnabled: Boolean = true,
     val punctEnabled: Boolean = false,
+    val selectedPunctModel: PunctuationModelChoice = PunctuationModelChoice.PUNCT,
     val gemmaEnabled: Boolean = false,
     /** Deterministic non-AI formatting engine (numbers, lists, fillers, corrections). Works with or without an LLM. */
     val formattingEngineEnabled: Boolean = false,
@@ -956,25 +1008,25 @@ data class ModelSettings(
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
             parakeetUltraModeEnabled ->
                 parakeetUltraVariant.estimatedSizeMb +
-                    (if (punctEnabled) DesertAntModel.PUNCT.sizeMb else 0) +
+                    (if (punctEnabled) selectedPunctModel.desertAntModel.sizeMb else 0) +
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
             else ->
                 (if (isRemoteVozActive) 0 else DesertAntModel.VOZ.sizeMb) +
                     (if (earEnabled && !isRemoteEarActive) DesertAntModel.EAR.sizeMb else 0) +
-                    (if (punctEnabled) DesertAntModel.PUNCT.sizeMb else 0) +
+                    (if (punctEnabled) selectedPunctModel.desertAntModel.sizeMb else 0) +
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
         }
 
     /**
      * Estimated peak app RAM in MB based on models that can ever co-reside in RAM:
      * - Nemotron Live Mode (CPU-only ONNX INT8, solo): 850 MB (+ local LLM when co-resident/staged)
-     * - Parakeet Ultra (0.6B NPU / LiteRT / ONNX): scaled by quantization + optional `Punct` or local LLM
+     * - Parakeet Ultra (0.6B NPU / LiteRT / ONNX): scaled by quantization + optional `Punct`/`MiniLM V2` or local LLM
      * - Local `Voz` (1,187 MB weights + runtime buffers): 1,400 MB (0 MB when [isRemoteVozActive])
      * - Local `Ear` (10 MB weights + runtime buffers): +50 MB (0 MB when [isRemoteEarActive])
-     * - Text cleanup stage (strictly mutually exclusive in RAM — `Punct` is never loaded alongside an active LLM):
+     * - Text cleanup stage (strictly mutually exclusive in RAM — punctuation restorers never load alongside an active LLM):
      *   - Active Local `Gemma 4 E2B` (+850 MB), OR
      *   - OpenAI API (+0 MB app RAM), OR
-     *   - `Punct` (+120 MB) when AI post-processing is disabled.
+     *   - `Punct` (+120 MB) / `MiniLM V2` (+45 MB) when AI post-processing is disabled.
      */
     val estimatedPeakRamMb: Int
         get() = when {
@@ -985,7 +1037,7 @@ data class ModelSettings(
                     when {
                         isLocalLlmEnabled -> selectedLlmModel.estimatedIncrementalRamMb
                         isOpenAiApiEnabled -> 0
-                        punctEnabled -> 120
+                        punctEnabled -> selectedPunctModel.estimatedIncrementalRamMb
                         else -> 0
                     }
             else ->
@@ -994,7 +1046,7 @@ data class ModelSettings(
                     when {
                         isLocalLlmEnabled -> selectedLlmModel.estimatedIncrementalRamMb
                         isOpenAiApiEnabled -> 0
-                        punctEnabled -> 120
+                        punctEnabled -> selectedPunctModel.estimatedIncrementalRamMb
                         else -> 0
                     }
         }
@@ -1005,12 +1057,13 @@ data class ModelSettings(
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
         parakeetUltraModeEnabled ->
             model == DesertAntModel.PARAKEET_ULTRA ||
-                model == DesertAntModel.PUNCT && punctEnabled ||
+                (model.isPunctuationModel && punctEnabled && model == selectedPunctModel.desertAntModel) ||
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
         else -> when (model) {
             DesertAntModel.VOZ -> !isRemoteVozActive
             DesertAntModel.EAR -> earEnabled && !isRemoteEarActive
-            DesertAntModel.PUNCT -> punctEnabled
+            DesertAntModel.PUNCT,
+            DesertAntModel.MINILM_V2 -> punctEnabled && model == selectedPunctModel.desertAntModel
             DesertAntModel.GEMMA_4_E2B -> isLocalLlmEnabled && model == selectedLlmModel.desertAntModel
             DesertAntModel.NEMOTRON_3_5_INT8,
             DesertAntModel.PARAKEET_ULTRA -> false
@@ -1028,11 +1081,11 @@ data class ModelSettings(
     /**
      * `true` when any cached files for [model] can safely be deleted without breaking the active
      * configuration (including local `Voz` when Remote Voz API, Nemotron Live Mode, or Parakeet Ultra is active,
-     * bypassed `Punct` when AI post-processing handles formatting, or any disabled/inactive model).
+     * bypassed `Punct`/`MiniLM V2` when AI post-processing handles formatting, or any disabled/inactive model).
      */
     fun canDeleteModel(model: DesertAntModel): Boolean = when {
         isModelLocallyRequired(model) -> false
-        model == DesertAntModel.PUNCT -> !isModelEnabled(model) || isAiPostProcessingActive
+        model.isPunctuationModel -> !isModelEnabled(model) || isAiPostProcessingActive
         else -> !isModelEnabled(model)
     }
 
@@ -1075,13 +1128,13 @@ data class ModelSettings(
         }
         parakeetUltraModeEnabled -> buildList {
             add(DesertAntModel.PARAKEET_ULTRA)
-            if (punctEnabled) add(DesertAntModel.PUNCT)
+            if (punctEnabled) add(selectedPunctModel.desertAntModel)
             if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
         }
         else -> buildList {
             if (!isRemoteVozActive) add(DesertAntModel.VOZ)
             if (earEnabled && !isRemoteEarActive) add(DesertAntModel.EAR)
-            if (punctEnabled) add(DesertAntModel.PUNCT)
+            if (punctEnabled) add(selectedPunctModel.desertAntModel)
             if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
         }
     }
@@ -1100,7 +1153,7 @@ data class ModelSettings(
         }
         parakeetUltraModeEnabled -> buildList {
             add(DesertAntModel.PARAKEET_ULTRA)
-            if (punctEnabled) add(DesertAntModel.PUNCT)
+            if (punctEnabled) add(selectedPunctModel.desertAntModel)
             if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 add(selectedLlmModel.desertAntModel)
             }
@@ -1108,7 +1161,7 @@ data class ModelSettings(
         else -> buildList {
             if (!remoteVozEnabled) add(DesertAntModel.VOZ)
             if (earEnabled && !remoteEarEnabled) add(DesertAntModel.EAR)
-            if (punctEnabled) add(DesertAntModel.PUNCT)
+            if (punctEnabled) add(selectedPunctModel.desertAntModel)
             if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 add(selectedLlmModel.desertAntModel)
             }
@@ -1130,7 +1183,7 @@ data class ModelSettings(
                 when {
                     gemmaEnabled && llmProvider == LlmProviderMode.LOCAL ->
                         selectedLlmModel.estimatedIncrementalRamMb
-                    punctEnabled && !gemmaEnabled -> 120
+                    punctEnabled && !gemmaEnabled -> selectedPunctModel.estimatedIncrementalRamMb
                     else -> 0
                 }
         else ->
@@ -1139,7 +1192,7 @@ data class ModelSettings(
                 when {
                     gemmaEnabled && llmProvider == LlmProviderMode.LOCAL ->
                         selectedLlmModel.estimatedIncrementalRamMb
-                    punctEnabled && !gemmaEnabled -> 120
+                    punctEnabled && !gemmaEnabled -> selectedPunctModel.estimatedIncrementalRamMb
                     else -> 0
                 }
     }
@@ -1148,6 +1201,7 @@ data class ModelSettings(
         const val PREFS_NAME = "openflow_model_settings"
         const val KEY_EAR_ENABLED = "ear_enabled"
         const val KEY_PUNCT_ENABLED = "punct_enabled"
+        const val KEY_SELECTED_PUNCT_MODEL = "selected_punct_model"
         const val KEY_GEMMA_ENABLED = "gemma_enabled"
         const val KEY_FORMATTING_ENGINE_ENABLED = "formatting_engine_enabled_v2"
         const val KEY_SELECTED_LLM_MODEL = "selected_llm_model"
@@ -1343,6 +1397,9 @@ data class ModelSettings(
             return ModelSettings(
                 earEnabled = prefs.getBoolean(KEY_EAR_ENABLED, true),
                 punctEnabled = prefs.getBoolean(KEY_PUNCT_ENABLED, false),
+                selectedPunctModel = PunctuationModelChoice.fromId(
+                    prefs.getString(KEY_SELECTED_PUNCT_MODEL, PunctuationModelChoice.PUNCT.id)
+                ),
                 gemmaEnabled = gemmaEnabled,
                 formattingEngineEnabled = prefs.getBoolean(KEY_FORMATTING_ENGINE_ENABLED, false),
                 selectedLlmModel = selectedLlm,
@@ -1407,6 +1464,7 @@ data class ModelSettings(
             getPreferences(context).edit()
                 .putBoolean(KEY_EAR_ENABLED, settings.earEnabled)
                 .putBoolean(KEY_PUNCT_ENABLED, settings.punctEnabled)
+                .putString(KEY_SELECTED_PUNCT_MODEL, settings.selectedPunctModel.id)
                 .putBoolean(KEY_GEMMA_ENABLED, settings.gemmaEnabled)
                 .putBoolean(KEY_FORMATTING_ENGINE_ENABLED, settings.formattingEngineEnabled)
                 .putString(KEY_SELECTED_LLM_MODEL, settings.selectedLlmModel.id)
@@ -1500,6 +1558,7 @@ object DesertAntModelStorage {
         DesertAntModel.VOZ to "v0.4.0",
         DesertAntModel.EAR to "v0.2.0",
         DesertAntModel.PUNCT to "v1.0.0",
+        DesertAntModel.MINILM_V2 to "v1.0.0",
         DesertAntModel.GEMMA_4_E2B to "v1.0.0",
         DesertAntModel.NEMOTRON_3_5_INT8 to "v1.0.0",
         DesertAntModel.PARAKEET_ULTRA to "v1.0.0"

@@ -125,6 +125,7 @@ import com.voicebubble.openflow.settings.NemotronChunkSize
 import com.voicebubble.openflow.settings.ParakeetUltraAotSoc
 import com.voicebubble.openflow.settings.ParakeetUltraRuntime
 import com.voicebubble.openflow.settings.ParakeetUltraVariant
+import com.voicebubble.openflow.settings.PunctuationModelChoice
 import com.voicebubble.openflow.settings.supportedLanguages
 import android.content.Context
 import kotlinx.coroutines.CancellationException
@@ -273,7 +274,11 @@ fun SpeechRecognitionSettingsSection(
                     }
 
                     val nextEar = if (DesertAntModel.EAR in deletedModels) false else settings.earEnabled
-                    val nextPunct = if (DesertAntModel.PUNCT in deletedModels) false else settings.punctEnabled
+                    val nextPunct = if (settings.selectedPunctModel.desertAntModel in deletedModels) {
+                        false
+                    } else {
+                        settings.punctEnabled
+                    }
                     val nextGemma = if (
                         settings.llmProvider == LlmProviderMode.LOCAL &&
                         settings.selectedLlmModel.desertAntModel in deletedModels
@@ -559,11 +564,15 @@ fun SpeechRecognitionSettingsSection(
             if (model.isLlmModel) {
                 ModelDownloadManager.cancelAllLlmAutoEnables()
                 persistAndReload(settings.copy(gemmaEnabled = false))
+            } else if (model.isPunctuationModel) {
+                ModelDownloadManager.cancelAllPunctAutoEnables()
+                if (settings.selectedPunctModel.desertAntModel == model) {
+                    persistAndReload(settings.copy(punctEnabled = false))
+                }
             } else {
                 ModelDownloadManager.cancelAutoEnable(model)
                 val updated = when (model) {
                     DesertAntModel.EAR -> settings.copy(earEnabled = false)
-                    DesertAntModel.PUNCT -> settings.copy(punctEnabled = false)
                     DesertAntModel.NEMOTRON_3_5_INT8 -> settings.copy(nemotronLiveModeEnabled = false)
                     DesertAntModel.PARAKEET_ULTRA -> settings.copy(parakeetUltraModeEnabled = false)
                     else -> settings
@@ -624,10 +633,18 @@ fun SpeechRecognitionSettingsSection(
                                 gemmaDisableThinking = nextDisableThinking
                             )
                         )
+                    } else if (model.isPunctuationModel) {
+                        ModelDownloadManager.cancelAllPunctAutoEnables()
+                        val punctChoice = PunctuationModelChoice.fromDesertAntModel(model) ?: settings.selectedPunctModel
+                        persistAndReload(
+                            settings.copy(
+                                punctEnabled = true,
+                                selectedPunctModel = punctChoice
+                            )
+                        )
                     } else {
                         val updated = when (model) {
                             DesertAntModel.EAR -> settings.copy(earEnabled = true)
-                            DesertAntModel.PUNCT -> settings.copy(punctEnabled = true)
                             DesertAntModel.NEMOTRON_3_5_INT8 -> settings.copy(
                                 nemotronLiveModeEnabled = true,
                                 parakeetUltraModeEnabled = false
@@ -658,6 +675,8 @@ fun SpeechRecognitionSettingsSection(
                                 gemmaDisableThinking = nextDisableThinking
                             )
                         )
+                    } else if (model.isPunctuationModel) {
+                        ModelDownloadManager.cancelAllPunctAutoEnables(keepModel = model)
                     }
                     // Settings Toggle-On Background Resumable Download Flow (supports queuing multiple models)
                     ModelDownloadManager.startQueue(
@@ -774,9 +793,9 @@ fun SpeechRecognitionSettingsSection(
                                         isNemotronSelected ->
                                             "${activeNemotronChunkDisplay.shortLabel} INT8 · CPU · 40 locales · AI supported"
                                         isParakeetSelected ->
-                                            "${activeParakeetVariantDisplay.displayLabel} · 25 languages · Punct & AI"
+                                            "${activeParakeetVariantDisplay.displayLabel} · 25 languages · Punct / MiniLM V2 & AI"
                                         else ->
-                                            "25 languages · NPU / GPU / CPU · Ear, Punct & AI"
+                                            "25 languages · NPU / GPU / CPU · Ear, Punct / MiniLM V2 & AI"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -802,7 +821,7 @@ fun SpeechRecognitionSettingsSection(
                                         fontWeight = if (!isNemotronSelected && !isParakeetSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
-                                        text = "Ear, Punct, AI formatting, NPU/GPU & chunking",
+                                        text = "Ear, Punct / MiniLM V2, AI formatting, NPU/GPU & chunking",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -830,7 +849,7 @@ fun SpeechRecognitionSettingsSection(
                                         fontWeight = if (isParakeetSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
-                                        text = "${activeParakeetVariantDisplay.displayLabel} (${activeParakeetVariantDisplay.approxSizeLabel}) · Punct & AI",
+                                        text = "${activeParakeetVariantDisplay.displayLabel} (${activeParakeetVariantDisplay.approxSizeLabel}) · Punct / MiniLM V2 & AI",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1189,31 +1208,36 @@ fun SpeechRecognitionSettingsSection(
 
                         HorizontalDivider()
 
-                        val parakeetPunctSubtitle = when {
-                            settings.isOpenAiApiEnabled ->
-                                "Bypassed while OpenAI API (${settings.openAiModel.trim()}) is active"
-                            settings.isLocalLlmEnabled ->
-                                "Bypassed while ${settings.selectedLlmModel.shortLabel} is active"
-                            else ->
-                                DesertAntModel.PUNCT.roleSummary
-                        }
-                        ModelToggleItem(
-                            title = "Punct (${DesertAntModel.PUNCT.sizeMb} MB)",
-                            subtitle = parakeetPunctSubtitle,
-                            loadState = pipelineStatus.modelStates[DesertAntModel.PUNCT],
-                            checked = settings.punctEnabled || DesertAntModel.PUNCT in downloadState.pendingAutoEnableModels,
-                            enabled = !(downloadState.isRunning && downloadState.activeModel == DesertAntModel.PUNCT),
-                            isLocked = false,
-                            activeDownloadState = if (downloadState.activeModel == DesertAntModel.PUNCT &&
-                                (downloadState.isRunning || downloadState.isPaused)
-                            ) {
-                                downloadState
-                            } else {
-                                null
+                        PunctuationFormatterPickerSection(
+                            settings = settings,
+                            selectedLoadState = pipelineStatus.modelStates[settings.selectedPunctModel.desertAntModel],
+                            downloadState = downloadState,
+                            downloadedStatusMap = downloadedStatusMap,
+                            onSelectOff = {
+                                ModelDownloadManager.cancelAllPunctAutoEnables()
+                                if (settings.punctEnabled) {
+                                    persistAndReload(settings.copy(punctEnabled = false))
+                                }
                             },
-                            onPause = { ModelDownloadManager.pauseDownloads() },
-                            onResume = { handleOptionalToggle(DesertAntModel.PUNCT, true) },
-                            onCheckedChange = { handleOptionalToggle(DesertAntModel.PUNCT, it) }
+                            onSelectChoice = { choice ->
+                                val targetDesert = choice.desertAntModel
+                                val otherModel = PunctuationModelChoice.entries
+                                    .firstOrNull { it != choice }
+                                    ?.desertAntModel
+                                if (otherModel != null) {
+                                    ModelDownloadManager.cancelAutoEnable(otherModel)
+                                }
+                                persistAndReload(
+                                    settings.copy(
+                                        punctEnabled = true,
+                                        selectedPunctModel = choice
+                                    )
+                                )
+                            },
+                            onStartDownload = { model ->
+                                handleOptionalToggle(model, true)
+                            },
+                            onPauseDownload = { ModelDownloadManager.pauseDownloads() }
                         )
                     }
                 } else {
@@ -1306,31 +1330,42 @@ fun SpeechRecognitionSettingsSection(
 
                     HorizontalDivider()
 
-                    // Punct (Off by default)
-                    val punctSubtitle = when {
-                        settings.isOpenAiApiEnabled ->
-                            "Bypassed while OpenAI API (${settings.openAiModel.trim()}) is active"
-                        settings.isLocalLlmEnabled ->
-                            "Bypassed while ${settings.selectedLlmModel.shortLabel} is active"
-                        else ->
-                            DesertAntModel.PUNCT.roleSummary
-                    }
-                    ModelToggleItem(
-                        title = "Punct (${DesertAntModel.PUNCT.sizeMb} MB)",
-                        subtitle = punctSubtitle,
-                        loadState = pipelineStatus.modelStates[DesertAntModel.PUNCT],
-                        checked = settings.punctEnabled || DesertAntModel.PUNCT in downloadState.pendingAutoEnableModels,
-                        enabled = !(downloadState.isRunning && downloadState.activeModel == DesertAntModel.PUNCT),
-                        isLocked = false,
-                        activeDownloadState = if (downloadState.activeModel == DesertAntModel.PUNCT && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
-                        onPause = { ModelDownloadManager.pauseDownloads() },
-                        onResume = { handleOptionalToggle(DesertAntModel.PUNCT, true) },
-                        onCheckedChange = { handleOptionalToggle(DesertAntModel.PUNCT, it) }
+                    // Punctuation & Casing (Off by default — choose between Punct 282 MB or MiniLM V2 35 MB)
+                    PunctuationFormatterPickerSection(
+                        settings = settings,
+                        selectedLoadState = pipelineStatus.modelStates[settings.selectedPunctModel.desertAntModel],
+                        downloadState = downloadState,
+                        downloadedStatusMap = downloadedStatusMap,
+                        onSelectOff = {
+                            ModelDownloadManager.cancelAllPunctAutoEnables()
+                            if (settings.punctEnabled) {
+                                persistAndReload(settings.copy(punctEnabled = false))
+                            }
+                        },
+                        onSelectChoice = { choice ->
+                            val otherModel = PunctuationModelChoice.entries
+                                .firstOrNull { it != choice }
+                                ?.desertAntModel
+                            if (otherModel != null) {
+                                ModelDownloadManager.cancelAutoEnable(otherModel)
+                            }
+                            persistAndReload(
+                                settings.copy(
+                                    punctEnabled = true,
+                                    selectedPunctModel = choice
+                                )
+                            )
+                        },
+                        onStartDownload = { model ->
+                            handleOptionalToggle(model, true)
+                        },
+                        onPauseDownload = { ModelDownloadManager.pauseDownloads() }
                     )
 
                     if (downloadState.errorMessage != null &&
                         downloadState.activeModel != DesertAntModel.NEMOTRON_3_5_INT8 &&
-                        downloadState.activeModel != DesertAntModel.PARAKEET_ULTRA
+                        downloadState.activeModel != DesertAntModel.PARAKEET_ULTRA &&
+                        downloadState.activeModel?.isPunctuationModel != true
                     ) {
                         Text(
                             text = downloadState.errorMessage ?: "",
@@ -1340,7 +1375,8 @@ fun SpeechRecognitionSettingsSection(
                         val targetModels = (downloadState.pendingAutoEnableModels + listOfNotNull(downloadState.activeModel))
                             .filterNot {
                                 it == DesertAntModel.NEMOTRON_3_5_INT8 ||
-                                    it == DesertAntModel.PARAKEET_ULTRA
+                                    it == DesertAntModel.PARAKEET_ULTRA ||
+                                    it.isPunctuationModel
                             }
                             .distinct()
                         if (targetModels.isNotEmpty()) {
@@ -1451,13 +1487,13 @@ fun SpeechRecognitionSettingsSection(
                     }
                     isParakeetSelected -> buildList {
                         add(DesertAntModel.PARAKEET_ULTRA)
-                        add(DesertAntModel.PUNCT)
+                        add(settings.selectedPunctModel.desertAntModel)
                         add(settings.selectedLlmModel.desertAntModel)
                     }
                     else -> listOf(
                         DesertAntModel.VOZ,
                         DesertAntModel.EAR,
-                        DesertAntModel.PUNCT,
+                        settings.selectedPunctModel.desertAntModel,
                         settings.selectedLlmModel.desertAntModel
                     )
                 }
@@ -1872,10 +1908,15 @@ fun SpeechRecognitionSettingsSection(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = if (settings.formattingEngineEnabled) {
-                                            "AI off. Instant Cleanup handles numbers, lists & fillers locally (<1 ms)."
-                                        } else {
-                                            "AI off. Recognized text pastes as spoken."
+                                        text = when {
+                                            settings.formattingEngineEnabled && settings.isPunctEffectivelyActive ->
+                                                "AI off. Instant Cleanup + ${settings.selectedPunctModel.shortLabel} handle formatting locally."
+                                            settings.formattingEngineEnabled ->
+                                                "AI off. Instant Cleanup handles numbers, lists & fillers locally (<1 ms)."
+                                            settings.isPunctEffectivelyActive ->
+                                                "AI off. ${settings.selectedPunctModel.shortLabel} handles punctuation & casing locally."
+                                            else ->
+                                                "AI off. Recognized text pastes as spoken."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2667,6 +2708,12 @@ fun SpeechRecognitionSettingsSection(
 
         // 7. Storage Management Section (Always active — active engine models listed first)
         var notDownloadedExpanded by rememberSaveable { mutableStateOf(false) }
+        val activePunctStorageModel = settings.selectedPunctModel.desertAntModel
+        val otherPunctStorageModel = if (activePunctStorageModel == DesertAntModel.PUNCT) {
+            DesertAntModel.MINILM_V2
+        } else {
+            DesertAntModel.PUNCT
+        }
         val storageModels = buildList {
             when {
                 isNemotronSelected -> {
@@ -2674,12 +2721,14 @@ fun SpeechRecognitionSettingsSection(
                     add(DesertAntModel.PARAKEET_ULTRA)
                     add(DesertAntModel.VOZ)
                     add(DesertAntModel.EAR)
-                    add(DesertAntModel.PUNCT)
+                    add(activePunctStorageModel)
+                    add(otherPunctStorageModel)
                     add(settings.selectedLlmModel.desertAntModel)
                 }
                 isParakeetSelected -> {
                     add(DesertAntModel.PARAKEET_ULTRA)
-                    add(DesertAntModel.PUNCT)
+                    add(activePunctStorageModel)
+                    add(otherPunctStorageModel)
                     add(settings.selectedLlmModel.desertAntModel)
                     add(DesertAntModel.VOZ)
                     add(DesertAntModel.EAR)
@@ -2688,7 +2737,8 @@ fun SpeechRecognitionSettingsSection(
                 else -> {
                     add(DesertAntModel.VOZ)
                     add(DesertAntModel.EAR)
-                    add(DesertAntModel.PUNCT)
+                    add(activePunctStorageModel)
+                    add(otherPunctStorageModel)
                     add(settings.selectedLlmModel.desertAntModel)
                     add(DesertAntModel.PARAKEET_ULTRA)
                     add(DesertAntModel.NEMOTRON_3_5_INT8)
@@ -2902,7 +2952,7 @@ fun SpeechRecognitionSettingsSection(
                     val isDownloaded = downloadedStatusMap[model] == true
                     val cachedBytes = diskBytesMap[model] ?: 0L
                     val isEnabled = settings.isModelEnabled(model)
-                    val isBypassedByAi = model == DesertAntModel.PUNCT && isEnabled && settings.isAiPostProcessingActive
+                    val isBypassedByAi = model.isPunctuationModel && isEnabled && settings.isAiPostProcessingActive
                     val isLocallyRequired = settings.isModelLocallyRequired(model)
                     val canDelete = settings.canDeleteModel(model)
                     val loadState = pipelineStatus.modelStates[model]
@@ -4637,6 +4687,261 @@ private fun ParakeetVariantPillRow(
                         softWrap = false
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PunctuationFormatterPickerSection(
+    settings: ModelSettings,
+    selectedLoadState: ModelLoadState?,
+    downloadState: DownloadSessionState,
+    downloadedStatusMap: Map<DesertAntModel, Boolean>,
+    onSelectOff: () -> Unit,
+    onSelectChoice: (PunctuationModelChoice) -> Unit,
+    onStartDownload: (DesertAntModel) -> Unit,
+    onPauseDownload: () -> Unit
+) {
+    val selectedChoice = settings.selectedPunctModel
+    val selectedModel = selectedChoice.desertAntModel
+    val isSelectedDownloaded = downloadedStatusMap[selectedModel] == true
+    val isAiBypassed = settings.isAiPostProcessingActive
+    val isDownloadingSelected = downloadState.activeModel == selectedModel &&
+        (downloadState.isRunning || downloadState.isPaused)
+    val isPendingDownload = selectedModel in downloadState.pendingAutoEnableModels
+
+    val (badgeText, badgeBg, badgeFg) = when {
+        !settings.punctEnabled && !isPendingDownload -> Triple(
+            "Off",
+            MaterialTheme.colorScheme.surface,
+            MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        isAiBypassed -> Triple(
+            "Bypassed",
+            statusAmberBg(),
+            statusAmberText()
+        )
+        isDownloadingSelected && downloadState.isPaused -> Triple(
+            "Paused",
+            statusAmberBg(),
+            statusAmberText()
+        )
+        isDownloadingSelected -> Triple(
+            "Downloading",
+            statusAmberBg(),
+            statusAmberText()
+        )
+        selectedLoadState == ModelLoadState.LOADED || selectedLoadState == ModelLoadState.ACTIVE -> Triple(
+            "In RAM",
+            statusGreenBg(),
+            statusGreenText()
+        )
+        isSelectedDownloaded -> Triple(
+            "Ready",
+            statusGreenBg(),
+            statusGreenText()
+        )
+        else -> Triple(
+            "Not Downloaded",
+            MaterialTheme.colorScheme.surface,
+            MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+
+    val subtitleText = when {
+        !settings.punctEnabled && !isPendingDownload ->
+            "Off · Uses raw speech engine punctuation."
+        isAiBypassed && settings.isOpenAiApiEnabled ->
+            "Bypassed while OpenAI API (${settings.openAiModel.trim()}) is active"
+        isAiBypassed ->
+            "Bypassed while ${settings.selectedLlmModel.shortLabel} is active"
+        else ->
+            selectedChoice.summary
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Punctuation & Casing",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = badgeBg
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = badgeFg,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        Text(
+            text = subtitleText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            PunctuationOptionChip(
+                title = "Off",
+                subtitle = "None",
+                selected = !settings.punctEnabled && !isPendingDownload,
+                isCached = false,
+                modifier = Modifier.weight(1f),
+                onClick = onSelectOff
+            )
+            PunctuationModelChoice.entries.forEach { choice ->
+                val model = choice.desertAntModel
+                val isSelected = (settings.punctEnabled && selectedChoice == choice) ||
+                    (model in downloadState.pendingAutoEnableModels)
+                PunctuationOptionChip(
+                    title = choice.shortLabel,
+                    subtitle = "${model.sizeMb} MB",
+                    selected = isSelected,
+                    isCached = downloadedStatusMap[model] == true,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelectChoice(choice) }
+                )
+            }
+        }
+
+        if (settings.punctEnabled || isPendingDownload) {
+            if (isDownloadingSelected) {
+                ModelDownloadProgressSection(
+                    activeDownloadState = downloadState,
+                    onPause = onPauseDownload,
+                    onResume = { onStartDownload(selectedModel) }
+                )
+            } else if (!isSelectedDownloaded && !isAiBypassed) {
+                OutlinedButton(
+                    onClick = { onStartDownload(selectedModel) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CloudDownload,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Download ${selectedChoice.shortLabel} (${selectedModel.sizeMb} MB)")
+                }
+            }
+
+            if (downloadState.errorMessage != null && downloadState.activeModel == selectedModel) {
+                Text(
+                    text = downloadState.errorMessage ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Button(
+                    onClick = { onStartDownload(selectedModel) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Resume ${selectedChoice.shortLabel} Download")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PunctuationOptionChip(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    isCached: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val subtitleColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val borderColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = containerColor,
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = contentColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                if (isCached) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = "Downloaded",
+                        tint = statusGreenText(),
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = subtitleColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }

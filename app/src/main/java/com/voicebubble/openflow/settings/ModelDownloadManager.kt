@@ -471,6 +471,22 @@ object ModelDownloadManager {
                 )
             )
             ),
+        DesertAntModel.MINILM_V2 to (
+            "v1.0.0" to listOf(
+                ModelFileArtifact(
+                    relativePath = "model_quantized.onnx",
+                    sizeBytes = 34_371_782L,
+                    sha256 = "2ffa7fec179a528d319d9a08a4d60df13e68f13cea9e794dd6ef208b5fa00f6b",
+                    downloadUrl = "https://huggingface.co/ldenoue/punctuator-multilingual-minilm-v2/resolve/970138a82387e72360e9e3591cd5237a9f47ec5c/onnx/model_quantized.onnx"
+                ),
+                ModelFileArtifact(
+                    relativePath = "tokenizer.json",
+                    sizeBytes = 2_392_856L,
+                    sha256 = "df45d9da01151c111d5ccdc39ac4ae51899197879f295db0bd521136af468ca5",
+                    downloadUrl = "https://huggingface.co/ldenoue/punctuator-multilingual-minilm-v2/resolve/970138a82387e72360e9e3591cd5237a9f47ec5c/onnx/tokenizer.json"
+                )
+            )
+            ),
         DesertAntModel.GEMMA_4_E2B to (
             "v1.0.0" to listOf(
                 ModelFileArtifact(
@@ -623,6 +639,20 @@ object ModelDownloadManager {
         }
     }
 
+    /**
+     * Cancels all pending punctuation model auto-enable entries (or all except [keepModel]) so at
+     * most one punctuation model (`Punct` or `MiniLM V2`) auto-enables when downloads complete.
+     */
+    fun cancelAllPunctAutoEnables(keepModel: DesertAntModel? = null) {
+        val snapshotPending = synchronized(queueLock) {
+            pendingAutoEnable.removeAll { it.isPunctuationModel && it != keepModel }
+            pendingAutoEnable.toSet()
+        }
+        updateState {
+            copy(pendingAutoEnableModels = snapshotPending)
+        }
+    }
+
     private fun autoEnableModelIfRequested(context: Context, model: DesertAntModel) {
         val (shouldEnable, nemotronChunk, parakeetVariant) = synchronized(queueLock) {
             val enable = pendingAutoEnable.remove(model)
@@ -634,7 +664,10 @@ object ModelDownloadManager {
             val current = ModelSettings.load(context)
             val updated = when {
                 model == DesertAntModel.EAR -> current.copy(earEnabled = true)
-                model == DesertAntModel.PUNCT -> current.copy(punctEnabled = true)
+                model.isPunctuationModel -> {
+                    val punctChoice = PunctuationModelChoice.fromDesertAntModel(model) ?: current.selectedPunctModel
+                    current.copy(punctEnabled = true, selectedPunctModel = punctChoice)
+                }
                 model == DesertAntModel.NEMOTRON_3_5_INT8 -> current.copy(
                     nemotronLiveModeEnabled = true,
                     parakeetUltraModeEnabled = false,

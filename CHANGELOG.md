@@ -2,6 +2,21 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.31.0] - 2026-12-06
+
+### Added & Improved
+- **MiniLM V2 Alternative Punctuation & Casing Formatter (`ldenoue/punctuator-multilingual-minilm-v2`, `35 MB` INT8 ONNX):**
+  - Added **`MiniLM V2`** (`DesertAntModel.MINILM_V2`, `PunctuationModelChoice.MINILM_V2`) as a compact ~8× smaller (`35 MB` / `36,764,638` bytes vs `282 MB` `Punct`) dual-head ONNX token classifier for punctuation (`NONE`, `,`, `.`, `?`, `!`) and truecasing (`LOWER`, `CAP`, `UPPER`) across 13 European languages (`en`, `de`, `fr`, `es`, `it`, `nl`, `pl`, `cs`, `sk`, `sl`, `ro`, `pt-BR`, `bg`).
+  - Verified ONNX I/O (`input_ids`, `attention_mask` -> `[1, seq_len, 8]` logits) on ONNX Runtime `1.20.0`, pinned immutable commit artifacts (`model_quantized.onnx` + `tokenizer.json`) with SHA-256 checksums in `ModelDownloadManager`, and sized `UnigramSentencePieceTokenizer` efficiently for the pruned 32,000-piece vocabulary.
+- **Dual-Head Reconciliation & Safe Fallbacks (`PunctuationRestorer`, `SmartPipeline`, `FloatingBubbleService`):**
+  - Implemented `applyMiniLmPunctuationAndCasing` with 0% hallucination word preservation, sentence-start capitalization enforcement, English `"I"` / `"I'm"` capitalization, custom vocabulary canonical casing, pre-existing mixed-case/acronym protection, and post-comma continuation safeguarding against false capitals on common function words.
+  - Added CPU/XNNPACK session fallback if NNAPI/QNN initialization fails, enforced strict single-model exclusivity in `SmartPipeline` (never loading `Punct` and `MiniLM V2` together, and bypassing/unloading both whenever Local AI `Gemma 4 E2B` or Cloud API is active), and updated `FloatingBubbleService` telemetry (`+punct` / `+minilm_v2`).
+- **3-Option `Off | Punct | MiniLM V2` Picker with Zero Auto-Download (`SpeechRecognitionSettingsSection`, `OnboardingScreen`):**
+  - Replaced the single `Punct` switch under both **`Voz + Ear`** and **`Parakeet Ultra`** with a dark-mode-adaptive **`Punctuation & Casing`** card letting you switch cleanly between **`Off`**, **`Punct (282 MB)`**, and **`MiniLM V2 (35 MB)`** without auto-downloading on click (downloads start only on tapping the explicit Download button).
+  - Integrated **`MiniLM V2`** into **`Model Storage`**, active/reclaimable disk & RAM accounting, deletion safety guards (deleting inactive `Punct` never turns off active `MiniLM V2` and vice versa), and **Onboarding** selection chips.
+- **Unit Tests (`MiniLmPunctuationTest`):**
+  - Added tests covering pinned artifact sizes & SHA-256 checksums, `PunctuationModelChoice` lookups, `ModelSettings` RAM/disk/deletion matrix across all engines, dual-head `applyMiniLmPunctuationAndCasing` formatting & guards, and `UnigramSentencePieceTokenizer` parsing.
+
 ## [2.30.0] - 2026-12-06
 
 ### Fixed & Improved

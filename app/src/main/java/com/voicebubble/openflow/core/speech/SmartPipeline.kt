@@ -41,6 +41,7 @@ import com.voicebubble.openflow.settings.NemotronChunkSize
 import com.voicebubble.openflow.settings.ParakeetUltraAotSoc
 import com.voicebubble.openflow.settings.ParakeetUltraRuntime
 import com.voicebubble.openflow.settings.ParakeetUltraVariant
+import com.voicebubble.openflow.settings.PunctuationModelChoice
 import com.voicebubble.openflow.settings.supportedLanguages
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -379,6 +380,8 @@ class SmartPipeline(
     private var ear: Ear? = null
     @Volatile
     private var punctRestorer: PunctuationRestorer? = null
+    @Volatile
+    private var loadedPunctModel: PunctuationModelChoice? = null
     @Volatile
     private var gemmaProcessor: GemmaTextProcessor? = null
     @Volatile
@@ -946,11 +949,9 @@ class SmartPipeline(
                     )
                     val needsLlm = activeSnap.isLocalLlmEnabled && isActiveLlmReadyOnDisk(activeSnap)
                     val needsPunct = !needsLlm &&
-                        !activeSnap.isAiPostProcessingActive &&
-                        activeSnap.punctEnabled &&
-                        DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PUNCT)
+                        isActivePunctDownloaded(activeSnap)
                     val postProcAlreadyLoaded = (needsLlm && gemmaProcessor != null && loadedLlmChoice == activeSnap.selectedLlmModel) ||
-                        (needsPunct && punctRestorer != null)
+                        (needsPunct && isActivePunctLoadedLocked(activeSnap))
                     targetPostProcOverlapMs = when {
                         postProcAlreadyLoaded -> 0L
                         needsPunct -> FAST_POST_PROC_OVERLAP_MS
@@ -1041,11 +1042,9 @@ class SmartPipeline(
 
                 val needsLlm = activeSnap.isLocalLlmEnabled && isActiveLlmReadyOnDisk(activeSnap)
                 val needsPunct = !needsLlm &&
-                    !activeSnap.isAiPostProcessingActive &&
-                    activeSnap.punctEnabled &&
-                    DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PUNCT)
+                    isActivePunctDownloaded(activeSnap)
                 val postProcAlreadyLoaded = (needsLlm && gemmaProcessor != null && loadedLlmChoice == activeSnap.selectedLlmModel) ||
-                    (needsPunct && punctRestorer != null)
+                    (needsPunct && isActivePunctLoadedLocked(activeSnap))
                 val isCompactPostProc = needsPunct
                 targetPostProcOverlapMs = when {
                     postProcAlreadyLoaded -> 0L // Prewarm system-prompt KV cache immediately while user starts speaking!
@@ -1132,21 +1131,22 @@ class SmartPipeline(
                                     messageOverride = readyStatusMessageLocked(activeSnap)
                                 )
                             }
-                        } else if (!activeSnap.nemotronLiveModeEnabled &&
-                            !activeSnap.isOpenAiApiEnabled &&
-                            activeSnap.punctEnabled &&
-                            punctRestorer == null &&
-                            DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PUNCT)
-                        ) {
+                        } else if (isActivePunctDownloaded(activeSnap)) {
+                            val punctChoice = activeSnap.selectedPunctModel
+                            if (loadedPunctModel != null && loadedPunctModel != punctChoice) {
+                                closePunctLocked()
+                            }
                             val memNow = evaluateMemoryPressure()
-                            if (!memNow.isCriticalPressure) {
-                                val punctDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.PUNCT)
+                            if (punctRestorer == null && !memNow.isCriticalPressure) {
+                                val punctDir = DesertAntModelStorage.modelRevisionDir(appContext, punctChoice.desertAntModel)
                                 punctRestorer = PunctuationRestorer(
                                     context = appContext,
                                     modelDir = punctDir,
                                     accelerator = activeSnap.hardwareAccelerator,
-                                    lowMemoryPressure = memNow.isAnyMemoryTight
+                                    lowMemoryPressure = memNow.isAnyMemoryTight,
+                                    modelChoice = punctChoice
                                 )
+                                loadedPunctModel = punctChoice
                                 punctWarmedUp = false
                                 updateStatusSnapshot(
                                     activeSettings = activeSnap,
@@ -1708,6 +1708,7 @@ class SmartPipeline(
                 appliedSettingsSnapshot?.nemotronAutoLanguage == snapshot.nemotronAutoLanguage &&
                 appliedSettingsSnapshot?.earEnabled == snapshot.earEnabled &&
                 appliedSettingsSnapshot?.punctEnabled == snapshot.punctEnabled &&
+                appliedSettingsSnapshot?.selectedPunctModel == snapshot.selectedPunctModel &&
                 appliedSettingsSnapshot?.gemmaEnabled == snapshot.gemmaEnabled &&
                 appliedSettingsSnapshot?.llmProvider == snapshot.llmProvider &&
                 appliedSettingsSnapshot?.selectedLlmModel == snapshot.selectedLlmModel &&
@@ -1940,7 +1941,11 @@ class SmartPipeline(
                     closeVozLocked()
                 }
                 if (!snapshot.earEnabled || snapshot.isRemoteEarActive) closeEarLocked()
-                if (!snapshot.punctEnabled || isActiveLlmReadyOnDisk(snapshot) || snapshot.isOpenAiApiEnabled) {
+                if (!snapshot.punctEnabled ||
+                    isActiveLlmReadyOnDisk(snapshot) ||
+                    snapshot.isOpenAiApiEnabled ||
+                    (loadedPunctModel != null && loadedPunctModel != snapshot.selectedPunctModel)
+                ) {
                     closePunctLocked()
                 }
                 val shouldCloseLocalGemma = !snapshot.isLocalLlmEnabled ||
@@ -2511,10 +2516,7 @@ class SmartPipeline(
                 llmAlreadyLoaded = gemmaProcessor != null && loadedLlmChoice == snap.selectedLlmModel
             )
         }
-        if (!snap.isAiPostProcessingActive &&
-            snap.punctEnabled &&
-            DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PUNCT)
-        ) {
+        if (isActivePunctDownloaded(snap)) {
             return !mem.isAnyMemoryTight
         }
         return false
@@ -2533,10 +2535,7 @@ class SmartPipeline(
         if (text.isBlank()) return@withContext text
         val snapSettings = settings
         val useLlm = isActiveLlmReadyOnDisk(snapSettings)
-        val usePunct = !useLlm &&
-            !snapSettings.isAiPostProcessingActive &&
-            snapSettings.punctEnabled &&
-            DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PUNCT)
+        val usePunct = !useLlm && isActivePunctDownloaded(snapSettings)
         if (!useLlm && !usePunct) return@withContext null
 
         pendingInferenceRequests.incrementAndGet()
@@ -2544,10 +2543,7 @@ class SmartPipeline(
             pipelineMutex.withLock {
                 val activeSettings = settings
                 val activeLlm = isActiveLlmReadyOnDisk(activeSettings)
-                val activePunct = !activeLlm &&
-                    !activeSettings.isAiPostProcessingActive &&
-                    activeSettings.punctEnabled &&
-                    DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PUNCT)
+                val activePunct = !activeLlm && isActivePunctDownloaded(activeSettings)
                 if (!activeLlm && !activePunct) return@withLock null
 
                 val mem = evaluateMemoryPressure()
@@ -2629,10 +2625,7 @@ class SmartPipeline(
         if (text.isBlank()) return@withContext text
         val snapSettings = settings
         val needsEngine = snapSettings.formattingEngineEnabled
-        val needsPunct = !snapSettings.nemotronLiveModeEnabled &&
-            !snapSettings.isAiPostProcessingActive &&
-            snapSettings.punctEnabled &&
-            DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PUNCT)
+        val needsPunct = isActivePunctDownloaded(snapSettings)
         val needsLocalLlm = isActiveLlmReadyOnDisk(snapSettings)
         val needsRemoteLlm = isActiveRemoteLlmConfigured(snapSettings)
         if (!needsEngine && !needsPunct && !needsLocalLlm && !needsRemoteLlm) return@withContext text
@@ -2936,7 +2929,7 @@ class SmartPipeline(
                     closeEarLocked()
                     closedAny = true
                 }
-                model == DesertAntModel.PUNCT && punctRestorer != null -> {
+                model.isPunctuationModel && punctRestorer != null && loadedPunctModel?.desertAntModel == model -> {
                     closePunctLocked()
                     closedAny = true
                 }
@@ -3268,6 +3261,15 @@ class SmartPipeline(
             DesertAntModelStorage.isModelDownloaded(appContext, activeSettings.selectedLlmModel.desertAntModel)
     }
 
+    private fun isActivePunctDownloaded(activeSettings: ModelSettings): Boolean {
+        return activeSettings.isPunctEffectivelyActive &&
+            DesertAntModelStorage.isModelDownloaded(appContext, activeSettings.selectedPunctModel.desertAntModel)
+    }
+
+    private fun isActivePunctLoadedLocked(activeSettings: ModelSettings): Boolean {
+        return punctRestorer != null && loadedPunctModel == activeSettings.selectedPunctModel
+    }
+
     private fun isActiveRemoteLlmConfigured(activeSettings: ModelSettings): Boolean {
         return activeSettings.isOpenAiApiEnabled &&
             OpenAiCompatibleClient.isValidHttpUrl(activeSettings.openAiBaseUrl)
@@ -3309,6 +3311,12 @@ class SmartPipeline(
             if (activeLlmBypass && punctRestorer != null) {
                 return false
             }
+            if (!activeSettings.punctEnabled && punctRestorer != null) {
+                return false
+            }
+            if (loadedPunctModel != null && loadedPunctModel != activeSettings.selectedPunctModel) {
+                return false
+            }
             if (loadedParakeetVariant != null && loadedParakeetVariant != activeSettings.parakeetUltraVariant) {
                 return false
             }
@@ -3328,8 +3336,8 @@ class SmartPipeline(
                 activeSettings.punctEnabled &&
                 !activeLlmBypass &&
                 !activeSettings.isAiPostProcessingActive &&
-                DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PUNCT) &&
-                punctRestorer == null
+                DesertAntModelStorage.isModelDownloaded(appContext, activeSettings.selectedPunctModel.desertAntModel) &&
+                !isActivePunctLoadedLocked(activeSettings)
             ) {
                 return false
             }
@@ -3345,6 +3353,8 @@ class SmartPipeline(
         val activeLlmBypass = isActiveLlmReadyOnDisk(activeSettings) ||
             isActiveRemoteLlmConfigured(activeSettings)
         if (activeLlmBypass && punctRestorer != null) return false
+        if (!activeSettings.punctEnabled && punctRestorer != null) return false
+        if (loadedPunctModel != null && loadedPunctModel != activeSettings.selectedPunctModel) return false
 
         val mem = evaluateMemoryPressure()
         if (!mem.isCriticalPressure) {
@@ -3361,8 +3371,8 @@ class SmartPipeline(
             if (activeSettings.punctEnabled &&
                 !activeLlmBypass &&
                 !activeSettings.isAiPostProcessingActive &&
-                DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PUNCT) &&
-                punctRestorer == null
+                DesertAntModelStorage.isModelDownloaded(appContext, activeSettings.selectedPunctModel.desertAntModel) &&
+                !isActivePunctLoadedLocked(activeSettings)
             ) {
                 return false
             }
@@ -3820,34 +3830,41 @@ class SmartPipeline(
             closeEarLocked()
         }
 
-        // Punct (Neural Punctuation & Casing Restoration on NPU/XNNPACK)
-        // Never keep Punct loaded in RAM when an AI post-processor (local LLM or OpenAI API) is active
+        // Punctuation Restorer (Punct XLM-R or MiniLM V2 on NPU/XNNPACK)
+        // Never keep a punctuation restorer loaded in RAM when an AI post-processor (local LLM or OpenAI API) is active
+        val selectedPunct = activeSettings.selectedPunctModel
+        val selectedPunctModel = selectedPunct.desertAntModel
         if (activeLlmBypass) {
             if (punctRestorer != null) {
-                DebugLogManager.logInfo(TAG, "Unloading Punct because AI post-processing handles punctuation & formatting")
+                DebugLogManager.logInfo(TAG, "Unloading ${loadedPunctModel?.shortLabel ?: "Punct"} because AI post-processing handles punctuation & formatting")
                 closePunctLocked()
             }
-        } else if (activeSettings.punctEnabled && DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PUNCT)) {
+        } else if (activeSettings.punctEnabled && DesertAntModelStorage.isModelDownloaded(appContext, selectedPunctModel)) {
+            if (loadedPunctModel != null && loadedPunctModel != selectedPunct) {
+                closePunctLocked()
+            }
             if (punctRestorer == null && !mem.isCriticalPressure) {
                 try {
                     updateSingleModelStateLocked(
                         activeSettings = activeSettings,
-                        model = DesertAntModel.PUNCT,
+                        model = selectedPunctModel,
                         state = ModelLoadState.LOADING,
-                        message = "Loading Punct text cleanup model on NPU..."
+                        message = "Loading ${selectedPunct.shortLabel} text cleanup model..."
                     )
-                    val punctDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.PUNCT)
+                    val punctDir = DesertAntModelStorage.modelRevisionDir(appContext, selectedPunctModel)
                     punctRestorer = PunctuationRestorer(
                         context = appContext,
                         modelDir = punctDir,
                         accelerator = activeSettings.hardwareAccelerator,
-                        lowMemoryPressure = mem.isAnyMemoryTight
+                        lowMemoryPressure = mem.isAnyMemoryTight,
+                        modelChoice = selectedPunct
                     )
+                    loadedPunctModel = selectedPunct
                     punctWarmedUp = false
-                    DebugLogManager.logInfo(TAG, "Punct model loaded into RAM", includeMemory = true)
+                    DebugLogManager.logInfo(TAG, "${selectedPunct.shortLabel} model loaded into RAM", includeMemory = true)
                 } catch (t: Throwable) {
-                    Log.w(TAG, "Could not initialize Punct: ${t.message}")
-                    DebugLogManager.logError(TAG, "Could not initialize Punct model", t)
+                    Log.w(TAG, "Could not initialize ${selectedPunct.shortLabel}: ${t.message}")
+                    DebugLogManager.logError(TAG, "Could not initialize ${selectedPunct.shortLabel} model", t)
                     closePunctLocked()
                 }
             }
@@ -3856,16 +3873,16 @@ class SmartPipeline(
                 try {
                     updateSingleModelStateLocked(
                         activeSettings = activeSettings,
-                        model = DesertAntModel.PUNCT,
+                        model = selectedPunctModel,
                         state = ModelLoadState.LOADING,
-                        message = "Warming up Punct on NPU..."
+                        message = "Warming up ${selectedPunct.shortLabel}..."
                     )
                     currentPunct.warmUp()
                     punctWarmedUp = true
                 } catch (t: Throwable) {
                     if (t is CancellationException) throw t
-                    Log.w(TAG, "Punct warm-up deferred: ${t.message}")
-                    DebugLogManager.logWarn(TAG, "Punct warm-up deferred", t)
+                    Log.w(TAG, "${selectedPunct.shortLabel} warm-up deferred: ${t.message}")
+                    DebugLogManager.logWarn(TAG, "${selectedPunct.shortLabel} warm-up deferred", t)
                 }
             }
         } else if (!activeSettings.punctEnabled) {
@@ -4010,7 +4027,7 @@ class SmartPipeline(
             if (!activeSettings.nemotronLiveModeEnabled &&
                 !llmSucceeded &&
                 activeSettings.punctEnabled &&
-                DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PUNCT)
+                DesertAntModelStorage.isModelDownloaded(appContext, activeSettings.selectedPunctModel.desertAntModel)
             ) {
                 current = runPunctLocked(
                     text = current,
@@ -4027,18 +4044,14 @@ class SmartPipeline(
         }
 
         // Deterministic formatting engine on the raw text (numbers, lists, fillers, corrections)
-        // so Punct receives already-normalized words. Runs in < 1 ms with no model.
+        // so the punctuation model receives already-normalized words. Runs in < 1 ms with no model.
         if (activeSettings.formattingEngineEnabled) {
             val fr = FormattingEngine.format(current, FormatContext(languageCode = resolvedLanguage))
             if (fr.text.isNotBlank()) current = fr.text
         }
 
-        // Stage 4: Neural Punctuation & Casing Restoration (`Punct` — only for Voz + Ear when no AI LLM is active)
-        if (!activeSettings.nemotronLiveModeEnabled &&
-            !activeSettings.isAiPostProcessingActive &&
-            activeSettings.punctEnabled &&
-            DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PUNCT)
-        ) {
+        // Stage 4: Neural Punctuation & Casing Restoration (`Punct` or `MiniLM V2` when no AI LLM is active)
+        if (isActivePunctDownloaded(activeSettings)) {
             current = runPunctLocked(
                 text = current,
                 language = resolvedLanguage,
@@ -4146,32 +4159,45 @@ class SmartPipeline(
         onStageProgress: ((String) -> Unit)?,
         onProgress: ((ProcessingProgress) -> Unit)? = null
     ): String {
+        val punctChoice = activeSettings.selectedPunctModel
+        val punctModel = punctChoice.desertAntModel
+        if (loadedPunctModel != null && loadedPunctModel != punctChoice) {
+            closePunctLocked()
+        }
         val mem = evaluateMemoryPressure()
         val instance = punctRestorer ?: run {
-            val punctDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.PUNCT)
+            val punctDir = DesertAntModelStorage.modelRevisionDir(appContext, punctModel)
             try {
                 PunctuationRestorer(
                     context = appContext,
                     modelDir = punctDir,
                     accelerator = activeSettings.hardwareAccelerator,
-                    lowMemoryPressure = mem.isAnyMemoryTight
-                ).also { punctRestorer = it }
+                    lowMemoryPressure = mem.isAnyMemoryTight,
+                    modelChoice = punctChoice
+                ).also {
+                    punctRestorer = it
+                    loadedPunctModel = punctChoice
+                }
             } catch (t: Throwable) {
-                DebugLogManager.logWarn(TAG, "Failed to dynamically load Punct: ${t.message}")
+                DebugLogManager.logWarn(TAG, "Failed to dynamically load ${punctChoice.shortLabel}: ${t.message}")
                 return text
             }
         }
 
         return try {
-            setModelActiveStatusLocked(activeSettings, DesertAntModel.PUNCT, "Cleaning punctuation & casing with Punct...")
+            setModelActiveStatusLocked(
+                activeSettings,
+                punctModel,
+                "Cleaning punctuation & casing with ${punctChoice.shortLabel}..."
+            )
             onProgress?.invoke(
                 ProcessingProgress(
                     label = "Formatting",
-                    detail = "Punct",
+                    detail = punctChoice.shortLabel,
                     stage = ProcessingStageKind.FORMATTING
                 )
             )
-            onStageProgress?.invoke("Punct")
+            onStageProgress?.invoke(punctChoice.shortLabel)
             val restored = instance.restore(
                 text = text,
                 languageCode = language,
@@ -4181,8 +4207,8 @@ class SmartPipeline(
             restored
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
-            Log.w(TAG, "Punct inference failed, keeping Voz transcript: ${t.message}")
-            DebugLogManager.logWarn(TAG, "Punct inference failed, keeping Voz transcript", t)
+            Log.w(TAG, "${punctChoice.shortLabel} inference failed, keeping transcript: ${t.message}")
+            DebugLogManager.logWarn(TAG, "${punctChoice.shortLabel} inference failed, keeping transcript", t)
             closePunctLocked()
             text
         }
@@ -4390,7 +4416,7 @@ class SmartPipeline(
         if (activeSettings.parakeetUltraModeEnabled) {
             var count = 0
             if (parakeetUltraRecognizer != null && loadedParakeetVariant == activeSettings.parakeetUltraVariant) count++
-            if (activeSettings.isPunctEffectivelyActive && punctRestorer != null) count++
+            if (activeSettings.isPunctEffectivelyActive && isActivePunctLoadedLocked(activeSettings)) count++
             if (activeSettings.isLocalLlmEnabled && gemmaProcessor != null && loadedLlmChoice == activeSettings.selectedLlmModel) {
                 count++
             }
@@ -4399,7 +4425,7 @@ class SmartPipeline(
         var count = 0
         if (!activeSettings.isRemoteVozActive && voz != null) count++
         if (activeSettings.earEnabled && !activeSettings.isRemoteEarActive && ear != null) count++
-        if (activeSettings.isPunctEffectivelyActive && punctRestorer != null) count++
+        if (activeSettings.isPunctEffectivelyActive && isActivePunctLoadedLocked(activeSettings)) count++
         if (activeSettings.isLocalLlmEnabled && gemmaProcessor != null && loadedLlmChoice == activeSettings.selectedLlmModel) {
             count++
         }
@@ -4433,7 +4459,7 @@ class SmartPipeline(
                 activeSettings.isLocalLlmEnabled ->
                     "Parakeet Ultra ($variantLabel) + ${activeSettings.selectedLlmModel.title} ($loadedCount/$enabledCount ready)"
                 activeSettings.isPunctEffectivelyActive ->
-                    "Parakeet Ultra ($variantLabel) + Punct ($loadedCount/$enabledCount ready)"
+                    "Parakeet Ultra ($variantLabel) + ${activeSettings.selectedPunctModel.shortLabel} ($loadedCount/$enabledCount ready)"
                 else ->
                     "Parakeet Ultra ($variantLabel • $backend) ready"
             }
@@ -4511,10 +4537,12 @@ class SmartPipeline(
                             else -> ModelLoadState.STANDBY
                         }
                     }
-                    model == DesertAntModel.PUNCT -> {
+                    model.isPunctuationModel -> {
                         when {
-                            !activeSettings.punctEnabled -> result[model] = ModelLoadState.DISABLED
-                            activeSettings.isAiPostProcessingActive -> result[model] = ModelLoadState.BYPASSED
+                            !activeSettings.punctEnabled || activeSettings.selectedPunctModel.desertAntModel != model ->
+                                result[model] = ModelLoadState.DISABLED
+                            activeSettings.isAiPostProcessingActive ->
+                                result[model] = ModelLoadState.BYPASSED
                             else -> {
                                 val downloaded = try {
                                     DesertAntModelStorage.isModelDownloaded(appContext, model)
@@ -4525,7 +4553,7 @@ class SmartPipeline(
                                     !downloaded -> ModelLoadState.NOT_DOWNLOADED
                                     activeStageModel == model -> ModelLoadState.ACTIVE
                                     loadingModel == model -> ModelLoadState.LOADING
-                                    punctRestorer != null -> ModelLoadState.LOADED
+                                    punctRestorer != null && loadedPunctModel?.desertAntModel == model -> ModelLoadState.LOADED
                                     else -> ModelLoadState.STANDBY
                                 }
                             }
@@ -4571,7 +4599,7 @@ class SmartPipeline(
                 result[model] = ModelLoadState.DISABLED
                 continue
             }
-            if (model == DesertAntModel.PUNCT && activeSettings.isAiPostProcessingActive) {
+            if (model.isPunctuationModel && activeSettings.isAiPostProcessingActive) {
                 result[model] = ModelLoadState.BYPASSED
                 continue
             }
@@ -4583,7 +4611,7 @@ class SmartPipeline(
             val instanceLoaded = when {
                 model == DesertAntModel.VOZ -> voz != null
                 model == DesertAntModel.EAR -> ear != null
-                model == DesertAntModel.PUNCT -> punctRestorer != null
+                model.isPunctuationModel -> punctRestorer != null && loadedPunctModel?.desertAntModel == model
                 model.isLlmModel -> gemmaProcessor != null && loadedLlmChoice?.desertAntModel == model
                 else -> false
             }
@@ -4821,6 +4849,7 @@ class SmartPipeline(
     private fun closePunctLocked() {
         val instance = punctRestorer
         punctRestorer = null
+        loadedPunctModel = null
         punctWarmedUp = false
         if (instance != null) {
             try {
