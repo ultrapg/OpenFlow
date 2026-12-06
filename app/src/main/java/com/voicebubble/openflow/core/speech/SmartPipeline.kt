@@ -889,9 +889,6 @@ class SmartPipeline(
     fun preparePostProcessorWhileRecordingAsync(initialDelayMs: Long = 0L) {
         if (!isRecordingActive || hasPendingOrActiveInference) return
         val quickSettings = settings
-        if (quickSettings.isGeminiNanoEnabled) {
-            GeminiNanoManager.refreshStatusesAsync(force = false)
-        }
         val needsNativePostProc = quickSettings.isLocalLlmEnabled ||
             (!quickSettings.nemotronLiveModeEnabled && !quickSettings.isAiPostProcessingActive && quickSettings.punctEnabled)
         if (!needsNativePostProc) return
@@ -1520,8 +1517,6 @@ class SmartPipeline(
                 appliedSettingsSnapshot?.punctEnabled == snapshot.punctEnabled &&
                 appliedSettingsSnapshot?.gemmaEnabled == snapshot.gemmaEnabled &&
                 appliedSettingsSnapshot?.llmProvider == snapshot.llmProvider &&
-                appliedSettingsSnapshot?.localLlmBackend == snapshot.localLlmBackend &&
-                appliedSettingsSnapshot?.geminiNanoVariant == snapshot.geminiNanoVariant &&
                 appliedSettingsSnapshot?.selectedLlmModel == snapshot.selectedLlmModel &&
                 appliedSettingsSnapshot?.isRemoteVozActive == snapshot.isRemoteVozActive &&
                 appliedSettingsSnapshot?.isRemoteEarActive == snapshot.isRemoteEarActive &&
@@ -1656,7 +1651,7 @@ class SmartPipeline(
                     closeVozLocked()
                 }
                 if (!snapshot.earEnabled || snapshot.isRemoteEarActive) closeEarLocked()
-                if (!snapshot.punctEnabled || isActiveLlmReadyOnDisk(snapshot) || snapshot.isGeminiNanoEnabled || snapshot.isOpenAiApiEnabled) {
+                if (!snapshot.punctEnabled || isActiveLlmReadyOnDisk(snapshot) || snapshot.isOpenAiApiEnabled) {
                     closePunctLocked()
                 }
                 val shouldCloseLocalGemma = !snapshot.isLocalLlmEnabled ||
@@ -2263,9 +2258,8 @@ class SmartPipeline(
             snapSettings.punctEnabled &&
             DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PUNCT)
         val needsLocalLlm = isActiveLlmReadyOnDisk(snapSettings)
-        val needsGeminiNano = snapSettings.isGeminiNanoEnabled
         val needsRemoteLlm = isActiveRemoteLlmConfigured(snapSettings)
-        if (!needsEngine && !needsPunct && !needsLocalLlm && !needsGeminiNano && !needsRemoteLlm) return@withContext text
+        if (!needsEngine && !needsPunct && !needsLocalLlm && !needsRemoteLlm) return@withContext text
 
         pendingInferenceRequests.incrementAndGet()
         try {
@@ -2565,6 +2559,31 @@ class SmartPipeline(
     }
 
     /**
+     * Unloads Nemotron from RAM only when the currently loaded window matches [chunkSize].
+     * Returns `false` if an active dictation is currently using that chunk window.
+     */
+    suspend fun unloadNemotronChunkForDeletion(chunkSize: NemotronChunkSize): Boolean = withContext(Dispatchers.Default) {
+        pipelineMutex.withLock {
+            if ((isTranscribing || isRecordingActive || isNemotronSessionActive) &&
+                loadedNemotronChunkSize == chunkSize
+            ) {
+                return@withLock false
+            }
+            if (nemotronRecognizer != null && loadedNemotronChunkSize == chunkSize) {
+                closeNemotronLocked()
+                System.gc()
+                val snap = settings
+                updateStatusSnapshot(
+                    activeSettings = snap,
+                    phaseOverride = if (hasAnyLoadedModelLocked()) null else PipelinePhase.UNINITIALIZED,
+                    messageOverride = if (hasAnyLoadedModelLocked()) null else standbyStatusMessageLocked(snap)
+                )
+            }
+            true
+        }
+    }
+
+    /**
      * Asynchronous fire-and-forget wrapper around [evictAllModels] for UI actions.
      */
     fun evictAllModelsAsync(reason: String = "manual unload") {
@@ -2842,7 +2861,6 @@ class SmartPipeline(
             return false
         }
         val activeLlmBypass = isActiveLlmReadyOnDisk(activeSettings) ||
-            activeSettings.isGeminiNanoEnabled ||
             isActiveRemoteLlmConfigured(activeSettings)
         if (activeLlmBypass && punctRestorer != null) return false
 
@@ -3197,7 +3215,6 @@ class SmartPipeline(
         val mem = evaluateMemoryPressure()
         val activeLlmOnDisk = isActiveLlmReadyOnDisk(activeSettings)
         val activeLlmBypass = activeLlmOnDisk ||
-            activeSettings.isGeminiNanoEnabled ||
             isActiveRemoteLlmConfigured(activeSettings)
 
         if (mem.isCriticalPressure) {
@@ -3313,9 +3330,6 @@ class SmartPipeline(
         if (!activeSettings.isLocalLlmEnabled || (loadedLlmChoice != null && loadedLlmChoice != selectedLlm)) {
             closeGemmaLocked()
         }
-        if (activeSettings.isGeminiNanoEnabled) {
-            GeminiNanoManager.refreshStatusesAsync(force = false)
-        }
 
         if (activeLlmOnDisk) {
             val llmMem = evaluateMemoryPressure()
@@ -3404,12 +3418,11 @@ class SmartPipeline(
         if (text.isBlank()) return text
         var current = text
         val activeLocalLlm = isActiveLlmReadyOnDisk(activeSettings)
-        val activeGeminiNano = activeSettings.isGeminiNanoEnabled
-        val activeRemoteLlm = !activeLocalLlm && !activeGeminiNano && isActiveRemoteLlmConfigured(activeSettings)
+        val activeRemoteLlm = !activeLocalLlm && isActiveRemoteLlmConfigured(activeSettings)
 
-        // When AI post-processing (remote OpenAI-compatible API, Gemini Nano, or Gemma 4 E2B) is active,
+        // When AI post-processing (remote OpenAI-compatible API or Gemma 4 E2B) is active,
         // never load or run Punct alongside it (the LLM handles punctuation & formatting in one pass).
-        if (activeRemoteLlm || activeGeminiNano || activeLocalLlm) {
+        if (activeRemoteLlm || activeLocalLlm) {
             if (punctRestorer != null) {
                 closePunctLocked()
             }
@@ -3432,42 +3445,6 @@ class SmartPipeline(
                     precedingCleanedTail = precedingCleanedTail,
                     applyLeadingCursorContinuation = applyLeadingCursorContinuation
                 )
-                activeGeminiNano -> {
-                    val nanoOutcome = runGeminiNanoLocked(
-                        engineResolved = engineResolved,
-                        text = current,
-                        language = resolvedLanguage,
-                        activeSettings = activeSettings,
-                        onStageProgress = onStageProgress,
-                        onProgress = onProgress,
-                        precedingCleanedTail = precedingCleanedTail,
-                        applyLeadingCursorContinuation = applyLeadingCursorContinuation
-                    )
-                    if (nanoOutcome.second) {
-                        nanoOutcome
-                    } else if (activeSettings.geminiNanoAutoFallback &&
-                        DesertAntModelStorage.isModelDownloaded(appContext, activeSettings.selectedLlmModel.desertAntModel)
-                    ) {
-                        DebugLogManager.logInfo(
-                            TAG,
-                            "Gemini Nano fell back cleanly to local ${activeSettings.selectedLlmModel.title}"
-                        )
-                        runGemmaLocked(
-                            engineResolved = engineResolved,
-                            text = current,
-                            language = resolvedLanguage,
-                            activeSettings = activeSettings,
-                            dynamicStageRelease = dynamicStageRelease,
-                            onStageProgress = onStageProgress,
-                            onProgress = onProgress,
-                            precedingCleanedTail = precedingCleanedTail,
-                            applyLeadingCursorContinuation = applyLeadingCursorContinuation,
-                            keepWarmForStreamingOverlap = false
-                        )
-                    } else {
-                        nanoOutcome
-                    }
-                }
                 else -> runGemmaLocked(
                     engineResolved = engineResolved,
                     text = current,
@@ -3609,72 +3586,6 @@ class SmartPipeline(
             DebugLogManager.logWarn(
                 TAG,
                 "OpenAI-compatible API ($apiModel) failed (${outcome.errorSummary}), keeping transcript"
-            )
-            text to false
-        }
-    }
-
-    private suspend fun runGeminiNanoLocked(
-        engineResolved: Boolean,
-        text: String,
-        language: String,
-        activeSettings: ModelSettings,
-        onStageProgress: ((String) -> Unit)?,
-        onProgress: ((ProcessingProgress) -> Unit)?,
-        precedingCleanedTail: String? = null,
-        applyLeadingCursorContinuation: Boolean = true
-    ): Pair<String, Boolean> {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return text to true
-
-        val rawFieldCtx = GemmaTextProcessor.inspectActiveFieldContextStatic(appContext)
-        val rootFieldCtx = if (applyLeadingCursorContinuation) {
-            rawFieldCtx
-        } else {
-            rawFieldCtx.copy(
-                isMidSentenceContinuation = false,
-                continuingNumberedListFrom = null,
-                isContinuingBulletList = false
-            )
-        }
-        val variant = activeSettings.geminiNanoVariant
-        _pipelineStatus.value = _pipelineStatus.value.copy(
-            phase = PipelinePhase.TRANSCRIBING,
-            activeGemmaBackendLabel = "Android AICore (${variant.shortLabel})",
-            statusMessage = "Cleaning with ${variant.title} (AICore)..."
-        )
-        onProgress?.invoke(
-            ProcessingProgress(
-                label = "Formatting",
-                detail = variant.shortLabel,
-                stage = ProcessingStageKind.FORMATTING
-            )
-        )
-        onStageProgress?.invoke(variant.shortLabel)
-
-        val outcome = GeminiNanoTextProcessor.process(
-            text = trimmed,
-            variant = variant,
-            preset = activeSettings.gemmaPromptPreset,
-            customPrompt = activeSettings.gemmaCustomPrompt,
-            languageCode = language,
-            customVocabulary = activeSettings.customVocabulary,
-            fieldContext = rootFieldCtx,
-            disableThinking = activeSettings.gemmaDisableThinking,
-            chunkingEnabled = activeSettings.localLlmChunkingEnabled,
-            engineResolved = engineResolved,
-            precedingCleanedTail = precedingCleanedTail
-        )
-        return if (outcome.succeeded) {
-            DebugLogManager.logInfo(
-                TAG,
-                "${variant.title} (${outcome.baseModelName ?: "AICore"}) formatted ${trimmed.length} -> ${outcome.text.length} chars in ${outcome.latencyMs}ms"
-            )
-            outcome.text to true
-        } else {
-            DebugLogManager.logWarn(
-                TAG,
-                "${variant.title} failed (code=${outcome.errorCode}): ${outcome.errorMessage}"
             )
             text to false
         }
@@ -3945,8 +3856,6 @@ class SmartPipeline(
             return when {
                 activeSettings.isOpenAiApiEnabled ->
                     "Nemotron 3.5 ($chunkLabel) + API (${activeSettings.openAiModel.trim()}) ready"
-                activeSettings.isGeminiNanoEnabled ->
-                    "Nemotron 3.5 ($chunkLabel) + ${activeSettings.geminiNanoVariant.shortLabel} ready"
                 activeSettings.isLocalLlmEnabled ->
                     "Nemotron 3.5 ($chunkLabel) + ${activeSettings.selectedLlmModel.title} ($loadedCount/$enabledCount ready)"
                 activeSettings.formattingEngineEnabled ->
@@ -3956,18 +3865,13 @@ class SmartPipeline(
             }
         }
         val enabledLocalCount = activeSettings.enabledModels().size
-        val nanoSuffix = if (activeSettings.isGeminiNanoEnabled) {
-            " • ${activeSettings.geminiNanoVariant.shortLabel}"
-        } else {
-            ""
-        }
         return when {
             enabledLocalCount == 0 && activeSettings.isRemoteVozActive ->
-                "Remote Voz ready (${activeSettings.remoteAudioSummaryLabel})$nanoSuffix"
+                "Remote Voz ready (${activeSettings.remoteAudioSummaryLabel})"
             activeSettings.isRemoteVozActive ->
-                "Remote Voz + ${countLoadedModelsLocked(activeSettings)}/$enabledLocalCount local ready$nanoSuffix"
+                "Remote Voz + ${countLoadedModelsLocked(activeSettings)}/$enabledLocalCount local ready"
             else ->
-                "${countLoadedModelsLocked(activeSettings)}/$enabledLocalCount models ready ($activeAcceleratorDescription)$nanoSuffix"
+                "${countLoadedModelsLocked(activeSettings)}/$enabledLocalCount models ready ($activeAcceleratorDescription)"
         }
     }
 

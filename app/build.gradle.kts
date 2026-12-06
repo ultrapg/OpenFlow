@@ -21,9 +21,6 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-// Enables Android AICore Gemini Nano support (src/geminiNano, src/geminiNanoTest, and ML Kit GenAI Prompt API).
-val enableGeminiNano = true
-
 android {
     namespace = "com.voicebubble.openflow"
     compileSdk = 35
@@ -36,8 +33,8 @@ android {
         applicationId = "com.voicebubble.openflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 68
-        versionName = "2.26.0"
+        versionCode = 69
+        versionName = "2.27.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -60,14 +57,6 @@ android {
             val bundleOffline = project.findProperty("bundleOfflineModels")?.toString()?.toBoolean() == true
             if (bundleOffline && bundledCacheDir.exists()) {
                 assets.srcDirs("src/main/assets", bundledCacheDir.absolutePath)
-            }
-            if (enableGeminiNano) {
-                java.srcDir("src/geminiNano/java")
-            }
-        }
-        getByName("test") {
-            if (enableGeminiNano) {
-                java.srcDir("src/geminiNanoTest/java")
             }
         }
     }
@@ -196,11 +185,6 @@ dependencies {
     implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.3.2")
     implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.3.2")
     implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.3.2")
-
-    // Google ML Kit GenAI Prompt API for system on-device Gemini Nano (disabled until re-enabled via enableGeminiNano)
-    if (enableGeminiNano) {
-        implementation("com.google.mlkit:genai-prompt:1.0.0-beta5")
-    }
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

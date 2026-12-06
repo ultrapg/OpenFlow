@@ -338,4 +338,99 @@ class NemotronStreamingTest {
         assertEquals(listOf(model), nemotronPlain.enabledModels())
         assertTrue(nemotronPlain.canDeleteModel(gemma))
     }
+
+    @Test
+    fun `Nemotron individual chunk windows are independently deletable and clean up shared core when last window is removed`() {
+        val model = DesertAntModel.NEMOTRON_3_5_INT8
+        val settingsActive560 = ModelSettings(
+            nemotronLiveModeEnabled = true,
+            nemotronChunkSize = NemotronChunkSize.MS_560
+        )
+        assertFalse(settingsActive560.canDeleteNemotronChunk(NemotronChunkSize.MS_560))
+        assertTrue(settingsActive560.canDeleteNemotronChunk(NemotronChunkSize.MS_80))
+        assertTrue(settingsActive560.canDeleteNemotronChunk(NemotronChunkSize.MS_160))
+        assertTrue(settingsActive560.canDeleteNemotronChunk(NemotronChunkSize.MS_320))
+        assertTrue(settingsActive560.canDeleteNemotronChunk(NemotronChunkSize.MS_1120))
+
+        val settingsInactive = settingsActive560.copy(nemotronLiveModeEnabled = false)
+        for (chunk in NemotronChunkSize.entries) {
+            assertTrue(settingsInactive.canDeleteNemotronChunk(chunk))
+        }
+
+        val tempRoot = Files.createTempDirectory("openflow_nemotron_chunk_delete_test").toFile()
+        try {
+            val modelRoot = File(tempRoot, model.id)
+            val revisionDir = File(modelRoot, "v1.0.0")
+            revisionDir.mkdirs()
+
+            val decoderFile = File(revisionDir, "decoder.int8.onnx").apply { writeBytes(ByteArray(1_000)) }
+            val joinerFile = File(revisionDir, "joiner.int8.onnx").apply { writeBytes(ByteArray(500)) }
+            val tokensFile = File(revisionDir, "tokens.txt").apply { writeBytes(ByteArray(200)) }
+            val enc560 = File(revisionDir, NemotronChunkSize.MS_560.encoderFileName).apply { writeBytes(ByteArray(4_000)) }
+            val enc160 = File(revisionDir, NemotronChunkSize.MS_160.encoderFileName).apply {
+                writeBytes(ByteArray(3_000))
+                setReadOnly()
+            }
+            val enc80Part = File(revisionDir, "${NemotronChunkSize.MS_80.encoderFileName}.part").apply {
+                writeBytes(ByteArray(750))
+            }
+            val verifiedFile = File(revisionDir, ".openflow_verified").apply {
+                writeText(
+                    buildString {
+                        appendLine("${NemotronChunkSize.MS_560.encoderFileName}\t4000\t100\taaa")
+                        appendLine("${NemotronChunkSize.MS_160.encoderFileName}\t3000\t100\tbbb")
+                        appendLine("decoder.int8.onnx\t1000\t100\tccc")
+                    }
+                )
+            }
+
+            assertEquals(1_700L, DesertAntModelStorage.nemotronSharedCoreBytesInDir(revisionDir))
+            assertEquals(4_000L, DesertAntModelStorage.nemotronChunkDiskBytesInDir(revisionDir, NemotronChunkSize.MS_560))
+            assertEquals(3_000L, DesertAntModelStorage.nemotronChunkDiskBytesInDir(revisionDir, NemotronChunkSize.MS_160))
+            assertEquals(750L, DesertAntModelStorage.nemotronChunkDiskBytesInDir(revisionDir, NemotronChunkSize.MS_80))
+            assertEquals(
+                setOf(NemotronChunkSize.MS_80, NemotronChunkSize.MS_160, NemotronChunkSize.MS_560),
+                DesertAntModelStorage.cachedOrPartialNemotronChunksInDir(revisionDir)
+            )
+
+            // Deleting partial 80ms leaves 160ms, 560ms, and shared core untouched
+            val freedPartial = DesertAntModelStorage.deleteNemotronChunkInDir(
+                modelRoot,
+                revisionDir,
+                NemotronChunkSize.MS_80
+            )
+            assertEquals(750L, freedPartial)
+            assertFalse(enc80Part.exists())
+            assertTrue(enc160.exists())
+            assertTrue(enc560.exists())
+            assertTrue(decoderFile.exists() && joinerFile.exists() && tokensFile.exists())
+
+            // Deleting read-only 160ms deletes its encoder and strips only its stamp while keeping 560ms + core
+            val freed160 = DesertAntModelStorage.deleteNemotronChunkInDir(
+                modelRoot,
+                revisionDir,
+                NemotronChunkSize.MS_160
+            )
+            assertEquals(3_000L, freed160)
+            assertFalse(enc160.exists())
+            assertTrue(enc560.exists())
+            assertTrue(decoderFile.exists())
+            val remainingStamps = verifiedFile.readLines()
+            assertFalse(remainingStamps.any { it.startsWith("${NemotronChunkSize.MS_160.encoderFileName}\t") })
+            assertTrue(remainingStamps.any { it.startsWith("${NemotronChunkSize.MS_560.encoderFileName}\t") })
+
+            // Deleting the last remaining chunk window (560ms) cleans up the entire Nemotron root including shared core
+            val stampSizeBeforeLastDelete = verifiedFile.length()
+            assertTrue(stampSizeBeforeLastDelete > 0L)
+            val freedLast = DesertAntModelStorage.deleteNemotronChunkInDir(
+                modelRoot,
+                revisionDir,
+                NemotronChunkSize.MS_560
+            )
+            assertEquals(4_000L + 1_700L + stampSizeBeforeLastDelete, freedLast)
+            assertFalse("Entire model root must be deleted once last chunk window is removed", modelRoot.exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

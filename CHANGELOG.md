@@ -2,6 +2,18 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.27.0] - 2026-12-06
+
+### Removed & Changed
+- **Removed System Gemini Nano Support (`app/build.gradle.kts`, `ModelSettings`, `GemmaTextProcessor`, `SmartPipeline`, `FloatingBubbleService`, `OnboardingScreen`, `SpeechRecognitionSettingsSection`):**
+  - Removed `app/src/geminiNano`, `app/src/geminiNanoTest`, and the `com.google.mlkit:genai-prompt` dependency because Android AICore rejects background/floating-overlay inference with `BACKGROUND_USE_BLOCKED`.
+  - Retained clean migration logic in `ModelSettings.load(context)` so existing users migrating from Gemini Nano are cleanly reset without auto-downloading `Gemma 4 E2B`.
+  - Kept the no-auto-download **Local AI** behavior (`Gemma 4 E2B` downloads strictly when tapping **Download**).
+- **Per-Chunk Nemotron Storage Deletion & Redesigned Model Storage UI (`ModelSettings`, `DesertAntModelStorage`, `SmartPipeline`, `SpeechRecognitionSettingsSection`):**
+  - Added `ModelSettings.canDeleteNemotronChunk`, `DesertAntModelStorage.nemotronChunkDiskBytes`, `nemotronSharedCoreBytes`, `cachedOrPartialNemotronChunks`, `deleteNemotronChunkCache`, and `SmartPipeline.unloadNemotronChunkForDeletion` so individual cached or partial **Nemotron 3.5 Streaming Chunk Windows** (`80ms`, `160ms`, `320ms`, `560ms`, `1120ms`) can be deleted independently, automatically removing shared decoder/joiner/tokens files once the last window is removed.
+  - Redesigned **Model Storage** with a live storage total badge, segmented **In use / Unused** progress bar, one-tap **Free X Unused** cleanup button, clean nested model cards with active/bypassed/RAM badges and 1-tap optional **Remove**, embedded **Streaming Chunk Windows** rows with quick **Use** switching and individual **Delete** actions, and a collapsible **Not Downloaded** list.
+  - Added unit tests in `NemotronStreamingTest` covering per-chunk deletion safety and shared-core cleanup.
+
 ## [2.26.0] - 2026-12-06
 
 ### Added & Changed

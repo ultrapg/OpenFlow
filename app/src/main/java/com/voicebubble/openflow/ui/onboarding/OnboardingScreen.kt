@@ -67,15 +67,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.voicebubble.openflow.core.speech.GeminiNanoAvailability
-import com.voicebubble.openflow.core.speech.GeminiNanoManager
 import com.voicebubble.openflow.core.speech.SmartPipeline
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.DownloadSessionState
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmProviderMode
-import com.voicebubble.openflow.settings.LocalLlmBackend
 import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelQueueStatus
 import com.voicebubble.openflow.settings.ModelSettings
@@ -104,12 +101,6 @@ fun OnboardingScreen(
     var punctSelected by remember { mutableStateOf(initialSettings.punctEnabled) }
     var gemmaSelected by remember { mutableStateOf(initialSettings.gemmaEnabled) }
     var llmProvider by remember { mutableStateOf(initialSettings.llmProvider) }
-    var localLlmBackend by remember { mutableStateOf(initialSettings.localLlmBackend) }
-    val nanoCatalog by GeminiNanoManager.catalogState.collectAsState()
-
-    LaunchedEffect(Unit) {
-        GeminiNanoManager.refreshStatusesAsync(force = false)
-    }
 
     var step by remember {
         mutableStateOf(
@@ -127,8 +118,7 @@ fun OnboardingScreen(
         remoteEarEnabled = earSelected && remoteEarSelected,
         punctEnabled = punctSelected,
         gemmaEnabled = gemmaSelected,
-        llmProvider = llmProvider,
-        localLlmBackend = localLlmBackend
+        llmProvider = llmProvider
     )
 
     val modelsToDownload = configuredSettings.plannedLocalModels()
@@ -345,33 +335,18 @@ fun OnboardingScreen(
 
                         HorizontalDivider()
 
-                        // AI Post-Processing (Gemma 4 E2B, Gemini Nano, or OpenAI-Compatible API)
+                        // AI Post-Processing (Gemma 4 E2B or OpenAI-Compatible API)
                         val onboardingLlm = configuredSettings.selectedLlmModel
-                        val nanoStatus = nanoCatalog.statusOf(configuredSettings.geminiNanoVariant)
-                        val nanoAnyReadyOrDownloadable = nanoCatalog.anyAvailable || nanoCatalog.anyDownloadable
                         OnboardingModelRow(
-                            title = when {
-                                gemmaSelected && llmProvider == LlmProviderMode.OPENAI_API ->
-                                    "AI Formatting (OpenAI API · 0 MB)"
-                                gemmaSelected && localLlmBackend == LocalLlmBackend.GEMINI_NANO ->
-                                    "Gemini Nano — System AI (0 MB)"
-                                else ->
-                                    "${onboardingLlm.title} — AI Formatting (${onboardingLlm.desertAntModel.sizeMb} MB, Optional)"
+                            title = if (gemmaSelected && llmProvider == LlmProviderMode.OPENAI_API) {
+                                "AI Formatting (OpenAI API · 0 MB)"
+                            } else {
+                                "${onboardingLlm.title} — AI Formatting (${onboardingLlm.desertAntModel.sizeMb} MB, Optional)"
                             },
-                            subtitle = when {
-                                gemmaSelected && llmProvider == LlmProviderMode.OPENAI_API ->
-                                    "Uses your cloud or LAN OpenAI-compatible endpoint."
-                                gemmaSelected && localLlmBackend == LocalLlmBackend.GEMINI_NANO ->
-                                    when (nanoStatus.availability) {
-                                        GeminiNanoAvailability.AVAILABLE ->
-                                            "Ready on Android AICore (0 MB download)."
-                                        GeminiNanoAvailability.DOWNLOADABLE ->
-                                            "Supported on AICore (download in Settings)."
-                                        else ->
-                                            "Android system AICore (Full / Fast in Settings)."
-                                    }
-                                else ->
-                                    onboardingLlm.description
+                            subtitle = if (gemmaSelected && llmProvider == LlmProviderMode.OPENAI_API) {
+                                "Uses your cloud or LAN OpenAI-compatible endpoint."
+                            } else {
+                                onboardingLlm.description
                             },
                             checked = gemmaSelected,
                             enabled = true,
@@ -379,37 +354,14 @@ fun OnboardingScreen(
                             onCheckedChange = { gemmaSelected = it }
                         )
                         if (gemmaSelected) {
-                            FlowRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 40.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                FilterChip(
-                                    selected = llmProvider == LlmProviderMode.LOCAL && localLlmBackend == LocalLlmBackend.LITERT_LM,
-                                    onClick = {
-                                        llmProvider = LlmProviderMode.LOCAL
-                                        localLlmBackend = LocalLlmBackend.LITERT_LM
-                                    },
-                                    label = { Text("${onboardingLlm.title} (${onboardingLlm.desertAntModel.sizeMb} MB)", maxLines = 1, softWrap = false) }
-                                )
-                                if (nanoAnyReadyOrDownloadable || localLlmBackend == LocalLlmBackend.GEMINI_NANO) {
-                                    FilterChip(
-                                        selected = llmProvider == LlmProviderMode.LOCAL && localLlmBackend == LocalLlmBackend.GEMINI_NANO,
-                                        onClick = {
-                                            llmProvider = LlmProviderMode.LOCAL
-                                            localLlmBackend = LocalLlmBackend.GEMINI_NANO
-                                        },
-                                        label = { Text("Gemini Nano (0 MB)", maxLines = 1, softWrap = false) }
-                                    )
+                            OnboardingModeChipRow(
+                                localLabel = "${onboardingLlm.title} (${onboardingLlm.desertAntModel.sizeMb} MB)",
+                                remoteLabel = "OpenAI API (0 MB)",
+                                isRemote = llmProvider == LlmProviderMode.OPENAI_API,
+                                onSelectRemote = { useRemote ->
+                                    llmProvider = if (useRemote) LlmProviderMode.OPENAI_API else LlmProviderMode.LOCAL
                                 }
-                                FilterChip(
-                                    selected = llmProvider == LlmProviderMode.OPENAI_API,
-                                    onClick = { llmProvider = LlmProviderMode.OPENAI_API },
-                                    label = { Text("OpenAI API (0 MB)", maxLines = 1, softWrap = false) }
-                                )
-                            }
+                            )
                         }
                     }
                 }

@@ -1604,8 +1604,6 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                     if (activeModelSettings.punctEnabled && !activeModelSettings.gemmaEnabled) append("+punct")
                     if (activeModelSettings.isOpenAiApiEnabled) {
                         append("+api:${activeModelSettings.openAiModel.trim()}")
-                    } else if (activeModelSettings.isGeminiNanoEnabled) {
-                        append("+gemini-nano:${activeModelSettings.geminiNanoVariant.id}")
                     } else if (activeModelSettings.isLocalLlmEnabled) {
                         append("+${activeModelSettings.selectedLlmModel.id}")
                     }
@@ -1769,8 +1767,6 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
             }
             if (activeModelSettings.isOpenAiApiEnabled) {
                 append("+api:${activeModelSettings.openAiModel.trim()}")
-            } else if (activeModelSettings.isGeminiNanoEnabled) {
-                append("+gemini-nano:${activeModelSettings.geminiNanoVariant.id}")
             } else if (activeModelSettings.isLocalLlmEnabled) {
                 append("+${activeModelSettings.selectedLlmModel.id}")
             }

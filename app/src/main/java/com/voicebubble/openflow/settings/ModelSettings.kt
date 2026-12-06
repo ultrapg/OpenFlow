@@ -195,61 +195,8 @@ enum class NemotronChunkSize(
  * instruction-following behavior, and reasoning architecture.
  */
 enum class LlmPromptTier {
-    /** Ultra-compact prompt tuned for Android AICore system Gemini Nano (Full & Fast). */
-    GEMINI_NANO,
-
     /** Full Wispr Flow multi-clause, nuance-preserving prompt + multilingual examples for flagship Gemma 4 E2B. */
     FLAGSHIP_GEMMA_4
-}
-
-/**
- * Execution backend used when [LlmProviderMode.LOCAL] is selected for AI Post-Processing:
- * - [LITERT_LM]: OpenFlow-managed downloadable LiteRT-LM model (`Gemma 4 E2B`, 2.41 GB).
- * - [GEMINI_NANO]: Android system AICore Gemini Nano (`Full` or `Fast`, 0 MB app storage).
- */
-enum class LocalLlmBackend(val id: String, val title: String) {
-    LITERT_LM("litert_lm", "Gemma 4 E2B (LiteRT-LM)"),
-    GEMINI_NANO("gemini_nano", "Gemini Nano (AICore)");
-
-    companion object {
-        fun fromId(id: String?): LocalLlmBackend {
-            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: LITERT_LM
-        }
-    }
-}
-
-/**
- * Selectable on-device Gemini Nano model variants managed by Android AICore via ML Kit GenAI Prompt API:
- * - [FULL]: Full-capability Gemini Nano (`ModelPreference.FULL`) for higher nuance & quality.
- * - [FAST]: Latency-optimized Gemini Nano (`ModelPreference.FAST`) for quickest responses.
- */
-enum class GeminiNanoVariant(
-    val id: String,
-    val title: String,
-    val shortLabel: String,
-    val badgeLabel: String,
-    val description: String
-) {
-    FULL(
-        id = "full",
-        title = "Gemini Nano (Full)",
-        shortLabel = "Nano Full",
-        badgeLabel = "FULL",
-        description = "Higher quality · System AICore (0 MB)"
-    ),
-    FAST(
-        id = "fast",
-        title = "Gemini Nano (Fast)",
-        shortLabel = "Nano Fast",
-        badgeLabel = "FAST",
-        description = "Lower latency · System AICore (0 MB)"
-    );
-
-    companion object {
-        fun fromId(id: String?): GeminiNanoVariant {
-            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: FULL
-        }
-    }
 }
 
 /**
@@ -400,21 +347,6 @@ enum class GemmaPromptPreset(
      * Returns the task instruction specifically optimized for [tier].
      */
     fun promptForTier(tier: LlmPromptTier): String = when (tier) {
-        LlmPromptTier.GEMINI_NANO -> when (this) {
-            CLEAN_AND_POLISH ->
-                "Edit speech: drop fillers/stutters, keep final self-corrections, fix punctuation/numbers/units, format spoken lists as newline '1. ' or '- '."
-            STRICT_CLEANUP ->
-                "Clean speech verbatim: drop fillers/stutters, keep corrections, fix punctuation/numbers. Do not rephrase."
-            CONCISE_DIRECT ->
-                "Make speech concise and direct: drop fillers/hedging, keep all facts, fix numbers and lists."
-            PROFESSIONAL_MESSAGE ->
-                "Format speech as a clean work email/message: fix corrections/fillers, separate spoken greeting/sign-off and lists."
-            STRUCTURED_NOTES ->
-                "Turn speech into concise '- ' bullet notes (or '1. ' if sequential). Drop fillers, keep facts and numbers."
-            CUSTOM ->
-                "Clean speech: drop fillers, fix corrections, numbers, and punctuation."
-        }
-
         LlmPromptTier.FLAGSHIP_GEMMA_4 -> when (this) {
             CLEAN_AND_POLISH -> """Edit raw spoken dictation into clean, natural, ready-to-send text in the speaker's exact voice, tone, and language:
 1. Course-correction & backtracks:
@@ -428,7 +360,7 @@ enum class GemmaPromptPreset(
    - End any lead-in clause with ':' (replacing spoken 'colon' / 'doppelpunkt'), strip the spoken cue ('number one', 'first'), and place EVERY item on its OWN NEW LINE starting with '1. ', '2. ', '3. ' — NEVER write '1. ... 2. ... 3. ...' inline on one paragraph line.
    - Format 'bullet point' / 'dash item' cues as separate '- ' lines; keep casual inline triples ('milk, eggs, and bread') inline.
 4. Numbers, dates & units:
-   - ALWAYS use digits (including 0–9) when paired with ANY unit, time, date, percent, currency, version, or model/spec name: percentages ('98%', '25%'), currencies ('\$4,250.75', '49,99 €'), clock times ('4:45 PM', '15:30'), dates ('October 30', 'November 24, 2026'), version numbers ('version 2.10', '2.8.0'), units ('0 MB', '6 GB', '1.9 GB', '1,500 MB', '380 ms', '42.5 tokens/s', '5 minutes', '30 seconds', '2,048 tokens'), and model names ('Gemma 4 E2B', 'Gemini Nano').
+   - ALWAYS use digits (including 0–9) when paired with ANY unit, time, date, percent, currency, version, or model/spec name: percentages ('98%', '25%'), currencies ('\$4,250.75', '49,99 €'), clock times ('4:45 PM', '15:30'), dates ('October 30', 'November 24, 2026'), version numbers ('version 2.10', '2.8.0'), units ('0 MB', '6 GB', '1.9 GB', '1,500 MB', '380 ms', '42.5 tokens/s', '5 minutes', '30 seconds', '2,048 tokens'), and model names ('Gemma 4 E2B').
    - Spell out standalone prose counts one through nine ONLY when not paired with a unit ('three local models', 'four things'), and use digits for standalone 10+.
 5. Paragraphs, emails & technical terms:
    - Apply explicit layout cues ('new paragraph' / 'neuer Absatz' -> blank line, 'new line' / 'neue Zeile' -> line break, 'em dash' -> ' — ') and delete the cue words.
@@ -461,19 +393,16 @@ enum class GemmaPromptPreset(
     fun promptForModel(llmChoice: LlmModelChoice): String = promptForTier(llmChoice.promptTier)
 
     /**
-     * Returns the task instruction appropriate for [provider] and [localLlmBackend]: cloud-optimized
-     * high-capacity instructions ([cloudSystemPrompt]) for [LlmProviderMode.OPENAI_API], compact
-     * Gemini Nano instructions for [LocalLlmBackend.GEMINI_NANO], or LiteRT-LM instructions for
-     * [LocalLlmBackend.LITERT_LM].
+     * Returns the task instruction appropriate for [provider]: cloud-optimized
+     * high-capacity instructions ([cloudSystemPrompt]) for [LlmProviderMode.OPENAI_API],
+     * or LiteRT-LM instructions for [LlmProviderMode.LOCAL].
      */
     fun promptForProvider(
         provider: LlmProviderMode,
-        llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
-        localLlmBackend: LocalLlmBackend = LocalLlmBackend.LITERT_LM
-    ): String = when {
-        provider == LlmProviderMode.OPENAI_API -> cloudSystemPrompt
-        localLlmBackend == LocalLlmBackend.GEMINI_NANO -> promptForTier(LlmPromptTier.GEMINI_NANO)
-        else -> promptForModel(llmChoice)
+        llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B
+    ): String = when (provider) {
+        LlmProviderMode.OPENAI_API -> cloudSystemPrompt
+        LlmProviderMode.LOCAL -> promptForModel(llmChoice)
     }
 
     companion object {
@@ -661,9 +590,6 @@ data class ModelSettings(
     val gemmaEnabled: Boolean = false,
     /** Deterministic non-AI formatting engine (numbers, lists, fillers, corrections). Works with or without an LLM. */
     val formattingEngineEnabled: Boolean = false,
-    val localLlmBackend: LocalLlmBackend = LocalLlmBackend.LITERT_LM,
-    val geminiNanoVariant: GeminiNanoVariant = GeminiNanoVariant.FULL,
-    val geminiNanoAutoFallback: Boolean = true,
     val selectedLlmModel: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
     val gemmaDisableThinking: Boolean = selectedLlmModel.defaultDisableThinking,
     val gemmaAdaptiveThinking: Boolean = true,
@@ -746,20 +672,8 @@ data class ModelSettings(
         }
 
     /** `true` when AI post-processing is enabled in local LiteRT-LM mode (`Gemma 4 E2B`). */
-    val isLocalLiteRtLlmEnabled: Boolean
-        get() = gemmaEnabled &&
-            llmProvider == LlmProviderMode.LOCAL &&
-            localLlmBackend == LocalLlmBackend.LITERT_LM
-
-    /** Alias kept for compatibility: `true` only when downloadable LiteRT-LM (`Gemma 4 E2B`) is enabled. */
     val isLocalLlmEnabled: Boolean
-        get() = isLocalLiteRtLlmEnabled
-
-    /** `true` when AI post-processing uses Android AICore system Gemini Nano (`0 MB` app storage). */
-    val isGeminiNanoEnabled: Boolean
-        get() = gemmaEnabled &&
-            llmProvider == LlmProviderMode.LOCAL &&
-            localLlmBackend == LocalLlmBackend.GEMINI_NANO
+        get() = gemmaEnabled && llmProvider == LlmProviderMode.LOCAL
 
     /** `true` when AI post-processing is enabled and configured to call a remote/LAN OpenAI-compatible API. */
     val isOpenAiApiEnabled: Boolean
@@ -768,9 +682,9 @@ data class ModelSettings(
             openAiBaseUrl.isNotBlank() &&
             openAiModel.isNotBlank()
 
-    /** `true` when a local AI model (`Gemma 4 E2B`, `Gemini Nano`) or an OpenAI-compatible API handles post-processing. */
+    /** `true` when a local AI model (`Gemma 4 E2B`) or an OpenAI-compatible API handles post-processing. */
     val isAiPostProcessingActive: Boolean
-        get() = isLocalLiteRtLlmEnabled || isGeminiNanoEnabled || isOpenAiApiEnabled
+        get() = isLocalLlmEnabled || isOpenAiApiEnabled
 
     /**
      * Effective `reasoning_effort` string sent in OpenAI-compatible API requests, or `null` when
@@ -790,7 +704,6 @@ data class ModelSettings(
     val aiSectionSummaryLabel: String
         get() = when {
             isOpenAiApiEnabled -> "API · ${openAiModel.trim()}"
-            isGeminiNanoEnabled -> "Local · ${geminiNanoVariant.shortLabel}"
             isLocalLlmEnabled -> "Local · ${selectedLlmModel.title}"
             gemmaEnabled && llmProvider == LlmProviderMode.OPENAI_API -> "API · Setup needed"
             formattingEngineEnabled -> "Instant Engine"
@@ -799,15 +712,15 @@ data class ModelSettings(
 
     /**
      * Resolves the active provider/model task instruction based on [llmProvider],
-     * [selectedLlmModel], [localLlmBackend], [gemmaPromptPreset], and [gemmaCustomPrompt].
+     * [selectedLlmModel], [gemmaPromptPreset], and [gemmaCustomPrompt].
      */
     fun resolvedGemmaTaskInstruction(): String {
         return if (gemmaPromptPreset == GemmaPromptPreset.CUSTOM) {
             gemmaCustomPrompt.trim().ifEmpty {
-                GemmaPromptPreset.CUSTOM.promptForProvider(llmProvider, selectedLlmModel, localLlmBackend)
+                GemmaPromptPreset.CUSTOM.promptForProvider(llmProvider, selectedLlmModel)
             }
         } else {
-            gemmaPromptPreset.promptForProvider(llmProvider, selectedLlmModel, localLlmBackend)
+            gemmaPromptPreset.promptForProvider(llmProvider, selectedLlmModel)
         }
     }
 
@@ -882,6 +795,13 @@ data class ModelSettings(
         else -> !isModelEnabled(model)
     }
 
+    /**
+     * `true` when the individual Nemotron streaming encoder for [chunkSize] can be deleted cleanly
+     * without removing the active streaming window when Nemotron Live Mode is enabled.
+     */
+    fun canDeleteNemotronChunk(chunkSize: NemotronChunkSize): Boolean =
+        !nemotronLiveModeEnabled || nemotronChunkSize != chunkSize
+
     val autoUnloadSummary: String
         get() = autoUnloadSummary(modelAutoUnloadMinutes)
 
@@ -907,10 +827,7 @@ data class ModelSettings(
     fun plannedLocalModels(): List<DesertAntModel> = if (nemotronLiveModeEnabled) {
         buildList {
             add(DesertAntModel.NEMOTRON_3_5_INT8)
-            if (gemmaEnabled &&
-                llmProvider == LlmProviderMode.LOCAL &&
-                localLlmBackend == LocalLlmBackend.LITERT_LM
-            ) {
+            if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 add(selectedLlmModel.desertAntModel)
             }
         }
@@ -919,10 +836,7 @@ data class ModelSettings(
             if (!remoteVozEnabled) add(DesertAntModel.VOZ)
             if (earEnabled && !remoteEarEnabled) add(DesertAntModel.EAR)
             if (punctEnabled) add(DesertAntModel.PUNCT)
-            if (gemmaEnabled &&
-                llmProvider == LlmProviderMode.LOCAL &&
-                localLlmBackend == LocalLlmBackend.LITERT_LM
-            ) {
+            if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 add(selectedLlmModel.desertAntModel)
             }
         }
@@ -932,10 +846,7 @@ data class ModelSettings(
      * Estimated peak local RAM (MB) matching [plannedLocalModels] before API credentials are entered.
      */
     fun plannedPeakRamMb(): Int = if (nemotronLiveModeEnabled) {
-        850 + if (gemmaEnabled &&
-            llmProvider == LlmProviderMode.LOCAL &&
-            localLlmBackend == LocalLlmBackend.LITERT_LM
-        ) {
+        850 + if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
             selectedLlmModel.estimatedIncrementalRamMb
         } else {
             0
@@ -944,9 +855,7 @@ data class ModelSettings(
         (if (!remoteVozEnabled) 1400 else 0) +
             (if (earEnabled && !remoteEarEnabled) 50 else 0) +
             when {
-                gemmaEnabled &&
-                    llmProvider == LlmProviderMode.LOCAL &&
-                    localLlmBackend == LocalLlmBackend.LITERT_LM ->
+                gemmaEnabled && llmProvider == LlmProviderMode.LOCAL ->
                     selectedLlmModel.estimatedIncrementalRamMb
                 punctEnabled && !gemmaEnabled -> 120
                 else -> 0
@@ -959,9 +868,6 @@ data class ModelSettings(
         const val KEY_PUNCT_ENABLED = "punct_enabled"
         const val KEY_GEMMA_ENABLED = "gemma_enabled"
         const val KEY_FORMATTING_ENGINE_ENABLED = "formatting_engine_enabled_v2"
-        const val KEY_LOCAL_LLM_BACKEND = "local_llm_backend"
-        const val KEY_GEMINI_NANO_VARIANT = "gemini_nano_variant"
-        const val KEY_GEMINI_NANO_AUTO_FALLBACK = "gemini_nano_auto_fallback"
         const val KEY_SELECTED_LLM_MODEL = "selected_llm_model"
         const val KEY_GEMMA_DISABLE_THINKING = "gemma_disable_thinking"
         const val KEY_GEMMA_ADAPTIVE_THINKING = "gemma_adaptive_thinking"
@@ -1106,13 +1012,8 @@ data class ModelSettings(
                 com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_AUDIO_TIMEOUT_SECONDS
             ).coerceIn(5, 120)
             val rawGemmaEnabled = prefs.getBoolean(KEY_GEMMA_ENABLED, false)
-            val localLlmBackend = LocalLlmBackend.fromId(
-                prefs.getString(KEY_LOCAL_LLM_BACKEND, LocalLlmBackend.LITERT_LM.id)
-            )
-            val geminiNanoVariant = GeminiNanoVariant.fromId(
-                prefs.getString(KEY_GEMINI_NANO_VARIANT, GeminiNanoVariant.FULL.id)
-            )
-            val geminiNanoAutoFallback = prefs.getBoolean(KEY_GEMINI_NANO_AUTO_FALLBACK, true)
+            val legacyLocalBackend = prefs.getString("local_llm_backend", null)
+            val migratedFromSystemNano = legacyLocalBackend.equals("gemini_nano", ignoreCase = true)
             val rawSelectedId = prefs.getString(KEY_SELECTED_LLM_MODEL, null)
             val hasValidExplicitModel = LlmModelChoice.isSupportedId(rawSelectedId)
             val migratedFromRemovedModel = !rawSelectedId.isNullOrBlank() && !hasValidExplicitModel
@@ -1126,21 +1027,26 @@ data class ModelSettings(
             } else {
                 selectedLlm.defaultDisableThinking
             }
-            val gemmaEnabled = if (migratedFromRemovedModel &&
-                rawGemmaEnabled &&
-                llmProvider == LlmProviderMode.LOCAL &&
-                localLlmBackend == LocalLlmBackend.LITERT_LM
-            ) {
-                DesertAntModelStorage.isModelDownloaded(context, selectedLlm.desertAntModel)
-            } else {
-                rawGemmaEnabled
+            val gemmaEnabled = when {
+                migratedFromSystemNano && rawGemmaEnabled && llmProvider == LlmProviderMode.LOCAL -> false
+                migratedFromRemovedModel && rawGemmaEnabled && llmProvider == LlmProviderMode.LOCAL ->
+                    DesertAntModelStorage.isModelDownloaded(context, selectedLlm.desertAntModel)
+                else -> rawGemmaEnabled
             }
-            if (migratedFromRemovedModel) {
-                prefs.edit()
-                    .putString(KEY_SELECTED_LLM_MODEL, selectedLlm.id)
-                    .putBoolean(KEY_GEMMA_DISABLE_THINKING, resolvedDisableThinking)
-                    .putBoolean(KEY_GEMMA_ENABLED, gemmaEnabled)
-                    .apply()
+            if (migratedFromRemovedModel ||
+                legacyLocalBackend != null ||
+                prefs.contains("gemini_nano_variant") ||
+                prefs.contains("gemini_nano_auto_fallback")
+            ) {
+                val editor = prefs.edit()
+                    .remove("local_llm_backend")
+                    .remove("gemini_nano_variant")
+                    .remove("gemini_nano_auto_fallback")
+                if (migratedFromRemovedModel) {
+                    editor.putString(KEY_SELECTED_LLM_MODEL, selectedLlm.id)
+                    editor.putBoolean(KEY_GEMMA_DISABLE_THINKING, resolvedDisableThinking)
+                }
+                editor.putBoolean(KEY_GEMMA_ENABLED, gemmaEnabled).apply()
             }
 
             val autoUnloadMinutes = sanitizeAutoUnloadMinutes(
@@ -1152,9 +1058,6 @@ data class ModelSettings(
                 punctEnabled = prefs.getBoolean(KEY_PUNCT_ENABLED, false),
                 gemmaEnabled = gemmaEnabled,
                 formattingEngineEnabled = prefs.getBoolean(KEY_FORMATTING_ENGINE_ENABLED, false),
-                localLlmBackend = localLlmBackend,
-                geminiNanoVariant = geminiNanoVariant,
-                geminiNanoAutoFallback = geminiNanoAutoFallback,
                 selectedLlmModel = selectedLlm,
                 gemmaDisableThinking = resolvedDisableThinking,
                 gemmaAdaptiveThinking = prefs.getBoolean(KEY_GEMMA_ADAPTIVE_THINKING, true),
@@ -1215,9 +1118,6 @@ data class ModelSettings(
                 .putBoolean(KEY_PUNCT_ENABLED, settings.punctEnabled)
                 .putBoolean(KEY_GEMMA_ENABLED, settings.gemmaEnabled)
                 .putBoolean(KEY_FORMATTING_ENGINE_ENABLED, settings.formattingEngineEnabled)
-                .putString(KEY_LOCAL_LLM_BACKEND, settings.localLlmBackend.id)
-                .putString(KEY_GEMINI_NANO_VARIANT, settings.geminiNanoVariant.id)
-                .putBoolean(KEY_GEMINI_NANO_AUTO_FALLBACK, settings.geminiNanoAutoFallback)
                 .putString(KEY_SELECTED_LLM_MODEL, settings.selectedLlmModel.id)
                 .putBoolean(KEY_GEMMA_DISABLE_THINKING, settings.gemmaDisableThinking)
                 .putBoolean(KEY_GEMMA_ADAPTIVE_THINKING, settings.gemmaAdaptiveThinking)
@@ -1786,12 +1686,146 @@ object DesertAntModelStorage {
      * (`canDeleteModel`, including local `Voz` when Remote Voz API is active, bypassed `Punct` when
      * AI post-processing is active, and any disabled or partial caches).
      */
+    /**
+     * Returns total disk bytes (complete + partial `.part`) used by a single Nemotron [chunkSize]
+     * encoder inside [revisionDir].
+     */
+    internal fun nemotronChunkDiskBytesInDir(revisionDir: File, chunkSize: NemotronChunkSize): Long {
+        if (!revisionDir.exists() || !revisionDir.isDirectory) return 0L
+        var bytes = 0L
+        val encoder = File(revisionDir, chunkSize.encoderFileName)
+        if (encoder.isFile) bytes += encoder.length()
+        val part = File(revisionDir, "${chunkSize.encoderFileName}.part")
+        if (part.isFile) bytes += part.length()
+        return bytes
+    }
+
+    /**
+     * Returns total disk bytes (complete + partial `.part`) occupied by the specified [chunkSize]
+     * streaming encoder on this device.
+     */
+    fun nemotronChunkDiskBytes(context: Context, chunkSize: NemotronChunkSize): Long {
+        return nemotronChunkDiskBytesInDir(
+            modelRevisionDir(context, DesertAntModel.NEMOTRON_3_5_INT8),
+            chunkSize
+        )
+    }
+
+    /**
+     * Returns total disk bytes used by shared Nemotron decoder, joiner, and tokens files
+     * inside [revisionDir].
+     */
+    internal fun nemotronSharedCoreBytesInDir(revisionDir: File): Long {
+        if (!revisionDir.exists() || !revisionDir.isDirectory) return 0L
+        var bytes = 0L
+        for (name in listOf("decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")) {
+            val file = File(revisionDir, name)
+            if (file.isFile) bytes += file.length()
+            val part = File(revisionDir, "$name.part")
+            if (part.isFile) bytes += part.length()
+        }
+        return bytes
+    }
+
+    /**
+     * Returns total disk bytes occupied by shared Nemotron decoder, joiner, and tokens files.
+     */
+    fun nemotronSharedCoreBytes(context: Context): Long {
+        return nemotronSharedCoreBytesInDir(
+            modelRevisionDir(context, DesertAntModel.NEMOTRON_3_5_INT8)
+        )
+    }
+
+    /**
+     * Returns all Nemotron streaming chunk windows that have either complete or partial `.part`
+     * encoder files inside [revisionDir].
+     */
+    internal fun cachedOrPartialNemotronChunksInDir(revisionDir: File): Set<NemotronChunkSize> {
+        return NemotronChunkSize.entries.filterTo(LinkedHashSet()) { chunk ->
+            nemotronChunkDiskBytesInDir(revisionDir, chunk) > 0L
+        }
+    }
+
+    /**
+     * Returns all Nemotron streaming chunk windows that have either complete or partial `.part`
+     * encoder files on disk.
+     */
+    fun cachedOrPartialNemotronChunks(context: Context): Set<NemotronChunkSize> {
+        return cachedOrPartialNemotronChunksInDir(
+            modelRevisionDir(context, DesertAntModel.NEMOTRON_3_5_INT8)
+        )
+    }
+
+    /**
+     * Deletes the encoder file (and any `.part` download) for a single Nemotron [chunkSize] inside
+     * [revisionDir] and removes its verification entry. If no other chunk windows remain cached,
+     * deletes the entire Nemotron [modelRootDir] (including shared decoder/joiner/tokens).
+     * Returns total freed bytes.
+     */
+    internal fun deleteNemotronChunkInDir(
+        modelRootDir: File,
+        revisionDir: File,
+        chunkSize: NemotronChunkSize
+    ): Long {
+        val remainingAfter = cachedOrPartialNemotronChunksInDir(revisionDir) - chunkSize
+        if (remainingAfter.isEmpty()) {
+            val totalBefore = computeDirectoryBytes(modelRootDir)
+            return if (deleteModelDirectoryTree(modelRootDir)) totalBefore else 0L
+        }
+
+        val freedBytes = nemotronChunkDiskBytesInDir(revisionDir, chunkSize)
+        val targets = listOf(
+            File(revisionDir, chunkSize.encoderFileName),
+            File(revisionDir, "${chunkSize.encoderFileName}.part")
+        )
+        for (target in targets) {
+            if (target.exists()) {
+                runCatching {
+                    target.setWritable(true)
+                    target.delete()
+                }
+            }
+        }
+
+        val stampFile = File(revisionDir, VERIFIED_STAMP_FILE)
+        if (stampFile.exists() && stampFile.isFile) {
+            runCatching {
+                val prefix = "${chunkSize.encoderFileName}\t"
+                val remaining = stampFile.readLines().filter { it.isNotBlank() && !it.startsWith(prefix) }
+                if (remaining.isEmpty()) {
+                    stampFile.delete()
+                } else {
+                    stampFile.writeText(remaining.joinToString("\n") + "\n")
+                }
+            }
+        }
+        invalidateDirectoryCache(revisionDir)
+        return freedBytes
+    }
+
+    /**
+     * Deletes cached files on disk for a single Nemotron streaming chunk window ([chunkSize]).
+     * Automatically cleans up shared decoder/joiner/tokens if no other chunk windows remain.
+     */
+    fun deleteNemotronChunkCache(context: Context, chunkSize: NemotronChunkSize): Long {
+        val root = modelCacheRoot(context, DesertAntModel.NEMOTRON_3_5_INT8)
+        val revisionDir = modelRevisionDir(context, DesertAntModel.NEMOTRON_3_5_INT8)
+        return deleteNemotronChunkInDir(root, revisionDir, chunkSize)
+    }
+
     fun deleteAllInactiveModels(context: Context, settings: ModelSettings): Int {
         var deletedCount = 0
         for (model in DesertAntModel.entries) {
             val onDisk = isModelDownloaded(context, model) || modelCacheDirectoryBytes(context, model) > 0L
             if (settings.canDeleteModel(model) && onDisk) {
                 if (deleteModelCache(context, model, allowRequired = true)) {
+                    deletedCount++
+                }
+            }
+        }
+        if (settings.nemotronLiveModeEnabled) {
+            for (chunk in cachedOrPartialNemotronChunks(context)) {
+                if (settings.canDeleteNemotronChunk(chunk) && deleteNemotronChunkCache(context, chunk) > 0L) {
                     deletedCount++
                 }
             }

@@ -103,11 +103,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.voicebubble.openflow.core.speech.GeminiNanoAvailability
-import com.voicebubble.openflow.core.speech.GeminiNanoBenchmarkResult
-import com.voicebubble.openflow.core.speech.GeminiNanoManager
-import com.voicebubble.openflow.core.speech.GeminiNanoTextProcessor
-import com.voicebubble.openflow.core.speech.GeminiNanoVariantStatus
 import com.voicebubble.openflow.core.speech.LlmBenchmarkResult
 import com.voicebubble.openflow.core.speech.LlmSinglePassMetrics
 import com.voicebubble.openflow.core.speech.ModelLoadState
@@ -117,14 +112,12 @@ import com.voicebubble.openflow.core.speech.SmartPipeline
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.DownloadSessionState
-import com.voicebubble.openflow.settings.GeminiNanoVariant
 import com.voicebubble.openflow.settings.GemmaPromptPreset
 import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.LlmBenchmarkSample
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmProviderMode
 import com.voicebubble.openflow.settings.LlmThinkingEffort
-import com.voicebubble.openflow.settings.LocalLlmBackend
 import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.NemotronChunkSize
@@ -151,11 +144,6 @@ fun SpeechRecognitionSettingsSection(
     val smartPipeline = remember { SmartPipeline.getInstance(context) }
     val downloadState by ModelDownloadManager.sessionState.collectAsState()
     val pipelineStatus by smartPipeline.pipelineStatus.collectAsState()
-    val nanoCatalog by GeminiNanoManager.catalogState.collectAsState()
-
-    LaunchedEffect(Unit) {
-        GeminiNanoManager.refreshStatusesAsync(force = false)
-    }
 
     var storageRefreshTick by remember { mutableIntStateOf(0) }
     var newVocabInput by remember { mutableStateOf("") }
@@ -169,6 +157,8 @@ fun SpeechRecognitionSettingsSection(
     val downloadedStatusMap = remember { mutableStateMapOf<DesertAntModel, Boolean>() }
     val diskBytesMap = remember { mutableStateMapOf<DesertAntModel, Long>() }
     var cachedNemotronChunks by remember { mutableStateOf<Set<NemotronChunkSize>>(emptySet()) }
+    var nemotronChunkBytesMap by remember { mutableStateOf<Map<NemotronChunkSize, Long>>(emptyMap()) }
+    var nemotronSharedCoreBytes by remember { mutableStateOf(0L) }
     var isDeletingStorage by remember { mutableStateOf(false) }
     var storageActionFeedback by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(
@@ -179,7 +169,7 @@ fun SpeechRecognitionSettingsSection(
         downloadState.pendingAutoEnableModels,
         downloadState.activeNemotronChunkSize
     ) {
-        val (latestPersisted, status, bytes, nemotronChunks) = withContext(Dispatchers.IO) {
+        val bundle = withContext(Dispatchers.IO) {
             val loaded = ModelSettings.load(context)
             val diskStatus = DesertAntModel.entries.associateWith { model ->
                 if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
@@ -192,16 +182,22 @@ fun SpeechRecognitionSettingsSection(
                 DesertAntModelStorage.modelCacheDirectoryBytes(context, model)
             }
             val chunks = DesertAntModelStorage.downloadedNemotronChunks(context)
-            SnapshotRefreshBundle(loaded, diskStatus, diskBytes, chunks)
+            val chunkBytes = NemotronChunkSize.entries.associateWith { chunk ->
+                DesertAntModelStorage.nemotronChunkDiskBytes(context, chunk)
+            }
+            val sharedCoreBytes = DesertAntModelStorage.nemotronSharedCoreBytes(context)
+            SnapshotRefreshBundle(loaded, diskStatus, diskBytes, chunks, chunkBytes, sharedCoreBytes)
         }
-        if (latestPersisted != settings) {
-            onSettingsChanged(latestPersisted)
+        if (bundle.settings != settings) {
+            onSettingsChanged(bundle.settings)
         }
         downloadedStatusMap.clear()
-        downloadedStatusMap.putAll(status)
+        downloadedStatusMap.putAll(bundle.downloaded)
         diskBytesMap.clear()
-        diskBytesMap.putAll(bytes)
-        cachedNemotronChunks = nemotronChunks
+        diskBytesMap.putAll(bundle.bytes)
+        cachedNemotronChunks = bundle.nemotronChunks
+        nemotronChunkBytesMap = bundle.nemotronChunkBytes
+        nemotronSharedCoreBytes = bundle.nemotronSharedCoreBytes
         smartPipeline.refreshStatusSnapshotAsync()
     }
     val downloadedCount = downloadedStatusMap.values.count { it }
@@ -245,16 +241,31 @@ fun SpeechRecognitionSettingsSection(
                         DesertAntModelStorage.cleanupLegacyRemovedModels(context)
                     }
 
+                    val nextEar = if (DesertAntModel.EAR in deletedModels) false else settings.earEnabled
                     val nextPunct = if (DesertAntModel.PUNCT in deletedModels) false else settings.punctEnabled
+                    val nextGemma = if (
+                        settings.llmProvider == LlmProviderMode.LOCAL &&
+                        settings.selectedLlmModel.desertAntModel in deletedModels
+                    ) {
+                        false
+                    } else {
+                        settings.gemmaEnabled
+                    }
                     val nextNemotron = if (DesertAntModel.NEMOTRON_3_5_INT8 in deletedModels) {
                         false
                     } else {
                         settings.nemotronLiveModeEnabled
                     }
-                    if (nextPunct != settings.punctEnabled || nextNemotron != settings.nemotronLiveModeEnabled) {
+                    if (nextEar != settings.earEnabled ||
+                        nextPunct != settings.punctEnabled ||
+                        nextGemma != settings.gemmaEnabled ||
+                        nextNemotron != settings.nemotronLiveModeEnabled
+                    ) {
                         persistAndReload(
                             settings.copy(
+                                earEnabled = nextEar,
                                 punctEnabled = nextPunct,
+                                gemmaEnabled = nextGemma,
                                 nemotronLiveModeEnabled = nextNemotron
                             )
                         )
@@ -273,9 +284,142 @@ fun SpeechRecognitionSettingsSection(
                             }
                         }
                         blockedByActiveDictation ->
-                            "Finish the active dictation before deleting loaded models."
+                            "Finish active dictation before deleting loaded models."
                         else ->
                             "Could not remove cached model files from storage."
+                    }
+                } finally {
+                    isDeletingStorage = false
+                }
+            }
+        }
+    }
+
+    val deleteNemotronChunksSafely: (List<NemotronChunkSize>) -> Unit = { requestedChunks ->
+        if (!isDeletingStorage && requestedChunks.isNotEmpty()) {
+            scope.launch {
+                isDeletingStorage = true
+                storageActionFeedback = null
+                try {
+                    val targetSet = requestedChunks.toSet()
+                    if (downloadState.activeModel == DesertAntModel.NEMOTRON_3_5_INT8 &&
+                        (downloadState.activeNemotronChunkSize == null ||
+                            downloadState.activeNemotronChunkSize in targetSet)
+                    ) {
+                        ModelDownloadManager.cancelModelDownloadAndWait(DesertAntModel.NEMOTRON_3_5_INT8)
+                    }
+
+                    val deletedChunks = mutableListOf<NemotronChunkSize>()
+                    var freedBytes = 0L
+                    var blockedByActiveDictation = false
+
+                    withContext(Dispatchers.IO) {
+                        requestedChunks.forEach { chunk ->
+                            val unloaded = smartPipeline.unloadNemotronChunkForDeletion(chunk)
+                            if (!unloaded) {
+                                blockedByActiveDictation = true
+                            } else {
+                                val chunkFreed = DesertAntModelStorage.deleteNemotronChunkCache(context, chunk)
+                                if (chunkFreed > 0L) {
+                                    deletedChunks.add(chunk)
+                                    freedBytes += chunkFreed
+                                }
+                            }
+                        }
+                    }
+
+                    val remainingChunks = withContext(Dispatchers.IO) {
+                        DesertAntModelStorage.cachedOrPartialNemotronChunks(context)
+                    }
+                    if (remainingChunks.isEmpty() && settings.nemotronLiveModeEnabled) {
+                        persistAndReload(settings.copy(nemotronLiveModeEnabled = false))
+                    } else {
+                        smartPipeline.refreshStatusSnapshotAsync()
+                    }
+
+                    storageRefreshTick++
+                    storageActionFeedback = when {
+                        deletedChunks.isNotEmpty() -> {
+                            val freedLabel = formatStorageBytesLabel(freedBytes)
+                            if (deletedChunks.size == 1) {
+                                "Deleted ${deletedChunks.first().shortLabel} chunk window ($freedLabel freed)."
+                            } else {
+                                "Deleted ${deletedChunks.size} chunk windows ($freedLabel freed)."
+                            }
+                        }
+                        blockedByActiveDictation ->
+                            "Finish active dictation before deleting the loaded chunk window."
+                        else ->
+                            "Could not remove chunk window files from storage."
+                    }
+                } finally {
+                    isDeletingStorage = false
+                }
+            }
+        }
+    }
+
+    val freeAllUnusedStorageSafely: (List<DesertAntModel>, List<NemotronChunkSize>) -> Unit = { targetModels, targetChunks ->
+        if (!isDeletingStorage && (targetModels.isNotEmpty() || targetChunks.isNotEmpty())) {
+            scope.launch {
+                isDeletingStorage = true
+                storageActionFeedback = null
+                try {
+                    targetModels.forEach { ModelDownloadManager.cancelModelDownloadAndWait(it) }
+                    val chunkSet = targetChunks.toSet()
+                    if (targetChunks.isNotEmpty() &&
+                        DesertAntModel.NEMOTRON_3_5_INT8 !in targetModels &&
+                        downloadState.activeModel == DesertAntModel.NEMOTRON_3_5_INT8 &&
+                        (downloadState.activeNemotronChunkSize == null ||
+                            downloadState.activeNemotronChunkSize in chunkSet)
+                    ) {
+                        ModelDownloadManager.cancelModelDownloadAndWait(DesertAntModel.NEMOTRON_3_5_INT8)
+                    }
+
+                    var freedBytes = 0L
+                    var removedCount = 0
+                    var blockedByActiveDictation = false
+
+                    withContext(Dispatchers.IO) {
+                        targetModels.forEach { model ->
+                            val unloaded = smartPipeline.unloadModelForDeletion(model)
+                            if (!unloaded) {
+                                blockedByActiveDictation = true
+                            } else {
+                                val bytesBefore = maxOf(
+                                    DesertAntModelStorage.modelCacheDirectoryBytes(context, model),
+                                    diskBytesMap[model] ?: 0L
+                                )
+                                if (DesertAntModelStorage.deleteModelCache(context, model, allowRequired = true)) {
+                                    freedBytes += bytesBefore
+                                    removedCount++
+                                }
+                            }
+                        }
+                        targetChunks.forEach { chunk ->
+                            val unloaded = smartPipeline.unloadNemotronChunkForDeletion(chunk)
+                            if (!unloaded) {
+                                blockedByActiveDictation = true
+                            } else {
+                                val chunkFreed = DesertAntModelStorage.deleteNemotronChunkCache(context, chunk)
+                                if (chunkFreed > 0L) {
+                                    freedBytes += chunkFreed
+                                    removedCount++
+                                }
+                            }
+                        }
+                        DesertAntModelStorage.cleanupLegacyRemovedModels(context)
+                    }
+
+                    smartPipeline.refreshStatusSnapshotAsync()
+                    storageRefreshTick++
+                    storageActionFeedback = when {
+                        removedCount > 0 ->
+                            "Freed ${formatStorageBytesLabel(freedBytes)} of unused storage."
+                        blockedByActiveDictation ->
+                            "Finish active dictation before cleaning unused models."
+                        else ->
+                            "No unused model files could be removed."
                     }
                 } finally {
                     isDeletingStorage = false
@@ -333,7 +477,6 @@ fun SpeechRecognitionSettingsSection(
                             settings.copy(
                                 gemmaEnabled = true,
                                 llmProvider = LlmProviderMode.LOCAL,
-                                localLlmBackend = LocalLlmBackend.LITERT_LM,
                                 selectedLlmModel = llmChoice,
                                 gemmaDisableThinking = nextDisableThinking
                             )
@@ -361,7 +504,6 @@ fun SpeechRecognitionSettingsSection(
                             settings.copy(
                                 gemmaEnabled = false,
                                 llmProvider = LlmProviderMode.LOCAL,
-                                localLlmBackend = LocalLlmBackend.LITERT_LM,
                                 selectedLlmModel = llmChoice,
                                 gemmaDisableThinking = nextDisableThinking
                             )
@@ -845,8 +987,6 @@ fun SpeechRecognitionSettingsSection(
                     val punctSubtitle = when {
                         settings.isOpenAiApiEnabled ->
                             "Bypassed while OpenAI API (${settings.openAiModel.trim()}) is active"
-                        settings.isGeminiNanoEnabled ->
-                            "Bypassed while ${settings.geminiNanoVariant.shortLabel} is active"
                         settings.isLocalLlmEnabled ->
                             "Bypassed while ${settings.selectedLlmModel.shortLabel} is active"
                         else ->
@@ -998,15 +1138,6 @@ fun SpeechRecognitionSettingsSection(
                     visibleStatusModels.forEach { model ->
                         val state = pipelineStatus.modelStates[model] ?: ModelLoadState.STANDBY
                         ModelStatusChip(model = model, state = state)
-                    }
-                    if (settings.isGeminiNanoEnabled || nanoCatalog.anyAvailable || nanoCatalog.anyDownloadable) {
-                        val activeNanoVariant = settings.geminiNanoVariant
-                        val nanoStatus = nanoCatalog.statusOf(activeNanoVariant)
-                        GeminiNanoStatusChip(
-                            variant = activeNanoVariant,
-                            isActive = settings.isGeminiNanoEnabled,
-                            status = nanoStatus
-                        )
                     }
                 }
 
@@ -1227,7 +1358,6 @@ fun SpeechRecognitionSettingsSection(
         val anyLlmPendingAutoEnable = downloadState.pendingAutoEnableModels.any { it.isLlmModel }
         val isLocalModeSelected = (settings.gemmaEnabled && settings.llmProvider == LlmProviderMode.LOCAL) ||
             anyLlmPendingAutoEnable
-        val isNanoBackendSelected = settings.localLlmBackend == LocalLlmBackend.GEMINI_NANO && !anyLlmPendingAutoEnable
         val isCloudModeSelected = settings.gemmaEnabled &&
             settings.llmProvider == LlmProviderMode.OPENAI_API &&
             !anyLlmPendingAutoEnable
@@ -1243,7 +1373,7 @@ fun SpeechRecognitionSettingsSection(
         val headerBadgeText = when {
             anyLlmPendingAutoEnable && localDownloadActive -> "Downloading..."
             anyLlmPendingAutoEnable -> "Download Pending"
-            isLocalModeSelected && !isNanoBackendSelected && !isSelectedLlmDownloaded -> "Local · Not downloaded"
+            isLocalModeSelected && !isSelectedLlmDownloaded -> "Local · Not downloaded"
             else -> settings.aiSectionSummaryLabel
         }
         val isAiActive = settings.isAiPostProcessingActive
@@ -1343,7 +1473,7 @@ fun SpeechRecognitionSettingsSection(
                             )
                             AiFormatterModeCard(
                                 title = "Local AI",
-                                subtitle = if (isNanoBackendSelected) settings.geminiNanoVariant.shortLabel else selectedLlm.shortLabel,
+                                subtitle = selectedLlm.shortLabel,
                                 selected = isLocalModeSelected,
                                 icon = Icons.Default.Memory,
                                 modifier = Modifier.weight(1f),
@@ -1396,138 +1526,62 @@ fun SpeechRecognitionSettingsSection(
                                 }
                             }
                             isLocalModeSelected -> {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    // Local Backend Picker: Gemini Nano (AICore) vs Gemma 4 E2B (LiteRT-LM) — no auto-download
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                val gemmaLoadState = pipelineStatus.modelStates[selectedDesertModel]
+                                val activeGemmaBackend = pipelineStatus.activeGemmaBackendLabel
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        AiFormatterModeCard(
-                                            title = "Gemini Nano",
-                                            subtitle = "AICore · 0 MB",
-                                            selected = isNanoBackendSelected,
-                                            icon = Icons.Default.AutoAwesome,
-                                            modifier = Modifier.weight(1f),
-                                            onClick = {
-                                                ModelDownloadManager.cancelAllLlmAutoEnables()
-                                                if (!settings.gemmaEnabled ||
-                                                    settings.llmProvider != LlmProviderMode.LOCAL ||
-                                                    settings.localLlmBackend != LocalLlmBackend.GEMINI_NANO
-                                                ) {
-                                                    persistAndReload(
-                                                        settings.copy(
-                                                            gemmaEnabled = true,
-                                                            llmProvider = LlmProviderMode.LOCAL,
-                                                            localLlmBackend = LocalLlmBackend.GEMINI_NANO
-                                                        )
-                                                    )
-                                                }
-                                            }
-                                        )
-                                        AiFormatterModeCard(
-                                            title = selectedLlm.title,
-                                            subtitle = "LiteRT · ${selectedLlm.sizeGbLabel}",
-                                            selected = !isNanoBackendSelected,
-                                            icon = Icons.Default.Memory,
-                                            modifier = Modifier.weight(1f),
-                                            onClick = {
-                                                if (!settings.gemmaEnabled ||
-                                                    settings.llmProvider != LlmProviderMode.LOCAL ||
-                                                    settings.localLlmBackend != LocalLlmBackend.LITERT_LM
-                                                ) {
-                                                    persistAndReload(
-                                                        settings.copy(
-                                                            gemmaEnabled = true,
-                                                            llmProvider = LlmProviderMode.LOCAL,
-                                                            localLlmBackend = LocalLlmBackend.LITERT_LM
-                                                        )
-                                                    )
-                                                }
-                                            }
-                                        )
-                                    }
-
-                                    if (isNanoBackendSelected) {
-                                        GeminiNanoLocalPickerPanel(
-                                            selectedVariant = settings.geminiNanoVariant,
-                                            nanoCatalog = nanoCatalog,
-                                            onSelectVariant = { variant ->
-                                                persistAndReload(
-                                                    settings.copy(
-                                                        gemmaEnabled = true,
-                                                        llmProvider = LlmProviderMode.LOCAL,
-                                                        localLlmBackend = LocalLlmBackend.GEMINI_NANO,
-                                                        geminiNanoVariant = variant
-                                                    )
-                                                )
-                                            },
-                                            onRefreshStatus = {
-                                                GeminiNanoManager.refreshStatusesAsync(force = true)
-                                            },
-                                            onDownloadVariant = { variant ->
-                                                GeminiNanoManager.startDownload(variant)
-                                            },
-                                            onCancelDownload = { variant ->
-                                                GeminiNanoManager.cancelDownload(variant)
-                                            }
-                                        )
-                                    } else {
-                                        val gemmaLoadState = pipelineStatus.modelStates[selectedDesertModel]
-                                        val activeGemmaBackend = pipelineStatus.activeGemmaBackendLabel
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                            modifier = Modifier.fillMaxWidth()
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Column(
-                                                modifier = Modifier.padding(12.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "${selectedLlm.title} (${selectedLlm.sizeGbLabel})",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = if (!activeGemmaBackend.isNullOrBlank()) {
+                                                        "LiteRT-LM · $activeGemmaBackend"
+                                                    } else {
+                                                        "LiteRT-LM · Auto-unloads when idle"
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            val stateLabel = when {
+                                                localDownloadActive -> "Downloading"
+                                                gemmaLoadState == ModelLoadState.LOADED || gemmaLoadState == ModelLoadState.ACTIVE -> "In RAM"
+                                                isSelectedLlmDownloaded -> "Ready"
+                                                else -> "Not Downloaded"
+                                            }
+                                            CapabilityBadge(
+                                                text = stateLabel,
+                                                emphasized = isSelectedLlmDownloaded || localDownloadActive
+                                            )
+                                        }
+                                        if (localDownloadActive) {
+                                            ModelDownloadProgressSection(
+                                                activeDownloadState = downloadState,
+                                                onPause = { ModelDownloadManager.pauseDownloads() },
+                                                onResume = { handleOptionalToggle(selectedDesertModel, true) }
+                                            )
+                                        } else if (!isSelectedLlmDownloaded) {
+                                            OutlinedButton(
+                                                onClick = { handleOptionalToggle(selectedDesertModel, true) },
+                                                modifier = Modifier.fillMaxWidth()
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = "${selectedLlm.title} (${selectedLlm.sizeGbLabel})",
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                            fontWeight = FontWeight.SemiBold
-                                                        )
-                                                        Text(
-                                                            text = if (!activeGemmaBackend.isNullOrBlank()) {
-                                                                "LiteRT-LM · $activeGemmaBackend"
-                                                            } else {
-                                                                "LiteRT-LM · Auto-unloads when idle"
-                                                            },
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                    val stateLabel = when {
-                                                        localDownloadActive -> "Downloading"
-                                                        gemmaLoadState == ModelLoadState.LOADED || gemmaLoadState == ModelLoadState.ACTIVE -> "In RAM"
-                                                        isSelectedLlmDownloaded -> "Ready"
-                                                        else -> "Not Downloaded"
-                                                    }
-                                                    CapabilityBadge(
-                                                        text = stateLabel,
-                                                        emphasized = isSelectedLlmDownloaded || localDownloadActive
-                                                    )
-                                                }
-                                                if (localDownloadActive) {
-                                                    ModelDownloadProgressSection(
-                                                        activeDownloadState = downloadState,
-                                                        onPause = { ModelDownloadManager.pauseDownloads() },
-                                                        onResume = { handleOptionalToggle(selectedDesertModel, true) }
-                                                    )
-                                                } else if (!isSelectedLlmDownloaded) {
-                                                    OutlinedButton(
-                                                        onClick = { handleOptionalToggle(selectedDesertModel, true) },
-                                                        modifier = Modifier.fillMaxWidth()
-                                                    ) {
-                                                        Icon(
+                                                Icon(
                                                             imageVector = Icons.Default.CloudDownload,
                                                             contentDescription = null,
                                                             modifier = Modifier.size(16.dp)
@@ -1559,8 +1613,6 @@ fun SpeechRecognitionSettingsSection(
                                                 }
                                             }
                                         }
-                                    }
-                                }
                             }
                             else -> {
                                 key("openai_llm_endpoint") {
@@ -1725,8 +1777,7 @@ fun SpeechRecognitionSettingsSection(
                                             Text(
                                                 GemmaPromptPreset.CUSTOM.promptForProvider(
                                                     provider = customPromptMode,
-                                                    llmChoice = selectedLlm,
-                                                    localLlmBackend = settings.localLlmBackend
+                                                    llmChoice = selectedLlm
                                                 )
                                             )
                                         },
@@ -1788,19 +1839,15 @@ fun SpeechRecognitionSettingsSection(
                         if (!isAiModeOff) {
                             HorizontalDivider()
 
-                            val advancedSummary = when {
-                                isCloudModeSelected ->
-                                    "Reasoning: ${settings.openAiThinkingEffort.title} · Chunking: ${if (settings.openAiChunkingEnabled) "On" else "Off"} · Prompt"
-                                isNanoBackendSelected ->
-                                    "Auto-chunking · Fallback: ${if (settings.geminiNanoAutoFallback) "On" else "Off"} · Prompt & Test"
-                                else -> {
-                                    val thinkSummary = if (settings.gemmaDisableThinking) {
-                                        "Off"
-                                    } else {
-                                        settings.localThinkingEffort.title
-                                    }
-                                    "Thinking: $thinkSummary · Chunking: ${if (settings.localLlmChunkingEnabled) "On" else "Off"} · Prompt & Benchmark"
+                            val advancedSummary = if (isCloudModeSelected) {
+                                "Reasoning: ${settings.openAiThinkingEffort.title} · Chunking: ${if (settings.openAiChunkingEnabled) "On" else "Off"} · Prompt"
+                            } else {
+                                val thinkSummary = if (settings.gemmaDisableThinking) {
+                                    "Off"
+                                } else {
+                                    settings.localThinkingEffort.title
                                 }
+                                "Thinking: $thinkSummary · Chunking: ${if (settings.localLlmChunkingEnabled) "On" else "Off"} · Prompt & Benchmark"
                             }
 
                             Row(
@@ -1839,32 +1886,7 @@ fun SpeechRecognitionSettingsSection(
 
                             AnimatedVisibility(visible = advancedOptionsExpanded) {
                                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    if (isLocalModeSelected && isNanoBackendSelected) {
-                                        val activeNanoStatus = nanoCatalog.statusOf(settings.geminiNanoVariant)
-                                        if (activeNanoStatus.supportsThinkingMode) {
-                                            SettingToggleRow(
-                                                title = "Disable Model Thinking",
-                                                subtitle = "Skip AICore reasoning for lower latency.",
-                                                checked = settings.gemmaDisableThinking,
-                                                onCheckedChange = { disableThinking ->
-                                                    persistAndReload(settings.copy(gemmaDisableThinking = disableThinking))
-                                                }
-                                            )
-                                        }
-                                        SettingToggleRow(
-                                            title = "Fallback to Gemma 4 E2B",
-                                            subtitle = "Use downloaded Gemma 4 E2B if AICore is unavailable.",
-                                            checked = settings.geminiNanoAutoFallback,
-                                            onCheckedChange = { enabled ->
-                                                persistAndReload(settings.copy(geminiNanoAutoFallback = enabled))
-                                            }
-                                        )
-                                        Text(
-                                            text = "Long transcripts auto-chunk to fit Gemini Nano's context window.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    } else if (isLocalModeSelected) {
+                                    if (isLocalModeSelected) {
                                         val activeThinkingSupported = selectedLlm.supportsThinking
                                         SettingToggleRow(
                                             title = if (activeThinkingSupported) {
@@ -1958,17 +1980,13 @@ fun SpeechRecognitionSettingsSection(
                                         }
                                         val activeOptimizedPrompt = settings.gemmaPromptPreset.promptForProvider(
                                             provider = activeModeForPrompt,
-                                            llmChoice = selectedLlm,
-                                            localLlmBackend = settings.localLlmBackend
+                                            llmChoice = selectedLlm
                                         )
                                         var instructionPreviewExpanded by rememberSaveable { mutableStateOf(false) }
-                                        val instructionHeaderTitle = when {
-                                            isCloudModeSelected ->
-                                                "Active System Prompt (Cloud API · ${settings.gemmaPromptPreset.shortLabel})"
-                                            isNanoBackendSelected ->
-                                                "Active System Prompt (${settings.geminiNanoVariant.shortLabel} · ${settings.gemmaPromptPreset.shortLabel})"
-                                            else ->
-                                                "Active System Prompt (${selectedLlm.title} · ${settings.gemmaPromptPreset.shortLabel})"
+                                        val instructionHeaderTitle = if (isCloudModeSelected) {
+                                            "Active System Prompt (Cloud API · ${settings.gemmaPromptPreset.shortLabel})"
+                                        } else {
+                                            "Active System Prompt (${selectedLlm.title} · ${settings.gemmaPromptPreset.shortLabel})"
                                         }
                                         Surface(
                                             shape = RoundedCornerShape(10.dp),
@@ -2045,18 +2063,7 @@ fun SpeechRecognitionSettingsSection(
                                         }
                                     }
 
-                                    if (isLocalModeSelected && isNanoBackendSelected) {
-                                        HorizontalDivider()
-                                        GeminiNanoQuickTestButton(
-                                            selectedVariant = settings.geminiNanoVariant,
-                                            selectedStatus = nanoCatalog.statusOf(settings.geminiNanoVariant),
-                                            preset = settings.gemmaPromptPreset,
-                                            customPrompt = settings.gemmaCustomPrompt,
-                                            languageCode = settings.preferredLanguage,
-                                            customVocabulary = settings.customVocabulary,
-                                            disableThinking = settings.gemmaDisableThinking
-                                        )
-                                    } else if (isLocalModeSelected && isSelectedLlmDownloaded) {
+                                    if (isLocalModeSelected && isSelectedLlmDownloaded) {
                                         HorizontalDivider()
                                         LlmSpeedBenchmarkSection(
                                             selectedLlm = selectedLlm,
@@ -2220,7 +2227,7 @@ fun SpeechRecognitionSettingsSection(
                         !isNemotronSelected ->
                             "Boosts accuracy for names, jargon, and acronyms."
                         settings.isAiPostProcessingActive ->
-                            "Passed to ${if (settings.isOpenAiApiEnabled) settings.openAiModel.trim() else if (settings.isGeminiNanoEnabled) settings.geminiNanoVariant.shortLabel else settings.selectedLlmModel.shortLabel} for exact spelling."
+                            "Passed to ${if (settings.isOpenAiApiEnabled) settings.openAiModel.trim() else settings.selectedLlmModel.shortLabel} for exact spelling."
                         else ->
                             "Enable Local AI or Cloud API above to apply vocabulary with Nemotron."
                     },
@@ -2288,6 +2295,54 @@ fun SpeechRecognitionSettingsSection(
         }
 
         // 7. Storage Management Section (Always active — active engine models listed first)
+        var notDownloadedExpanded by rememberSaveable { mutableStateOf(false) }
+        val storageModels = buildList {
+            if (isNemotronSelected) {
+                add(DesertAntModel.NEMOTRON_3_5_INT8)
+                add(DesertAntModel.VOZ)
+                add(DesertAntModel.EAR)
+                add(DesertAntModel.PUNCT)
+                add(settings.selectedLlmModel.desertAntModel)
+            } else {
+                add(DesertAntModel.VOZ)
+                add(DesertAntModel.EAR)
+                add(DesertAntModel.PUNCT)
+                add(settings.selectedLlmModel.desertAntModel)
+                add(DesertAntModel.NEMOTRON_3_5_INT8)
+            }
+            DesertAntModel.entries.forEach { candidate ->
+                val hasCache = downloadedStatusMap[candidate] == true || (diskBytesMap[candidate] ?: 0L) > 0L
+                if (candidate.isLlmModel && hasCache && candidate !in this) {
+                    add(candidate)
+                }
+            }
+        }
+        val cachedOrPartialChunks = NemotronChunkSize.entries.filter { chunk ->
+            (nemotronChunkBytesMap[chunk] ?: 0L) > 0L
+        }
+        val onDiskModels = storageModels.filter { model ->
+            downloadedStatusMap[model] == true || (diskBytesMap[model] ?: 0L) > 0L
+        }
+        val notOnDiskModels = storageModels.filter { it !in onDiskModels }
+        val totalUsedBytes = DesertAntModel.entries.sumOf { diskBytesMap[it] ?: 0L }
+        val unusedModelsOnDisk = DesertAntModel.entries.filter { model ->
+            val onDisk = downloadedStatusMap[model] == true || (diskBytesMap[model] ?: 0L) > 0L
+            settings.canDeleteModel(model) && onDisk
+        }
+        val unusedNemotronChunksOnDisk = if (DesertAntModel.NEMOTRON_3_5_INT8 in unusedModelsOnDisk) {
+            emptyList()
+        } else {
+            cachedOrPartialChunks.filter { settings.canDeleteNemotronChunk(it) }
+        }
+        val reclaimableBytes = (
+            unusedModelsOnDisk.sumOf { model ->
+                maxOf(diskBytesMap[model] ?: 0L, if (downloadedStatusMap[model] == true) model.expectedBytes else 0L)
+            } + unusedNemotronChunksOnDisk.sumOf { chunk ->
+                nemotronChunkBytesMap[chunk] ?: 0L
+            }
+        ).coerceAtMost(totalUsedBytes)
+        val activeBytes = (totalUsedBytes - reclaimableBytes).coerceAtLeast(0L)
+
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -2296,166 +2351,562 @@ fun SpeechRecognitionSettingsSection(
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "Model Storage",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-
-                val storageModels = buildList {
-                    if (isNemotronSelected) {
-                        add(DesertAntModel.NEMOTRON_3_5_INT8)
-                        add(DesertAntModel.VOZ)
-                        add(DesertAntModel.EAR)
-                        add(DesertAntModel.PUNCT)
-                        add(settings.selectedLlmModel.desertAntModel)
-                    } else {
-                        add(DesertAntModel.VOZ)
-                        add(DesertAntModel.EAR)
-                        add(DesertAntModel.PUNCT)
-                        add(settings.selectedLlmModel.desertAntModel)
-                        add(DesertAntModel.NEMOTRON_3_5_INT8)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Model Storage",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "On-device weights & caches",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    DesertAntModel.entries.forEach { candidate ->
-                        val hasCache = downloadedStatusMap[candidate] == true || (diskBytesMap[candidate] ?: 0L) > 0L
-                        if (candidate.isLlmModel && hasCache && candidate !in this) {
-                            add(candidate)
-                        }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            text = "${formatStorageBytesLabel(totalUsedBytes)} used",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
                     }
                 }
 
-                storageModels.forEach { model ->
-                    val isDownloaded = downloadedStatusMap[model] == true
-                    val cachedBytes = diskBytesMap[model] ?: 0L
-                    val isOnDisk = isDownloaded || cachedBytes > 0L
-                    val isEnabled = settings.isModelEnabled(model)
-                    val isBypassedByAi = model == DesertAntModel.PUNCT && isEnabled && settings.isAiPostProcessingActive
-                    val isLocallyRequired = settings.isModelLocallyRequired(model)
-                    val canDelete = settings.canDeleteModel(model) && isOnDisk
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = model.displayName,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                            val loadState = pipelineStatus.modelStates[model]
-                            val ramTag = if (loadState == ModelLoadState.LOADED) " • Loaded" else ""
-                            val sizeLabel = if (isOnDisk && cachedBytes > 0L) {
-                                formatStorageBytesLabel(cachedBytes)
-                            } else if (model.isLlmModel) {
-                                model.sizeGbLabel
-                            } else {
-                                "${model.sizeMb} MB"
+                if (totalUsedBytes > 0L) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(MaterialTheme.colorScheme.surface)
+                        ) {
+                            if (activeBytes > 0L) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(activeBytes.toFloat().coerceAtLeast(1f))
+                                        .height(8.dp)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
                             }
-                            val chunkSuffix = if (model == DesertAntModel.NEMOTRON_3_5_INT8 && isDownloaded) {
-                                val extraChunks = cachedNemotronChunks.size
-                                if (extraChunks > 1) " • ${settings.nemotronChunkSize.shortLabel} + ${extraChunks - 1} more" else " • ${settings.nemotronChunkSize.shortLabel}"
-                            } else {
-                                ""
+                            if (reclaimableBytes > 0L) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(reclaimableBytes.toFloat().coerceAtLeast(1f))
+                                        .height(8.dp)
+                                        .background(Color(0xFFEF6C00))
+                                )
                             }
-                            val statusText = when {
-                                settings.nemotronLiveModeEnabled && model != DesertAntModel.NEMOTRON_3_5_INT8 && !isEnabled && isDownloaded ->
-                                    "Downloaded • $sizeLabel (Bypassed — Nemotron Live active)"
-                                model == DesertAntModel.VOZ && settings.isRemoteVozActive ->
-                                    if (isOnDisk) "Downloaded • $sizeLabel (Unused — Remote Voz API active)" else "Using Remote Voz API (${model.sizeMb} MB saved)"
-                                model == DesertAntModel.EAR && settings.isRemoteEarActive ->
-                                    if (isOnDisk) "Downloaded • $sizeLabel (Unused — Remote Ear API active)" else "Using Remote Ear API (${model.sizeMb} MB saved)"
-                                isLocallyRequired && isOnDisk -> "Downloaded • $sizeLabel (Required$ramTag)"
-                                isLocallyRequired -> "Not downloaded (${model.sizeMb} MB • Required locally)"
-                                !isDownloaded && cachedBytes > 0L -> "Partial cache • $sizeLabel"
-                                isDownloaded && isBypassedByAi -> if (settings.isOpenAiApiEnabled) {
-                                    "Downloaded • $sizeLabel (Bypassed by OpenAI API)"
-                                } else {
-                                    "Downloaded • $sizeLabel (Bypassed by AI)"
-                                }
-                                isDownloaded && isEnabled -> "Downloaded • $sizeLabel (Active$chunkSuffix$ramTag)"
-                                isDownloaded && !isEnabled -> "Downloaded • $sizeLabel (Inactive$chunkSuffix)"
-                                else -> "Not downloaded (${if (model.isLlmModel) model.sizeGbLabel else "${model.sizeMb} MB"})"
-                            }
-                            Text(
-                                text = statusText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
-
-                        if (isLocallyRequired) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = "Required",
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else if (canDelete) {
-                            OutlinedButton(
-                                enabled = !isDeletingStorage,
-                                onClick = { deleteLocalModelsSafely(listOf(model)) },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                                Text(
+                                    text = "In use: ${formatStorageBytesLabel(activeBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFEF6C00))
+                                )
+                                Text(
+                                    text = "Unused: ${formatStorageBytesLabel(reclaimableBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (reclaimableBytes > 0L) Color(0xFFEF6C00) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = if (reclaimableBytes > 0L) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+
+                    if (reclaimableBytes > 0L) {
+                        Button(
+                            onClick = {
+                                freeAllUnusedStorageSafely(unusedModelsOnDisk, unusedNemotronChunksOnDisk)
+                            },
+                            enabled = !isDeletingStorage,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isDeletingStorage) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Cleaning unused storage...")
+                            } else {
                                 Icon(
                                     imageVector = Icons.Default.DeleteOutline,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Delete", maxLines = 1)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Free ${formatStorageBytesLabel(reclaimableBytes)} Unused")
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "All cached model files are currently active.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No offline models stored on device (0 MB).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                onDiskModels.forEach { model ->
+                    val isDownloaded = downloadedStatusMap[model] == true
+                    val cachedBytes = diskBytesMap[model] ?: 0L
+                    val isEnabled = settings.isModelEnabled(model)
+                    val isBypassedByAi = model == DesertAntModel.PUNCT && isEnabled && settings.isAiPostProcessingActive
+                    val isLocallyRequired = settings.isModelLocallyRequired(model)
+                    val canDelete = settings.canDeleteModel(model)
+                    val loadState = pipelineStatus.modelStates[model]
+                    val sizeLabel = if (cachedBytes > 0L) {
+                        formatStorageBytesLabel(cachedBytes)
+                    } else if (model.isLlmModel) {
+                        model.sizeGbLabel
+                    } else {
+                        "${model.sizeMb} MB"
+                    }
+                    val (badgeText, badgeBg, badgeFg) = when {
+                        loadState == ModelLoadState.LOADED || loadState == ModelLoadState.ACTIVE -> Triple(
+                            "In RAM",
+                            Color(0xFF2E7D32).copy(alpha = 0.14f),
+                            Color(0xFF1B5E20)
+                        )
+                        isLocallyRequired -> Triple(
+                            "Required",
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        isBypassedByAi || (settings.nemotronLiveModeEnabled && model != DesertAntModel.NEMOTRON_3_5_INT8 && !isEnabled) -> Triple(
+                            "Bypassed",
+                            Color(0xFFEF6C00).copy(alpha = 0.14f),
+                            Color(0xFFE65100)
+                        )
+                        isEnabled && (isDownloaded || (model == DesertAntModel.NEMOTRON_3_5_INT8 && cachedOrPartialChunks.isNotEmpty())) -> Triple(
+                            "Active",
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        !isDownloaded && model != DesertAntModel.NEMOTRON_3_5_INT8 -> Triple(
+                            "Partial",
+                            MaterialTheme.colorScheme.errorContainer,
+                            MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        else -> Triple(
+                            "Unused",
+                            MaterialTheme.colorScheme.surface,
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    val detailText = when {
+                        model == DesertAntModel.NEMOTRON_3_5_INT8 -> {
+                            val windowWord = if (cachedOrPartialChunks.size == 1) "window" else "windows"
+                            if (!settings.nemotronLiveModeEnabled) {
+                                "Unused · ${cachedOrPartialChunks.size} $windowWord"
+                            } else {
+                                "${cachedOrPartialChunks.size} $windowWord · Core ${formatStorageBytesLabel(nemotronSharedCoreBytes)}"
+                            }
+                        }
+                        model == DesertAntModel.VOZ && settings.isRemoteVozActive ->
+                            "Unused — Remote Voz API active"
+                        model == DesertAntModel.EAR && settings.isRemoteEarActive ->
+                            "Unused — Remote Ear API active"
+                        settings.nemotronLiveModeEnabled && model != DesertAntModel.NEMOTRON_3_5_INT8 && !isEnabled ->
+                            "Unused while Nemotron Live is active"
+                        isBypassedByAi ->
+                            "Bypassed by ${if (settings.isOpenAiApiEnabled) "OpenAI API" else settings.selectedLlmModel.shortLabel}"
+                        isLocallyRequired ->
+                            "Required for local Voz transcription"
+                        !isDownloaded ->
+                            "Incomplete download cache"
+                        isEnabled ->
+                            "Optional · Tap Remove to disable & free space"
+                        else ->
+                            "Inactive on disk"
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = model.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = badgeBg
+                                    ) {
+                                        Text(
+                                            text = badgeText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = badgeFg,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = sizeLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = detailText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp)
+                                )
+                                when {
+                                    isLocallyRequired -> {
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = "Required",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    model == DesertAntModel.NEMOTRON_3_5_INT8 && !settings.nemotronLiveModeEnabled -> {
+                                        OutlinedButton(
+                                            enabled = !isDeletingStorage,
+                                            onClick = { deleteLocalModelsSafely(listOf(model)) },
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Delete All",
+                                                color = MaterialTheme.colorScheme.error,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    model == DesertAntModel.NEMOTRON_3_5_INT8 && unusedNemotronChunksOnDisk.isNotEmpty() -> {
+                                        OutlinedButton(
+                                            enabled = !isDeletingStorage,
+                                            onClick = { deleteNemotronChunksSafely(unusedNemotronChunksOnDisk) },
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Clean Unused",
+                                                color = MaterialTheme.colorScheme.error,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    model == DesertAntModel.NEMOTRON_3_5_INT8 -> Unit
+                                    canDelete -> {
+                                        OutlinedButton(
+                                            enabled = !isDeletingStorage,
+                                            onClick = { deleteLocalModelsSafely(listOf(model)) },
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Delete",
+                                                color = MaterialTheme.colorScheme.error,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        OutlinedButton(
+                                            enabled = !isDeletingStorage,
+                                            onClick = { deleteLocalModelsSafely(listOf(model)) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Remove", maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (model == DesertAntModel.NEMOTRON_3_5_INT8 && cachedOrPartialChunks.isNotEmpty()) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                Text(
+                                    text = "Streaming Chunk Windows",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    cachedOrPartialChunks.forEach { chunk ->
+                                        val chunkBytes = nemotronChunkBytesMap[chunk] ?: 0L
+                                        val isChunkComplete = chunk in cachedNemotronChunks
+                                        val isActiveChunk = settings.nemotronLiveModeEnabled && settings.nemotronChunkSize == chunk
+                                        val chunkStateLabel = when {
+                                            isActiveChunk -> "Active"
+                                            isChunkComplete -> "Cached"
+                                            else -> "Partial"
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 2.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.weight(1f),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = chunk.shortLabel,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = if (isActiveChunk) {
+                                                        MaterialTheme.colorScheme.primaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.surfaceVariant
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        text = chunkStateLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (isActiveChunk) {
+                                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = formatStorageBytesLabel(chunkBytes),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (isActiveChunk) {
+                                                Icon(
+                                                    imageVector = Icons.Default.CheckCircle,
+                                                    contentDescription = "Active chunk window",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            } else {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (settings.nemotronLiveModeEnabled && isChunkComplete) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(8.dp))
+                                                                .clickable(enabled = !isDeletingStorage) {
+                                                                    persistAndReload(settings.copy(nemotronChunkSize = chunk))
+                                                                }
+                                                        ) {
+                                                            Text(
+                                                                text = "Use",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .clickable(enabled = !isDeletingStorage) {
+                                                                deleteNemotronChunksSafely(listOf(chunk))
+                                                            }
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.DeleteOutline,
+                                                                contentDescription = "Delete ${chunk.shortLabel} chunk window",
+                                                                tint = MaterialTheme.colorScheme.error,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                            Text(
+                                                                text = "Delete",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.error
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                val unusedModelsOnDisk = DesertAntModel.entries.filter { model ->
-                    val onDisk = downloadedStatusMap[model] == true || (diskBytesMap[model] ?: 0L) > 0L
-                    settings.canDeleteModel(model) && onDisk
-                }
-                val reclaimableBytes = unusedModelsOnDisk.sumOf { model ->
-                    maxOf(diskBytesMap[model] ?: 0L, if (downloadedStatusMap[model] == true) model.expectedBytes else 0L)
-                }
-
-                if (settings.hasAnyRemoteApiActive && unusedModelsOnDisk.isNotEmpty()) {
-                    Text(
-                        text = "Remote API active — ${formatStorageBytesLabel(reclaimableBytes)} can be removed.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = { deleteLocalModelsSafely(unusedModelsOnDisk) },
-                    enabled = !isDeletingStorage && unusedModelsOnDisk.isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (isDeletingStorage) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Deleting local models...")
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
+                if (notOnDiskModels.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { notDownloadedExpanded = !notDownloadedExpanded }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            if (unusedModelsOnDisk.isNotEmpty()) {
-                                "Delete all unused models (${formatStorageBytesLabel(reclaimableBytes)})"
-                            } else {
-                                "No unused local models on disk"
-                            }
+                            text = "Not Downloaded (${notOnDiskModels.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Icon(
+                            imageVector = if (notDownloadedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (notDownloadedExpanded) "Collapse undownloaded models" else "Expand undownloaded models",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    AnimatedVisibility(visible = notDownloadedExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            notOnDiskModels.forEach { model ->
+                                val expectedLabel = if (model.isLlmModel) {
+                                    model.sizeGbLabel
+                                } else {
+                                    "${model.sizeMb} MB"
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = model.displayName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = expectedLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -2463,7 +2914,7 @@ fun SpeechRecognitionSettingsSection(
                     Text(
                         text = storageActionFeedback ?: "",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
 
@@ -3215,13 +3666,13 @@ private fun BenchmarkMetricPassCard(
     }
 }
 
-// GeminiNanoStatusChip, GeminiNanoLocalPickerPanel, and GeminiNanoQuickTestButton live in GeminiNanoSettingsComponents.kt
-
 private data class SnapshotRefreshBundle(
     val settings: ModelSettings,
     val downloaded: Map<DesertAntModel, Boolean>,
     val bytes: Map<DesertAntModel, Long>,
-    val nemotronChunks: Set<NemotronChunkSize>
+    val nemotronChunks: Set<NemotronChunkSize>,
+    val nemotronChunkBytes: Map<NemotronChunkSize, Long>,
+    val nemotronSharedCoreBytes: Long
 )
 
 internal fun triggerNemotronChunkSelection(
