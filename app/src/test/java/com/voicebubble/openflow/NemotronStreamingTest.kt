@@ -276,8 +276,8 @@ class NemotronStreamingTest {
         assertFalse(defaults.isModelEnabled(model))
         assertTrue(defaults.canDeleteModel(model))
 
-        // Nemotron with Local Gemma 4 E2B enables both Nemotron and Gemma while keeping Voz/Ear/Punct disabled
-        val nemotronWithLocalLlm = defaults.copy(
+        // Nemotron with default Local AI (S1-mini) enables both Nemotron and S1-mini while keeping Voz/Ear/Punct disabled
+        val nemotronWithDefaultLlm = defaults.copy(
             nemotronLiveModeEnabled = true,
             nemotronChunkSize = NemotronChunkSize.MS_160,
             earEnabled = true,
@@ -286,38 +286,49 @@ class NemotronStreamingTest {
             formattingEngineEnabled = true,
             llmProvider = LlmProviderMode.LOCAL
         )
-        val gemma = DesertAntModel.GEMMA_4_E2B
-        assertFalse(nemotronWithLocalLlm.nemotronLivePreviewInBubble)
-        assertEquals(listOf(model, gemma), nemotronWithLocalLlm.enabledModels())
-        assertEquals(listOf(model, gemma), nemotronWithLocalLlm.plannedLocalModels())
+        val s1Mini = DesertAntModel.S1_MINI
+        assertFalse(nemotronWithDefaultLlm.nemotronLivePreviewInBubble)
+        assertEquals(listOf(model, s1Mini), nemotronWithDefaultLlm.enabledModels())
+        assertEquals(listOf(model, s1Mini), nemotronWithDefaultLlm.plannedLocalModels())
         assertEquals(
             850 + defaults.selectedLlmModel.estimatedIncrementalRamMb,
-            nemotronWithLocalLlm.estimatedPeakRamMb
+            nemotronWithDefaultLlm.estimatedPeakRamMb
         )
         assertEquals(
             850 + defaults.selectedLlmModel.estimatedIncrementalRamMb,
-            nemotronWithLocalLlm.plannedPeakRamMb()
+            nemotronWithDefaultLlm.plannedPeakRamMb()
         )
-        assertEquals(model.sizeMb + gemma.sizeMb, nemotronWithLocalLlm.activeDiskFootprintMb)
-        assertFalse(nemotronWithLocalLlm.isPunctEffectivelyActive)
-        assertEquals("Local · Gemma 4 E2B", nemotronWithLocalLlm.aiSectionSummaryLabel)
+        assertEquals(model.sizeMb + s1Mini.sizeMb, nemotronWithDefaultLlm.activeDiskFootprintMb)
+        assertFalse(nemotronWithDefaultLlm.isPunctEffectivelyActive)
+        assertEquals("Local · S1-mini", nemotronWithDefaultLlm.aiSectionSummaryLabel)
 
-        assertTrue(nemotronWithLocalLlm.isModelEnabled(model))
-        assertTrue(nemotronWithLocalLlm.isModelEnabled(gemma))
-        assertFalse(nemotronWithLocalLlm.canDeleteModel(model))
-        assertFalse(nemotronWithLocalLlm.canDeleteModel(gemma))
-        assertFalse(nemotronWithLocalLlm.isModelEnabled(DesertAntModel.VOZ))
-        assertFalse(nemotronWithLocalLlm.isModelLocallyRequired(DesertAntModel.VOZ))
-        assertTrue(nemotronWithLocalLlm.canDeleteModel(DesertAntModel.VOZ))
-        assertTrue(nemotronWithLocalLlm.canDeleteModel(DesertAntModel.EAR))
-        assertTrue(nemotronWithLocalLlm.canDeleteModel(DesertAntModel.PUNCT))
+        assertTrue(nemotronWithDefaultLlm.isModelEnabled(model))
+        assertTrue(nemotronWithDefaultLlm.isModelEnabled(s1Mini))
+        assertFalse(nemotronWithDefaultLlm.canDeleteModel(model))
+        assertFalse(nemotronWithDefaultLlm.canDeleteModel(s1Mini))
+        assertTrue(nemotronWithDefaultLlm.canDeleteModel(DesertAntModel.GEMMA_4_E2B))
+        assertFalse(nemotronWithDefaultLlm.isModelEnabled(DesertAntModel.VOZ))
+        assertFalse(nemotronWithDefaultLlm.isModelLocallyRequired(DesertAntModel.VOZ))
+
+        // Explicit Gemma 4 E2B under Nemotron
+        val gemma = DesertAntModel.GEMMA_4_E2B
+        val nemotronWithGemma = nemotronWithDefaultLlm.copy(
+            selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B
+        )
+        assertEquals(listOf(model, gemma), nemotronWithGemma.enabledModels())
+        assertEquals("Local · Gemma 4 E2B", nemotronWithGemma.aiSectionSummaryLabel)
+        assertTrue(nemotronWithGemma.canDeleteModel(s1Mini))
+        assertTrue(nemotronWithDefaultLlm.canDeleteModel(DesertAntModel.VOZ))
+        assertTrue(nemotronWithDefaultLlm.canDeleteModel(DesertAntModel.EAR))
+        assertTrue(nemotronWithDefaultLlm.canDeleteModel(DesertAntModel.PUNCT))
 
         // Nemotron with Cloud OpenAI API uses only Nemotron locally and shows API summary
-        val nemotronWithApi = nemotronWithLocalLlm.copy(llmProvider = LlmProviderMode.OPENAI_API)
+        val nemotronWithApi = nemotronWithDefaultLlm.copy(llmProvider = LlmProviderMode.OPENAI_API)
         assertEquals(listOf(model), nemotronWithApi.enabledModels())
         assertEquals(850, nemotronWithApi.estimatedPeakRamMb)
         assertEquals(model.sizeMb, nemotronWithApi.activeDiskFootprintMb)
         assertEquals("API · gpt-4o-mini", nemotronWithApi.aiSectionSummaryLabel)
+        assertTrue(nemotronWithApi.canDeleteModel(s1Mini))
         assertTrue(nemotronWithApi.canDeleteModel(gemma))
 
         // Nemotron with Instant Formatting Engine only or all formatting off
@@ -336,6 +347,7 @@ class NemotronStreamingTest {
         )
         assertEquals("Off", nemotronPlain.aiSectionSummaryLabel)
         assertEquals(listOf(model), nemotronPlain.enabledModels())
+        assertTrue(nemotronPlain.canDeleteModel(s1Mini))
         assertTrue(nemotronPlain.canDeleteModel(gemma))
     }
 

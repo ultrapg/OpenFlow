@@ -487,6 +487,16 @@ object ModelDownloadManager {
                 )
             )
             ),
+        DesertAntModel.S1_MINI to (
+            "v1.0.0" to listOf(
+                ModelFileArtifact(
+                    relativePath = "S1-mini_int8.litertlm",
+                    sizeBytes = 688_157_792L,
+                    sha256 = "94828f0da7774e36acaedf36bfbc54ec9d81a3076ea10ed3c5e45f4ccbdb94e5",
+                    downloadUrl = "https://huggingface.co/mlboydaisuke/S1-mini-LiteRT/resolve/07df10676268ec741cae4b7164d49ecb73bf9556/S1-mini_int8.litertlm"
+                )
+            )
+            ),
         DesertAntModel.GEMMA_4_E2B to (
             "v1.0.0" to listOf(
                 ModelFileArtifact(

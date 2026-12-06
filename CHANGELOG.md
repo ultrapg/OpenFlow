@@ -2,6 +2,21 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.32.0] - 2026-12-06
+
+### Added & Improved
+- **Superwhisper `S1-mini` On-Device LLM (`superwhisper/s1-mini` / `mlboydaisuke/S1-mini-LiteRT`, `0.64 GB` INT8 LiteRT-LM):**
+  - Added **`S1-mini`** by **`Superwhisper`** (`DesertAntModel.S1_MINI`, `LlmModelChoice.S1_MINI`, `656 MB` / `688,157,792` bytes, SHA-256 verified) as a fast, compact Qwen3-0.6B English speech-to-text transcript normalizer alongside **`Gemma 4 E2B`** (`2.41 GB`) inside **Text Formatting & AI -> Local AI** (via `litertlm-android:0.19.0` on GPU OpenCL/Vulkan & CPU XNNPACK).
+  - Made **`S1-mini`** the default **Local AI** model when Local AI is turned on (`gemmaEnabled` remains `false` by default, and selecting `Local AI` or switching between `S1-mini` and `Gemma 4 E2B` never auto-downloads — downloads start only when tapping the explicit Download button). Added one-time upgrade migration so existing installs with Local AI turned off default to `S1-mini`, while active or downloaded `Gemma 4 E2B` configurations stay untouched.
+- **Native `S1-mini` Control-Line Prompting & Non-Thinking Inference (`GemmaTextProcessor`, `SmartPipeline`):**
+  - Built native `S1-mini` input formatting (`[Styling: casual|semi-casual|semi-formal|formal] [Structure: prose|lists] [Context: general|email]` without `<transcript>` XML tags), enforced strictly non-thinking execution (`resolveEffectiveSupportsThinking = false` despite metadata `thinking.declared`), greedy decoding (`topK = 1, temperature = 0.0`), static `4,096`-token KV prefill caching (100% cache hit across Styling/Structure/Context changes), tight ~1.3–1.5× token budgets, and lower RAM thresholds (`1,100 MB` standalone / `950 MB` prewarm / `900 MB` CPU fallback) for smoother 6 GB+ RAM co-residency.
+- **Local AI Model Picker, `S1-mini` Formatting Controls, Model Storage & Onboarding (`SpeechRecognitionSettingsSection`, `OnboardingScreen`):**
+  - Added a 2-option **`S1-mini` (`0.64 GB · Default`) | `Gemma 4 E2B` (`2.41 GB · Multilingual`)** selector under **Local AI**, dedicated **`Styling`**, **`Structure`**, and **`Context`** (`Auto` / `General` / `Email`) chip selectors for `S1-mini`, dynamic **Hardware Acceleration** model badges, dual-LLM support in **Model Storage**, and a 3-choice **Onboarding** picker (`S1-mini` / `Gemma 4 E2B` / `OpenAI API`).
+- **Attribution (`Apache-2.0` + `Superwhisper` Naming Clause):**
+  - Properly attributed **`"S1-mini"`** by **`"Superwhisper"`** across UI labels, `README.md`, and `CHANGELOG.md` in accordance with upstream Apache-2.0 and `NOTICE` requirements.
+- **Unit Tests (`S1MiniLlmTest`, `SmartPipelineTest`, `NemotronStreamingTest`):**
+  - Added comprehensive tests for `S1-mini` artifact specs & SHA-256 verification, default selection & upgrade migration matrix, single-LLM exclusivity & RAM/disk accounting, control-line user prompt generation, non-thinking/no-NPU/no-span-patch guards, and low-RAM co-residency.
+
 ## [2.31.0] - 2026-12-06
 
 ### Added & Improved

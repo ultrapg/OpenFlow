@@ -110,12 +110,17 @@ class SmartPipelineTest {
         assertTrue(defaultSettings.earEnabled)
         assertFalse("Punct must be OFF by default", defaultSettings.punctEnabled)
         assertFalse("AI Post-Processing must be OFF by default", defaultSettings.gemmaEnabled)
-        assertFalse("Default Gemma 4 E2B keeps Adaptive Smart Thinking enabled by default", defaultSettings.gemmaDisableThinking)
+        assertTrue("Default S1-mini runs directly without thinking by default", defaultSettings.gemmaDisableThinking)
+        assertFalse(
+            "Default Gemma 4 E2B keeps Adaptive Smart Thinking enabled by default",
+            ModelSettings(selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B).gemmaDisableThinking
+        )
         assertEquals(
-            "Default selected LLM must be Gemma 4 E2B",
-            com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B,
+            "Default selected LLM must be S1-mini",
+            com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI,
             defaultSettings.selectedLlmModel
         )
+        assertFalse("S1-mini is stable by default", com.voicebubble.openflow.settings.DesertAntModel.S1_MINI.isExperimental)
         assertTrue("Gemma 4 E2B must be marked experimental", com.voicebubble.openflow.settings.DesertAntModel.GEMMA_4_E2B.isExperimental)
         assertEquals(
             com.voicebubble.openflow.settings.GemmaPromptPreset.CLEAN_AND_POLISH,
@@ -124,13 +129,51 @@ class SmartPipelineTest {
         assertEquals(1450, defaultSettings.estimatedPeakRamMb)
         assertEquals(1197, defaultSettings.activeDiskFootprintMb)
 
-        // Default LLM (Gemma 4 E2B: 2,468 MB disk, +850 MB incremental RAM)
-        assertEquals(2300, ModelSettings(earEnabled = true, punctEnabled = false, gemmaEnabled = true).estimatedPeakRamMb)
-        assertEquals(3665, ModelSettings(earEnabled = true, punctEnabled = false, gemmaEnabled = true).activeDiskFootprintMb)
+        // Default LLM (S1-mini by Superwhisper: 656 MB disk, +450 MB incremental RAM)
+        assertEquals(1900, ModelSettings(earEnabled = true, punctEnabled = false, gemmaEnabled = true).estimatedPeakRamMb)
+        assertEquals(1853, ModelSettings(earEnabled = true, punctEnabled = false, gemmaEnabled = true).activeDiskFootprintMb)
+
+        // Explicit Gemma 4 E2B (2,468 MB disk, +850 MB incremental RAM)
+        assertEquals(
+            2300,
+            ModelSettings(
+                earEnabled = true,
+                punctEnabled = false,
+                gemmaEnabled = true,
+                selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B
+            ).estimatedPeakRamMb
+        )
+        assertEquals(
+            3665,
+            ModelSettings(
+                earEnabled = true,
+                punctEnabled = false,
+                gemmaEnabled = true,
+                selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B
+            ).activeDiskFootprintMb
+        )
 
         // Punct is never loaded into RAM alongside an active LLM (zero double-loading)
-        assertEquals(2300, ModelSettings(earEnabled = true, punctEnabled = true, gemmaEnabled = true).estimatedPeakRamMb)
-        assertEquals(3947, ModelSettings(earEnabled = true, punctEnabled = true, gemmaEnabled = true).activeDiskFootprintMb)
+        assertEquals(1900, ModelSettings(earEnabled = true, punctEnabled = true, gemmaEnabled = true).estimatedPeakRamMb)
+        assertEquals(2135, ModelSettings(earEnabled = true, punctEnabled = true, gemmaEnabled = true).activeDiskFootprintMb)
+        assertEquals(
+            2300,
+            ModelSettings(
+                earEnabled = true,
+                punctEnabled = true,
+                gemmaEnabled = true,
+                selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B
+            ).estimatedPeakRamMb
+        )
+        assertEquals(
+            3947,
+            ModelSettings(
+                earEnabled = true,
+                punctEnabled = true,
+                gemmaEnabled = true,
+                selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B
+            ).activeDiskFootprintMb
+        )
 
         // Strict single-LLM exclusivity in enabledModels() and isModelEnabled()
         for (choice in com.voicebubble.openflow.settings.LlmModelChoice.entries) {
@@ -916,9 +959,10 @@ class SmartPipelineTest {
             com.voicebubble.openflow.settings.GemmaPromptPreset.fromId(null)
         )
 
-        // Blank custom prompt falls back safely to CUSTOM.defaultSystemPrompt
+        // Blank custom prompt on Gemma 4 E2B / Cloud API falls back safely to CUSTOM.defaultSystemPrompt
         val blankCustom = ModelSettings(
             gemmaEnabled = true,
+            selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B,
             gemmaPromptPreset = com.voicebubble.openflow.settings.GemmaPromptPreset.CUSTOM,
             gemmaCustomPrompt = "   "
         )
@@ -927,9 +971,22 @@ class SmartPipelineTest {
             blankCustom.resolvedGemmaTaskInstruction()
         )
 
+        // Blank custom prompt with default S1-mini resolves S1-mini's baked-in normalizer instruction
+        val blankCustomS1 = ModelSettings(
+            gemmaEnabled = true,
+            selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI,
+            gemmaPromptPreset = com.voicebubble.openflow.settings.GemmaPromptPreset.CUSTOM,
+            gemmaCustomPrompt = "   "
+        )
+        assertEquals(
+            com.voicebubble.openflow.core.speech.GemmaTextProcessor.S1_MINI_SYSTEM_PROMPT,
+            blankCustomS1.resolvedGemmaTaskInstruction()
+        )
+
         // Non-blank custom prompt is trimmed and returned directly
         val activeCustom = ModelSettings(
             gemmaEnabled = true,
+            selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B,
             gemmaPromptPreset = com.voicebubble.openflow.settings.GemmaPromptPreset.CUSTOM,
             gemmaCustomPrompt = "  Rewrite as concise Markdown release notes.  "
         )
@@ -1517,23 +1574,24 @@ class SmartPipelineTest {
 
     @Test
     fun `LlmModelChoice catalog aligns with downloadable artifacts and optimizes prompts per model tier`() {
-        assertEquals(1, com.voicebubble.openflow.settings.LlmModelChoice.entries.size)
+        assertEquals(2, com.voicebubble.openflow.settings.LlmModelChoice.entries.size)
         assertEquals(
-            com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B,
+            com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI,
             com.voicebubble.openflow.settings.LlmModelChoice.fromId("unknown_model")
         )
         assertEquals(
-            com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B,
+            com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI,
             com.voicebubble.openflow.settings.LlmModelChoice.fromId("lfm3_1_7b")
         )
         assertEquals(
-            com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B,
+            com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI,
             com.voicebubble.openflow.settings.LlmModelChoice.fromId(null)
         )
         assertFalse(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("lfm3_1_7b"))
         assertFalse(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("qwen3_0_6b"))
         assertFalse(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("qwen3_4b"))
         assertFalse(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("granite4_1_3b"))
+        assertTrue(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("s1_mini"))
         assertTrue(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("gemma4_e2b"))
 
         for (choice in com.voicebubble.openflow.settings.LlmModelChoice.entries) {
@@ -1815,9 +1873,9 @@ class SmartPipelineTest {
 
     @Test
     fun `Pillar 2 adaptive smart thinking skips reasoning on fillers and numbers but enables on repairs and lists`() {
-        val defaults = ModelSettings()
-        assertFalse("Default Gemma 4 E2B keeps Adaptive Smart Thinking enabled by default", defaults.gemmaDisableThinking)
-        assertTrue("gemmaAdaptiveThinking must be enabled by default", defaults.gemmaAdaptiveThinking)
+        val gemmaDefaults = ModelSettings(selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B)
+        assertFalse("Default Gemma 4 E2B keeps Adaptive Smart Thinking enabled by default", gemmaDefaults.gemmaDisableThinking)
+        assertTrue("gemmaAdaptiveThinking must be enabled by default", gemmaDefaults.gemmaAdaptiveThinking)
 
         // Everyday fillers + spoken numbers/times -> skip thinking (0 thought tokens!)
         assertFalse(
@@ -2811,17 +2869,23 @@ class SmartPipelineTest {
 
     @Test
     fun `Gemma 4 E2B exclusive LiteRT catalog, Gemini Nano tier prompts, and legacy storage cleanup work together`() {
+        val s1Mini = com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI
         val gemma2b = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B
 
         assertEquals(
-            "Only Gemma 4 E2B remains in the local LiteRT-LM downloadable LLM catalog",
-            listOf(gemma2b),
+            "Both S1-mini and Gemma 4 E2B are in the local LiteRT-LM downloadable LLM catalog",
+            listOf(s1Mini, gemma2b),
             com.voicebubble.openflow.settings.LlmModelChoice.entries.toList()
         )
-        assertEquals("DEFAULT", gemma2b.badgeLabel)
+        assertEquals("DEFAULT", s1Mini.badgeLabel)
+        assertEquals("MULTILINGUAL", gemma2b.badgeLabel)
+        assertTrue(s1Mini.defaultDisableThinking)
+        assertFalse(s1Mini.supportsThinking)
         assertFalse(gemma2b.defaultDisableThinking)
         assertTrue(gemma2b.supportsThinking)
+        assertEquals(com.voicebubble.openflow.settings.LlmPromptTier.SUPERWHISPER_S1_MINI, s1Mini.promptTier)
         assertEquals(com.voicebubble.openflow.settings.LlmPromptTier.FLAGSHIP_GEMMA_4, gemma2b.promptTier)
+        assertTrue(s1Mini.supportsPrefaceKvPrefill)
         assertTrue(gemma2b.supportsPrefaceKvPrefill)
 
         val noPrewarmReport = com.voicebubble.openflow.core.speech.MemoryPressureReport(
@@ -2833,7 +2897,9 @@ class SmartPipelineTest {
             jvmFreeHeadroomMb = 400L,
             nativeAllocatedMb = 1_300L
         )
+        assertTrue(noPrewarmReport.canPrewarmLlmPromptCache(s1Mini))
         assertTrue(noPrewarmReport.canPrewarmLlmPromptCache(gemma2b))
+        assertFalse(s1Mini.needsSamplingWhileThinking)
         assertFalse(gemma2b.needsSamplingWhileThinking)
 
         // Prompts across active LlmPromptTier entries omit legacy Metadata headers
@@ -2847,11 +2913,15 @@ class SmartPipelineTest {
                     promptTierOverride = tier
                 )
                 assertFalse("${tier.name} must not receive a Metadata header", prompt.startsWith("## Metadata"))
-                assertTrue(prompt.contains("<transcript>"))
+                if (tier == com.voicebubble.openflow.settings.LlmPromptTier.SUPERWHISPER_S1_MINI) {
+                    assertEquals(com.voicebubble.openflow.core.speech.GemmaTextProcessor.S1_MINI_SYSTEM_PROMPT, prompt)
+                } else {
+                    assertTrue(prompt.contains("<transcript>"))
+                }
             }
         }
 
-        // Automatic cleanup of all 16 removed legacy model directories (including Granite 4.1/4.2 & Qwen3 4B) preserves Gemma 4 E2B & Voz
+        // Automatic cleanup of all 16 removed legacy model directories preserves S1-mini, Gemma 4 E2B & Voz
         val modelsRoot = kotlin.io.path.createTempDirectory("legacy_cleanup_test").toFile()
         try {
             val legacyDirs = listOf(
@@ -2865,6 +2935,10 @@ class SmartPipelineTest {
                     mkdirs()
                     java.io.File(this, "stale.litertlm").writeText("deprecated")
                 }
+            }
+            val s1Dir = java.io.File(modelsRoot, "s1_mini/v1.0.0").apply {
+                mkdirs()
+                java.io.File(this, "S1-mini_int8.litertlm").writeText("keep")
             }
             val gemmaDir = java.io.File(modelsRoot, "gemma4_e2b/v1.0.0").apply {
                 mkdirs()
@@ -2880,6 +2954,7 @@ class SmartPipelineTest {
             for (legacyId in legacyDirs) {
                 assertFalse("Legacy model directory $legacyId must be deleted", java.io.File(modelsRoot, legacyId).exists())
             }
+            assertTrue("Existing S1-mini download must be preserved", java.io.File(s1Dir, "S1-mini_int8.litertlm").exists())
             assertTrue("Existing Gemma 4 E2B download must be preserved", java.io.File(gemmaDir, "gemma-4-E2B-it.litertlm").exists())
             assertTrue("Existing Voz download must be preserved", java.io.File(vozDir, "encoder.onnx").exists())
         } finally {

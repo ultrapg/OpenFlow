@@ -33,6 +33,7 @@ import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.DictationChunkSettings
+import com.voicebubble.openflow.settings.GemmaPromptPreset
 import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmProviderMode
@@ -159,6 +160,8 @@ data class MemoryPressureReport(
     fun canPrewarmLlmPromptCache(llmChoice: LlmModelChoice): Boolean {
         if (!llmChoice.supportsPrefaceKvPrefill) return false
         return when (llmChoice) {
+            LlmModelChoice.S1_MINI ->
+                !isAnyMemoryTight && systemAvailMb >= 950L && jvmFreeHeadroomMb >= 64L
             LlmModelChoice.GEMMA_4_E2B ->
                 canPrewarmGemmaPromptCache
         }
@@ -1099,6 +1102,8 @@ class SmartPipeline(
                             }
                             val memBeforeLlm = evaluateMemoryPressure()
                             val safeLiveOverlapHeadroom = when (selectedLlm) {
+                                LlmModelChoice.S1_MINI ->
+                                    memBeforeLlm.systemAvailMb >= 1_750L && memBeforeLlm.systemTotalMb >= 5_500L
                                 LlmModelChoice.GEMMA_4_E2B ->
                                     memBeforeLlm.systemAvailMb >= 2_900L && memBeforeLlm.systemTotalMb >= 9_000L
                             }
@@ -1626,6 +1631,7 @@ class SmartPipeline(
                 val selectedLlm = activeSnap.selectedLlmModel
                 val mem = evaluateMemoryPressure()
                 val minPostDictationAvailMb = when (selectedLlm) {
+                    LlmModelChoice.S1_MINI -> 950L
                     LlmModelChoice.GEMMA_4_E2B -> 1_350L
                 }
                 if (mem.canPrewarmLlmPromptCache(selectedLlm) && mem.systemAvailMb >= minPostDictationAvailMb) {
@@ -2838,7 +2844,10 @@ class SmartPipeline(
                     customVocabulary = activeSettings.customVocabulary,
                     disableThinking = activeSettings.gemmaDisableThinking,
                     adaptiveThinking = activeSettings.gemmaAdaptiveThinking,
-                    onProgress = onProgress
+                    onProgress = onProgress,
+                    s1MiniStyling = activeSettings.s1MiniStyling,
+                    s1MiniStructure = activeSettings.s1MiniStructure,
+                    s1MiniContextMode = activeSettings.s1MiniContextMode
                 )
 
                 val immediateUnloadNow = !isRecordingActive &&
@@ -2851,6 +2860,7 @@ class SmartPipeline(
                         llmAlreadyLoaded = true
                     )
                     val minPostPassAvailMb = when (selectedLlm) {
+                        LlmModelChoice.S1_MINI -> 650L
                         LlmModelChoice.GEMMA_4_E2B -> 950L
                     }
                     if (!activeSettings.isLocalLlmEnabled || postMem.systemAvailMb < minPostPassAvailMb || cannotKeepWithVoz) {
@@ -4256,10 +4266,27 @@ class SmartPipeline(
         } else {
             rootFieldCtx
         }
-        if (GemmaTextProcessor.canBypassLlmFastPath(trimmed, activeSettings.gemmaPromptPreset, fastPathFieldCtx, engineResolved)) {
+        val canFastBypass = if (selectedLlm == LlmModelChoice.S1_MINI) {
+            GemmaTextProcessor.canBypassS1MiniFastPath(
+                trimmedInput = trimmed,
+                styling = activeSettings.s1MiniStyling,
+                structure = activeSettings.s1MiniStructure,
+                contextMode = activeSettings.s1MiniContextMode,
+                fieldContext = fastPathFieldCtx,
+                engineResolved = engineResolved
+            )
+        } else {
+            GemmaTextProcessor.canBypassLlmFastPath(trimmed, activeSettings.gemmaPromptPreset, fastPathFieldCtx, engineResolved)
+        }
+        if (canFastBypass) {
+            val fastPreset = if (selectedLlm == LlmModelChoice.S1_MINI) {
+                GemmaPromptPreset.CLEAN_AND_POLISH
+            } else {
+                activeSettings.gemmaPromptPreset
+            }
             val bypassed = GemmaTextProcessor.applyDeterministicFastPathCleanup(
                 text = trimmed,
-                preset = activeSettings.gemmaPromptPreset,
+                preset = fastPreset,
                 languageCode = language,
                 customVocabulary = activeSettings.customVocabulary,
                 fieldContext = rootFieldCtx
@@ -4339,7 +4366,11 @@ class SmartPipeline(
         }
 
         return try {
-            val presetLabel = activeSettings.gemmaPromptPreset.shortLabel
+            val presetLabel = if (selectedLlm == LlmModelChoice.S1_MINI) {
+                "${activeSettings.s1MiniStyling.label} · ${activeSettings.s1MiniStructure.label}"
+            } else {
+                activeSettings.gemmaPromptPreset.shortLabel
+            }
             val thinkingLabel = when {
                 !selectedLlm.supportsThinking -> "Direct"
                 activeSettings.gemmaDisableThinking -> "No-Think"
@@ -4370,7 +4401,10 @@ class SmartPipeline(
                 thinkingEffort = activeSettings.localThinkingEffort,
                 enableTextChunking = activeSettings.localLlmChunkingEnabled,
                 precedingSegmentTailOverride = precedingCleanedTail,
-                applyLeadingCursorContinuation = applyLeadingCursorContinuation
+                applyLeadingCursorContinuation = applyLeadingCursorContinuation,
+                s1MiniStyling = activeSettings.s1MiniStyling,
+                s1MiniStructure = activeSettings.s1MiniStructure,
+                s1MiniContextMode = activeSettings.s1MiniContextMode
             )
             gemmaWarmedUp = true
             val postGemmaMem = evaluateMemoryPressure()
@@ -4380,6 +4414,7 @@ class SmartPipeline(
                 llmAlreadyLoaded = true
             )
             val minPostPassAvailMb = when (selectedLlm) {
+                LlmModelChoice.S1_MINI -> 650L
                 LlmModelChoice.GEMMA_4_E2B -> 950L
             }
             if (!keepWarmForStreamingOverlap &&

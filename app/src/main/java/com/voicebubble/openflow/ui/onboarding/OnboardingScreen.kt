@@ -102,6 +102,7 @@ fun OnboardingScreen(
     var punctSelected by remember { mutableStateOf(initialSettings.punctEnabled) }
     var selectedPunctModel by remember { mutableStateOf(initialSettings.selectedPunctModel) }
     var gemmaSelected by remember { mutableStateOf(initialSettings.gemmaEnabled) }
+    var selectedLlmModel by remember { mutableStateOf(initialSettings.selectedLlmModel) }
     var llmProvider by remember { mutableStateOf(initialSettings.llmProvider) }
 
     var step by remember {
@@ -121,6 +122,12 @@ fun OnboardingScreen(
         punctEnabled = punctSelected,
         selectedPunctModel = selectedPunctModel,
         gemmaEnabled = gemmaSelected,
+        selectedLlmModel = selectedLlmModel,
+        gemmaDisableThinking = if (selectedLlmModel == initialSettings.selectedLlmModel) {
+            initialSettings.gemmaDisableThinking
+        } else {
+            selectedLlmModel.defaultDisableThinking
+        },
         llmProvider = llmProvider
     )
 
@@ -353,33 +360,58 @@ fun OnboardingScreen(
 
                         HorizontalDivider()
 
-                        // AI Post-Processing (Gemma 4 E2B or OpenAI-Compatible API)
+                        // AI Post-Processing (S1-mini by Superwhisper, Gemma 4 E2B, or OpenAI-Compatible API)
                         val onboardingLlm = configuredSettings.selectedLlmModel
+                        val onboardingLlmSubtitle = when {
+                            gemmaSelected && llmProvider == LlmProviderMode.OPENAI_API ->
+                                "Uses your cloud or LAN OpenAI-compatible endpoint."
+                            onboardingLlm == LlmModelChoice.S1_MINI ->
+                                "S1-mini by Superwhisper · English dictation cleanup"
+                            else ->
+                                onboardingLlm.description
+                        }
                         OnboardingModelRow(
                             title = if (gemmaSelected && llmProvider == LlmProviderMode.OPENAI_API) {
                                 "AI Formatting (OpenAI API · 0 MB)"
                             } else {
                                 "${onboardingLlm.title} — AI Formatting (${onboardingLlm.desertAntModel.sizeMb} MB, Optional)"
                             },
-                            subtitle = if (gemmaSelected && llmProvider == LlmProviderMode.OPENAI_API) {
-                                "Uses your cloud or LAN OpenAI-compatible endpoint."
-                            } else {
-                                onboardingLlm.description
-                            },
+                            subtitle = onboardingLlmSubtitle,
                             checked = gemmaSelected,
                             enabled = true,
                             isLocked = false,
                             onCheckedChange = { gemmaSelected = it }
                         )
                         if (gemmaSelected) {
-                            OnboardingModeChipRow(
-                                localLabel = "${onboardingLlm.title} (${onboardingLlm.desertAntModel.sizeMb} MB)",
-                                remoteLabel = "OpenAI API (0 MB)",
-                                isRemote = llmProvider == LlmProviderMode.OPENAI_API,
-                                onSelectRemote = { useRemote ->
-                                    llmProvider = if (useRemote) LlmProviderMode.OPENAI_API else LlmProviderMode.LOCAL
-                                }
-                            )
+                            FlowRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 40.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = llmProvider == LlmProviderMode.LOCAL && selectedLlmModel == LlmModelChoice.S1_MINI,
+                                    onClick = {
+                                        llmProvider = LlmProviderMode.LOCAL
+                                        selectedLlmModel = LlmModelChoice.S1_MINI
+                                    },
+                                    label = { Text("S1-mini (${DesertAntModel.S1_MINI.sizeMb} MB)", maxLines = 1, softWrap = false) }
+                                )
+                                FilterChip(
+                                    selected = llmProvider == LlmProviderMode.LOCAL && selectedLlmModel == LlmModelChoice.GEMMA_4_E2B,
+                                    onClick = {
+                                        llmProvider = LlmProviderMode.LOCAL
+                                        selectedLlmModel = LlmModelChoice.GEMMA_4_E2B
+                                    },
+                                    label = { Text("Gemma 4 E2B (${DesertAntModel.GEMMA_4_E2B.sizeGbLabel})", maxLines = 1, softWrap = false) }
+                                )
+                                FilterChip(
+                                    selected = llmProvider == LlmProviderMode.OPENAI_API,
+                                    onClick = { llmProvider = LlmProviderMode.OPENAI_API },
+                                    label = { Text("OpenAI API (0 MB)", maxLines = 1, softWrap = false) }
+                                )
+                            }
                         }
                     }
                 }

@@ -98,6 +98,17 @@ enum class DesertAntModel(
         isRequired = false,
         isPunctuationModel = true
     ),
+    S1_MINI(
+        id = "s1_mini",
+        shortLabel = "S1-mini",
+        displayName = "S1-mini by Superwhisper",
+        roleSummary = "0.64 GB · Fast English dictation cleanup by Superwhisper",
+        sizeMb = 656,
+        expectedBytes = 688_157_792L,
+        isRequired = false,
+        isExperimental = false,
+        isLlmModel = true
+    ),
     GEMMA_4_E2B(
         id = "gemma4_e2b",
         shortLabel = "Gemma 4 E2B",
@@ -461,17 +472,82 @@ enum class NemotronChunkSize(
 }
 
 /**
+ * Styling control option for **S1-mini** by **Superwhisper** (`[Styling: ...]`).
+ */
+enum class S1MiniStyling(
+    val id: String,
+    val controlValue: String,
+    val label: String
+) {
+    CASUAL("casual", "casual", "Casual"),
+    SEMI_CASUAL("semi_casual", "semi-casual", "Semi-Casual"),
+    SEMI_FORMAL("semi_formal", "semi-formal", "Semi-Formal"),
+    FORMAL("formal", "formal", "Formal");
+
+    companion object {
+        fun fromId(id: String?): S1MiniStyling {
+            if (id.isNullOrBlank()) return SEMI_FORMAL
+            return entries.firstOrNull {
+                it.id.equals(id, ignoreCase = true) || it.controlValue.equals(id, ignoreCase = true)
+            } ?: SEMI_FORMAL
+        }
+    }
+}
+
+/**
+ * Structure control option for **S1-mini** by **Superwhisper** (`[Structure: ...]`).
+ */
+enum class S1MiniStructure(
+    val id: String,
+    val controlValue: String,
+    val label: String
+) {
+    PROSE("prose", "prose", "Prose"),
+    LISTS("lists", "lists", "Lists");
+
+    companion object {
+        fun fromId(id: String?): S1MiniStructure {
+            if (id.isNullOrBlank()) return PROSE
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: PROSE
+        }
+    }
+}
+
+/**
+ * Context selector for **S1-mini** by **Superwhisper** (`[Context: general|email]`).
+ * `AUTO` resolves to `email` inside detected email composers and `general` elsewhere.
+ */
+enum class S1MiniContextMode(
+    val id: String,
+    val label: String
+) {
+    AUTO("auto", "Auto"),
+    GENERAL("general", "General"),
+    EMAIL("email", "Email");
+
+    companion object {
+        fun fromId(id: String?): S1MiniContextMode {
+            if (id.isNullOrBlank()) return AUTO
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: AUTO
+        }
+    }
+}
+
+/**
  * Prompt optimization tier matched to each on-device LLM's parameter scale, context limit,
  * instruction-following behavior, and reasoning architecture.
  */
 enum class LlmPromptTier {
+    /** Control-line English dictation normalizer (`S1-mini` by Superwhisper, baked-in system prompt). */
+    SUPERWHISPER_S1_MINI,
     /** Full Wispr Flow multi-clause, nuance-preserving prompt + multilingual examples for flagship Gemma 4 E2B. */
     FLAGSHIP_GEMMA_4
 }
 
 /**
  * Selectable downloadable on-device LiteRT-LM models for AI post-processing & dictation cleanup.
- * Only [GEMMA_4_E2B] is shipped as a downloadable local LiteRT-LM model.
+ * [S1_MINI] (`S1-mini` by `Superwhisper`) is the default local AI option when enabled; [GEMMA_4_E2B]
+ * remains available for multilingual reasoning & custom prompts.
  */
 enum class LlmModelChoice(
     val id: String,
@@ -496,12 +572,35 @@ enum class LlmModelChoice(
     val supportsPrefaceKvPrefill: Boolean = true,
     val needsSamplingWhileThinking: Boolean = false
 ) {
+    S1_MINI(
+        id = "s1_mini",
+        desertAntModel = DesertAntModel.S1_MINI,
+        modelFileName = "S1-mini_int8.litertlm",
+        title = "S1-mini",
+        badgeLabel = "DEFAULT",
+        speedAndRamSummary = "0.64 GB",
+        description = "by Superwhisper · English cleanup",
+        estimatedStandaloneRamMb = 1_100,
+        estimatedIncrementalRamMb = 450,
+        supportsThinking = false,
+        supportsNpuBackend = false,
+        promptTier = LlmPromptTier.SUPERWHISPER_S1_MINI,
+        preferredMaxContextTokens = 4_096,
+        thinkingTokenBudgetCap = 0,
+        samplerTopK = 1,
+        samplerTopP = 1.0,
+        samplerTemperature = 0.0,
+        defaultDisableThinking = true,
+        hasDynamicKvCache = false,
+        supportsPrefaceKvPrefill = true,
+        needsSamplingWhileThinking = false
+    ),
     GEMMA_4_E2B(
         id = "gemma4_e2b",
         desertAntModel = DesertAntModel.GEMMA_4_E2B,
         modelFileName = "gemma-4-E2B-it.litertlm",
         title = "Gemma 4 E2B",
-        badgeLabel = "DEFAULT",
+        badgeLabel = "MULTILINGUAL",
         speedAndRamSummary = "2.41 GB",
         description = "Flagship reasoning & formatting",
         estimatedStandaloneRamMb = 1_900,
@@ -531,8 +630,8 @@ enum class LlmModelChoice(
         }
 
         fun fromId(id: String?): LlmModelChoice {
-            if (id.isNullOrBlank()) return GEMMA_4_E2B
-            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: GEMMA_4_E2B
+            if (id.isNullOrBlank()) return S1_MINI
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: S1_MINI
         }
 
         fun fromDesertAntModel(model: DesertAntModel): LlmModelChoice? {
@@ -617,6 +716,8 @@ enum class GemmaPromptPreset(
      * Returns the task instruction specifically optimized for [tier].
      */
     fun promptForTier(tier: LlmPromptTier): String = when (tier) {
+        LlmPromptTier.SUPERWHISPER_S1_MINI ->
+            com.voicebubble.openflow.core.speech.GemmaTextProcessor.S1_MINI_SYSTEM_PROMPT
         LlmPromptTier.FLAGSHIP_GEMMA_4 -> when (this) {
             CLEAN_AND_POLISH -> """Edit raw spoken dictation into clean, natural, ready-to-send text in the speaker's exact voice, tone, and language:
 1. Course-correction & backtracks:
@@ -669,7 +770,7 @@ enum class GemmaPromptPreset(
      */
     fun promptForProvider(
         provider: LlmProviderMode,
-        llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B
+        llmChoice: LlmModelChoice = LlmModelChoice.S1_MINI
     ): String = when (provider) {
         LlmProviderMode.OPENAI_API -> cloudSystemPrompt
         LlmProviderMode.LOCAL -> promptForModel(llmChoice)
@@ -861,7 +962,10 @@ data class ModelSettings(
     val gemmaEnabled: Boolean = false,
     /** Deterministic non-AI formatting engine (numbers, lists, fillers, corrections). Works with or without an LLM. */
     val formattingEngineEnabled: Boolean = false,
-    val selectedLlmModel: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
+    val selectedLlmModel: LlmModelChoice = LlmModelChoice.S1_MINI,
+    val s1MiniStyling: S1MiniStyling = S1MiniStyling.SEMI_FORMAL,
+    val s1MiniStructure: S1MiniStructure = S1MiniStructure.PROSE,
+    val s1MiniContextMode: S1MiniContextMode = S1MiniContextMode.AUTO,
     val gemmaDisableThinking: Boolean = selectedLlmModel.defaultDisableThinking,
     val gemmaAdaptiveThinking: Boolean = true,
     val localThinkingEffort: LlmThinkingEffort = LlmThinkingEffort.MEDIUM,
@@ -1064,6 +1168,7 @@ data class ModelSettings(
             DesertAntModel.EAR -> earEnabled && !isRemoteEarActive
             DesertAntModel.PUNCT,
             DesertAntModel.MINILM_V2 -> punctEnabled && model == selectedPunctModel.desertAntModel
+            DesertAntModel.S1_MINI,
             DesertAntModel.GEMMA_4_E2B -> isLocalLlmEnabled && model == selectedLlmModel.desertAntModel
             DesertAntModel.NEMOTRON_3_5_INT8,
             DesertAntModel.PARAKEET_ULTRA -> false
@@ -1205,6 +1310,10 @@ data class ModelSettings(
         const val KEY_GEMMA_ENABLED = "gemma_enabled"
         const val KEY_FORMATTING_ENGINE_ENABLED = "formatting_engine_enabled_v2"
         const val KEY_SELECTED_LLM_MODEL = "selected_llm_model"
+        const val KEY_S1_MINI_STYLING = "s1_mini_styling"
+        const val KEY_S1_MINI_STRUCTURE = "s1_mini_structure"
+        const val KEY_S1_MINI_CONTEXT_MODE = "s1_mini_context_mode"
+        const val KEY_S1_MINI_DEFAULT_MIGRATED = "s1_mini_default_migrated_v1"
         const val KEY_GEMMA_DISABLE_THINKING = "gemma_disable_thinking"
         const val KEY_GEMMA_ADAPTIVE_THINKING = "gemma_adaptive_thinking"
         const val KEY_LOCAL_THINKING_EFFORT = "local_thinking_effort"
@@ -1286,6 +1395,19 @@ data class ModelSettings(
             return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         }
 
+        internal fun shouldMigrateDefaultLlmToS1Mini(
+            alreadyMigrated: Boolean,
+            rawSelectedId: String?,
+            gemmaEnabled: Boolean,
+            gemmaDownloaded: Boolean
+        ): Boolean {
+            if (alreadyMigrated) return false
+            if (rawSelectedId.isNullOrBlank()) return true
+            return rawSelectedId.equals(LlmModelChoice.GEMMA_4_E2B.id, ignoreCase = true) &&
+                !gemmaEnabled &&
+                !gemmaDownloaded
+        }
+
         fun load(context: Context): ModelSettings {
             val prefs = getPreferences(context)
             val defaultLang = defaultPreferredLanguage()
@@ -1355,15 +1477,27 @@ data class ModelSettings(
             val rawSelectedId = prefs.getString(KEY_SELECTED_LLM_MODEL, null)
             val hasValidExplicitModel = LlmModelChoice.isSupportedId(rawSelectedId)
             val migratedFromRemovedModel = !rawSelectedId.isNullOrBlank() && !hasValidExplicitModel
-            val selectedLlm = if (hasValidExplicitModel) {
-                LlmModelChoice.fromId(rawSelectedId)
+            val s1DefaultAlreadyMigrated = prefs.getBoolean(KEY_S1_MINI_DEFAULT_MIGRATED, false)
+            val shouldMigrateToS1 = if (!s1DefaultAlreadyMigrated) {
+                val gemmaDownloaded = DesertAntModelStorage.isModelDownloaded(context, DesertAntModel.GEMMA_4_E2B)
+                shouldMigrateDefaultLlmToS1Mini(
+                    alreadyMigrated = false,
+                    rawSelectedId = rawSelectedId,
+                    gemmaEnabled = rawGemmaEnabled,
+                    gemmaDownloaded = gemmaDownloaded
+                )
             } else {
-                LlmModelChoice.GEMMA_4_E2B
+                false
             }
-            val resolvedDisableThinking = if (hasValidExplicitModel) {
-                prefs.getBoolean(KEY_GEMMA_DISABLE_THINKING, selectedLlm.defaultDisableThinking)
-            } else {
-                selectedLlm.defaultDisableThinking
+            val selectedLlm = when {
+                shouldMigrateToS1 -> LlmModelChoice.S1_MINI
+                hasValidExplicitModel -> LlmModelChoice.fromId(rawSelectedId)
+                else -> LlmModelChoice.S1_MINI
+            }
+            val resolvedDisableThinking = when {
+                shouldMigrateToS1 -> selectedLlm.defaultDisableThinking
+                hasValidExplicitModel -> prefs.getBoolean(KEY_GEMMA_DISABLE_THINKING, selectedLlm.defaultDisableThinking)
+                else -> selectedLlm.defaultDisableThinking
             }
             val gemmaEnabled = when {
                 migratedFromSystemNano && rawGemmaEnabled && llmProvider == LlmProviderMode.LOCAL -> false
@@ -1372,6 +1506,7 @@ data class ModelSettings(
                 else -> rawGemmaEnabled
             }
             if (migratedFromRemovedModel ||
+                !s1DefaultAlreadyMigrated ||
                 legacyLocalBackend != null ||
                 prefs.contains("gemini_nano_variant") ||
                 prefs.contains("gemini_nano_auto_fallback")
@@ -1380,7 +1515,8 @@ data class ModelSettings(
                     .remove("local_llm_backend")
                     .remove("gemini_nano_variant")
                     .remove("gemini_nano_auto_fallback")
-                if (migratedFromRemovedModel) {
+                    .putBoolean(KEY_S1_MINI_DEFAULT_MIGRATED, true)
+                if (migratedFromRemovedModel || shouldMigrateToS1) {
                     editor.putString(KEY_SELECTED_LLM_MODEL, selectedLlm.id)
                     editor.putBoolean(KEY_GEMMA_DISABLE_THINKING, resolvedDisableThinking)
                 }
@@ -1393,6 +1529,15 @@ data class ModelSettings(
 
             val nemotronEnabled = prefs.getBoolean(KEY_NEMOTRON_LIVE_MODE_ENABLED, false)
             val parakeetEnabled = !nemotronEnabled && prefs.getBoolean(KEY_PARAKEET_ULTRA_MODE_ENABLED, false)
+            val s1MiniStyling = S1MiniStyling.fromId(
+                prefs.getString(KEY_S1_MINI_STYLING, S1MiniStyling.SEMI_FORMAL.id)
+            )
+            val s1MiniStructure = S1MiniStructure.fromId(
+                prefs.getString(KEY_S1_MINI_STRUCTURE, S1MiniStructure.PROSE.id)
+            )
+            val s1MiniContextMode = S1MiniContextMode.fromId(
+                prefs.getString(KEY_S1_MINI_CONTEXT_MODE, S1MiniContextMode.AUTO.id)
+            )
 
             return ModelSettings(
                 earEnabled = prefs.getBoolean(KEY_EAR_ENABLED, true),
@@ -1403,6 +1548,9 @@ data class ModelSettings(
                 gemmaEnabled = gemmaEnabled,
                 formattingEngineEnabled = prefs.getBoolean(KEY_FORMATTING_ENGINE_ENABLED, false),
                 selectedLlmModel = selectedLlm,
+                s1MiniStyling = s1MiniStyling,
+                s1MiniStructure = s1MiniStructure,
+                s1MiniContextMode = s1MiniContextMode,
                 gemmaDisableThinking = resolvedDisableThinking,
                 gemmaAdaptiveThinking = prefs.getBoolean(KEY_GEMMA_ADAPTIVE_THINKING, true),
                 localThinkingEffort = localThinkingEffort,
@@ -1468,6 +1616,10 @@ data class ModelSettings(
                 .putBoolean(KEY_GEMMA_ENABLED, settings.gemmaEnabled)
                 .putBoolean(KEY_FORMATTING_ENGINE_ENABLED, settings.formattingEngineEnabled)
                 .putString(KEY_SELECTED_LLM_MODEL, settings.selectedLlmModel.id)
+                .putString(KEY_S1_MINI_STYLING, settings.s1MiniStyling.id)
+                .putString(KEY_S1_MINI_STRUCTURE, settings.s1MiniStructure.id)
+                .putString(KEY_S1_MINI_CONTEXT_MODE, settings.s1MiniContextMode.id)
+                .putBoolean(KEY_S1_MINI_DEFAULT_MIGRATED, true)
                 .putBoolean(KEY_GEMMA_DISABLE_THINKING, settings.gemmaDisableThinking)
                 .putBoolean(KEY_GEMMA_ADAPTIVE_THINKING, settings.gemmaAdaptiveThinking)
                 .putString(KEY_LOCAL_THINKING_EFFORT, settings.localThinkingEffort.id)
@@ -1559,6 +1711,7 @@ object DesertAntModelStorage {
         DesertAntModel.EAR to "v0.2.0",
         DesertAntModel.PUNCT to "v1.0.0",
         DesertAntModel.MINILM_V2 to "v1.0.0",
+        DesertAntModel.S1_MINI to "v1.0.0",
         DesertAntModel.GEMMA_4_E2B to "v1.0.0",
         DesertAntModel.NEMOTRON_3_5_INT8 to "v1.0.0",
         DesertAntModel.PARAKEET_ULTRA to "v1.0.0"
