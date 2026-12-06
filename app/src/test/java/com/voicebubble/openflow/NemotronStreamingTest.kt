@@ -394,24 +394,28 @@ class NemotronStreamingTest {
             )
 
             // Deleting partial 80ms leaves 160ms, 560ms, and shared core untouched
+            val v0 = DesertAntModelStorage.storageVersion.value
             val freedPartial = DesertAntModelStorage.deleteNemotronChunkInDir(
                 modelRoot,
                 revisionDir,
                 NemotronChunkSize.MS_80
             )
             assertEquals(750L, freedPartial)
+            assertTrue(DesertAntModelStorage.storageVersion.value > v0)
             assertFalse(enc80Part.exists())
             assertTrue(enc160.exists())
             assertTrue(enc560.exists())
             assertTrue(decoderFile.exists() && joinerFile.exists() && tokensFile.exists())
 
             // Deleting read-only 160ms deletes its encoder and strips only its stamp while keeping 560ms + core
+            val v1 = DesertAntModelStorage.storageVersion.value
             val freed160 = DesertAntModelStorage.deleteNemotronChunkInDir(
                 modelRoot,
                 revisionDir,
                 NemotronChunkSize.MS_160
             )
             assertEquals(3_000L, freed160)
+            assertTrue(DesertAntModelStorage.storageVersion.value > v1)
             assertFalse(enc160.exists())
             assertTrue(enc560.exists())
             assertTrue(decoderFile.exists())
@@ -422,12 +426,14 @@ class NemotronStreamingTest {
             // Deleting the last remaining chunk window (560ms) cleans up the entire Nemotron root including shared core
             val stampSizeBeforeLastDelete = verifiedFile.length()
             assertTrue(stampSizeBeforeLastDelete > 0L)
+            val v2 = DesertAntModelStorage.storageVersion.value
             val freedLast = DesertAntModelStorage.deleteNemotronChunkInDir(
                 modelRoot,
                 revisionDir,
                 NemotronChunkSize.MS_560
             )
             assertEquals(4_000L + 1_700L + stampSizeBeforeLastDelete, freedLast)
+            assertTrue(DesertAntModelStorage.storageVersion.value > v2)
             assertFalse("Entire model root must be deleted once last chunk window is removed", modelRoot.exists())
         } finally {
             tempRoot.deleteRecursively()

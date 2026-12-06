@@ -33,12 +33,15 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.google.accompanist.permissions.*
 import com.voicebubble.openflow.core.accessibility.TextInjectionAccessibilityService
@@ -52,7 +55,6 @@ import com.voicebubble.openflow.ui.onboarding.OnboardingScreen
 import com.voicebubble.openflow.ui.settings.DeveloperModeSection
 import com.voicebubble.openflow.ui.settings.DictationChunkingSettingsSection
 import com.voicebubble.openflow.ui.settings.SpeechRecognitionSettingsSection
-import com.voicebubble.openflow.ui.settings.triggerNemotronChunkSelection
 import com.voicebubble.openflow.ui.theme.OpenFlowTheme
 
 class MainActivity : ComponentActivity() {
@@ -77,7 +79,6 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
             val context = LocalContext.current
-            val coroutineScope = rememberCoroutineScope()
             val prefs = remember { getSharedPreferences("openflow_settings", Context.MODE_PRIVATE) }
 
             var modelSettings by remember { mutableStateOf(ModelSettings()) }
@@ -377,7 +378,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
 
-                            Spacer(modifier = Modifier.height(24.dp))
+                            Spacer(modifier = Modifier.height(16.dp))
 
                             SpeechRecognitionSettingsSection(
                                 settings = modelSettings,
@@ -386,237 +387,315 @@ class MainActivity : ComponentActivity() {
                                 }
                             )
 
-                            Spacer(modifier = Modifier.height(24.dp))
+                            Spacer(modifier = Modifier.height(16.dp))
 
                             DictationChunkingSettingsSection(
                                 earEnabled = modelSettings.earEnabled,
                                 isNemotronLiveMode = modelSettings.nemotronLiveModeEnabled,
-                                nemotronChunkSize = modelSettings.nemotronChunkSize,
-                                onSelectNemotronChunkSize = { targetChunk ->
-                                    triggerNemotronChunkSelection(
-                                        context = context,
-                                        scope = coroutineScope,
-                                        settings = modelSettings,
-                                        targetChunk = targetChunk,
-                                        persistAndReload = { updated ->
-                                            ModelSettings.save(context, updated)
-                                            modelSettings = updated
-                                            SmartPipeline.getInstance(context).reloadSettingsAsync(updated)
-                                        },
-                                        onDownloadCompleted = {
-                                            val latest = ModelSettings.load(context)
-                                            modelSettings = latest
-                                            SmartPipeline.getInstance(context).reloadSettingsAsync(latest)
-                                        }
-                                    )
-                                }
+                                nemotronChunkSize = modelSettings.nemotronChunkSize
                             )
-
-                            Spacer(modifier = Modifier.height(24.dp))
-
-                            Text(
-                                "Floating Bubble Settings",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = if (isBubbleServiceRunning) {
-                                    "● Floating Bubble Service is active in background"
-                                } else {
-                                    "○ Floating Bubble Service is stopped"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isBubbleServiceRunning) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(
-                                    checked = showOnlyOnInputs,
-                                    onCheckedChange = {
-                                        showOnlyOnInputs = it
-                                        prefs.edit()
-                                            .putBoolean(FloatingBubbleService.KEY_SHOW_ONLY_ON_INPUTS, it)
-                                            .putBoolean(FloatingBubbleService.LEGACY_KEY_SHOW_ONLY_ON_INPUTS, it)
-                                            .apply()
-                                        if (isBubbleServiceRunning) {
-                                            startOrRefreshBubbleService()
-                                        }
-                                    }
-                                )
-                                Text(
-                                    "Only show bubble when keyboard is on screen",
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                            }
-                            if (showOnlyOnInputs && !isAccessibilityConnected) {
-                                Text(
-                                    text = "Tip: Enable Accessibility Service above for keyboard detection and auto-paste.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 12.dp, bottom = 4.dp)
-                                )
-                            }
-                            if (showOnlyOnInputs) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                val delaySecondsFormatted = if (disappearDelayMs == 0L) {
-                                    "Instant (0.0s)"
-                                } else {
-                                    String.format(java.util.Locale.US, "%.2fs (%d ms)", disappearDelayMs / 1000.0, disappearDelayMs)
-                                }
-                                Text(
-                                    text = "Hide delay after keyboard closes: $delaySecondsFormatted",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    modifier = Modifier.padding(start = 12.dp)
-                                )
-                                Slider(
-                                    value = disappearDelayMs.toFloat(),
-                                    onValueChange = { raw ->
-                                        val snapped = ((raw / 250f).toInt() * 250L).coerceIn(0L, 5_000L)
-                                        disappearDelayMs = snapped
-                                    },
-                                    onValueChangeFinished = {
-                                        prefs.edit()
-                                            .putLong(FloatingBubbleService.KEY_BUBBLE_DISAPPEAR_DELAY_MS, disappearDelayMs)
-                                            .apply()
-                                        if (isBubbleServiceRunning) {
-                                            startOrRefreshBubbleService()
-                                        }
-                                    },
-                                    valueRange = 0f..5_000f,
-                                    steps = 19,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp)
-                                )
-                            }
-
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(
-                                    checked = hapticFeedback,
-                                    onCheckedChange = {
-                                        hapticFeedback = it
-                                        prefs.edit().putBoolean("haptic_feedback", it).apply()
-                                        if (isBubbleServiceRunning) {
-                                            startOrRefreshBubbleService()
-                                        }
-                                    }
-                                )
-                                Text(
-                                    "Haptic feedback (vibration)",
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                            }
-
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(
-                                    checked = autoStartBubble,
-                                    onCheckedChange = {
-                                        autoStartBubble = it
-                                        FloatingBubbleService.setAutoStartEnabled(context, it)
-                                    }
-                                )
-                                Text(
-                                    "Auto-start on boot & restart after crash",
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                            }
 
                             Spacer(modifier = Modifier.height(16.dp))
-                            Text(
-                                "Bubble Size: ${bubbleSize.toInt()} dp",
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(16.dp)
-                            ) {
-                                Slider(
-                                    value = bubbleSize,
-                                    onValueChange = { bubbleSize = it },
-                                    onValueChangeFinished = {
-                                        prefs.edit().putFloat("bubble_size", bubbleSize).apply()
-                                        if (isBubbleServiceRunning) {
-                                            startOrRefreshBubbleService()
-                                        }
-                                    },
-                                    valueRange = 36f..80f,
-                                    steps = 10,
-                                    modifier = Modifier.weight(1f)
-                                )
-
-                                Box(
-                                    modifier = Modifier.size(80.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    BubbleSizePreview(bubbleSize = bubbleSize)
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(24.dp))
-
-                            Row(
+                            Card(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                                )
                             ) {
-                                Button(
-                                    onClick = {
-                                        FloatingBubbleService.setBubbleEnabledByUser(context, false)
-                                        val stopIntent = Intent(context, FloatingBubbleService::class.java).apply {
-                                            action = FloatingBubbleService.ACTION_EXPLICIT_STOP
-                                        }
-                                        try {
-                                            context.startService(stopIntent)
-                                        } catch (_: Throwable) {
-                                        }
-                                        context.stopService(Intent(context, FloatingBubbleService::class.java))
-                                    },
-                                    enabled = isBubbleServiceRunning,
-                                    modifier = Modifier.weight(1f),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.error
-                                    )
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text("Stop Bubble")
-                                }
-
-                                Button(
-                                    onClick = {
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-                                            !Settings.canDrawOverlays(context)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Floating Bubble",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (isBubbleServiceRunning) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surface
+                                            }
                                         ) {
-                                            android.widget.Toast.makeText(
-                                                context,
-                                                "Please grant Overlay Permission first!",
-                                                android.widget.Toast.LENGTH_LONG
-                                            ).show()
-                                            return@Button
+                                            Text(
+                                                text = if (isBubbleServiceRunning) "Running" else "Stopped",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isBubbleServiceRunning) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
                                         }
-                                        if (!micPermissionState.status.isGranted) {
-                                            android.widget.Toast.makeText(
-                                                context,
-                                                "Please grant Microphone Permission first!",
-                                                android.widget.Toast.LENGTH_LONG
-                                            ).show()
-                                            return@Button
+                                    }
+
+                                    HorizontalDivider()
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                val updated = !showOnlyOnInputs
+                                                showOnlyOnInputs = updated
+                                                prefs.edit()
+                                                    .putBoolean(FloatingBubbleService.KEY_SHOW_ONLY_ON_INPUTS, updated)
+                                                    .putBoolean(FloatingBubbleService.LEGACY_KEY_SHOW_ONLY_ON_INPUTS, updated)
+                                                    .apply()
+                                                if (isBubbleServiceRunning) {
+                                                    startOrRefreshBubbleService()
+                                                }
+                                            }
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "Only show when keyboard is open",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 12.dp)
+                                        )
+                                        Switch(
+                                            checked = showOnlyOnInputs,
+                                            onCheckedChange = {
+                                                showOnlyOnInputs = it
+                                                prefs.edit()
+                                                    .putBoolean(FloatingBubbleService.KEY_SHOW_ONLY_ON_INPUTS, it)
+                                                    .putBoolean(FloatingBubbleService.LEGACY_KEY_SHOW_ONLY_ON_INPUTS, it)
+                                                    .apply()
+                                                if (isBubbleServiceRunning) {
+                                                    startOrRefreshBubbleService()
+                                                }
+                                            }
+                                        )
+                                    }
+                                    if (showOnlyOnInputs && !isAccessibilityConnected) {
+                                        Text(
+                                            text = "Tip: Enable Accessibility Service above for keyboard detection and auto-paste.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (showOnlyOnInputs) {
+                                        val delaySecondsFormatted = if (disappearDelayMs == 0L) {
+                                            "Instant (0.0s)"
+                                        } else {
+                                            String.format(java.util.Locale.US, "%.2fs (%d ms)", disappearDelayMs / 1000.0, disappearDelayMs)
                                         }
-                                        startOrRefreshBubbleService()
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(if (isBubbleServiceRunning) "Refresh Bubble" else "Start Bubble")
+                                        Text(
+                                            text = "Hide delay after keyboard closes: $delaySecondsFormatted",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Slider(
+                                            value = disappearDelayMs.toFloat(),
+                                            onValueChange = { raw ->
+                                                val snapped = ((raw / 250f).toInt() * 250L).coerceIn(0L, 5_000L)
+                                                disappearDelayMs = snapped
+                                            },
+                                            onValueChangeFinished = {
+                                                prefs.edit()
+                                                    .putLong(FloatingBubbleService.KEY_BUBBLE_DISAPPEAR_DELAY_MS, disappearDelayMs)
+                                                    .apply()
+                                                if (isBubbleServiceRunning) {
+                                                    startOrRefreshBubbleService()
+                                                }
+                                            },
+                                            valueRange = 0f..5_000f,
+                                            steps = 19,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                val updated = !hapticFeedback
+                                                hapticFeedback = updated
+                                                prefs.edit().putBoolean("haptic_feedback", updated).apply()
+                                                if (isBubbleServiceRunning) {
+                                                    startOrRefreshBubbleService()
+                                                }
+                                            }
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 12.dp)
+                                        ) {
+                                            Text(
+                                                text = "Haptic feedback",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "Vibrate when starting or stopping",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Switch(
+                                            checked = hapticFeedback,
+                                            onCheckedChange = {
+                                                hapticFeedback = it
+                                                prefs.edit().putBoolean("haptic_feedback", it).apply()
+                                                if (isBubbleServiceRunning) {
+                                                    startOrRefreshBubbleService()
+                                                }
+                                            }
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                val updated = !autoStartBubble
+                                                autoStartBubble = updated
+                                                FloatingBubbleService.setAutoStartEnabled(context, updated)
+                                            }
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 12.dp)
+                                        ) {
+                                            Text(
+                                                text = "Auto-start on boot",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "Restart automatically after reboot or crash",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Switch(
+                                            checked = autoStartBubble,
+                                            onCheckedChange = {
+                                                autoStartBubble = it
+                                                FloatingBubbleService.setAutoStartEnabled(context, it)
+                                            }
+                                        )
+                                    }
+
+                                    Text(
+                                        text = "Bubble Size: ${bubbleSize.toInt()} dp",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                    ) {
+                                        Slider(
+                                            value = bubbleSize,
+                                            onValueChange = { bubbleSize = it },
+                                            onValueChangeFinished = {
+                                                prefs.edit().putFloat("bubble_size", bubbleSize).apply()
+                                                if (isBubbleServiceRunning) {
+                                                    startOrRefreshBubbleService()
+                                                }
+                                            },
+                                            valueRange = 36f..80f,
+                                            steps = 10,
+                                            modifier = Modifier.weight(1f)
+                                        )
+
+                                        Box(
+                                            modifier = Modifier.size(80.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            BubbleSizePreview(bubbleSize = bubbleSize)
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                FloatingBubbleService.setBubbleEnabledByUser(context, false)
+                                                val stopIntent = Intent(context, FloatingBubbleService::class.java).apply {
+                                                    action = FloatingBubbleService.ACTION_EXPLICIT_STOP
+                                                }
+                                                try {
+                                                    context.startService(stopIntent)
+                                                } catch (_: Throwable) {
+                                                }
+                                                context.stopService(Intent(context, FloatingBubbleService::class.java))
+                                            },
+                                            enabled = isBubbleServiceRunning,
+                                            modifier = Modifier.weight(1f),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = MaterialTheme.colorScheme.error
+                                            )
+                                        ) {
+                                            Text("Stop Bubble")
+                                        }
+
+                                        Button(
+                                            onClick = {
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                                                    !Settings.canDrawOverlays(context)
+                                                ) {
+                                                    android.widget.Toast.makeText(
+                                                        context,
+                                                        "Please grant Overlay Permission first!",
+                                                        android.widget.Toast.LENGTH_LONG
+                                                    ).show()
+                                                    return@Button
+                                                }
+                                                if (!micPermissionState.status.isGranted) {
+                                                    android.widget.Toast.makeText(
+                                                        context,
+                                                        "Please grant Microphone Permission first!",
+                                                        android.widget.Toast.LENGTH_LONG
+                                                    ).show()
+                                                    return@Button
+                                                }
+                                                startOrRefreshBubbleService()
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(if (isBubbleServiceRunning) "Refresh Bubble" else "Start Bubble")
+                                        }
+                                    }
                                 }
                             }
 
                             if (isDeveloperModeUnlocked) {
-                                Spacer(modifier = Modifier.height(24.dp))
+                                Spacer(modifier = Modifier.height(16.dp))
                                 DeveloperModeSection(
                                     onHideDeveloperMode = {}
                                 )

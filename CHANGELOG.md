@@ -2,6 +2,21 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.28.0] - 2026-12-06
+
+### Fixed & Improved
+- **Fixed Dark-Mode UI Contrast & Layout Bugs (`SpeechRecognitionSettingsSection`):**
+  - Replaced hardcoded light-mode green and amber status colors (`In RAM`, `Bypassed`, status chips, active status dot, unused storage indicator) with theme-luminance-adaptive colors so dark-mode status badges and labels remain high-contrast and legible.
+  - Prevented badge mid-word wrapping (`CapabilityBadge` now enforces `maxLines = 1, softWrap = false`, title uses ellipsis with weight constraint, and the experimental engine badge/label is shortened to **`Beta`**).
+  - Replaced long clipped model titles in **Model Storage** (`Nemotron 3.5 Live (IN...`) with crisp short labels (`model.shortLabel`) across downloaded and not-downloaded lists.
+- **Fixed Stale Chunk Cache Indicator & Removed Duplicate Chunk Selector (`ModelSettings`, `SpeechRecognitionSettingsSection`, `DictationChunkingSettingsSection`, `MainActivity`):**
+  - Added a reactive `DesertAntModelStorage.storageVersion` `StateFlow<Int>` updated automatically whenever model caches or individual Nemotron chunk windows are written or deleted on disk so UI status never goes stale after deleting chunk encoders in **Model Storage**.
+  - Removed the duplicate streaming chunk window picker from **Dictation Chunking**, keeping chunk window selection in a single canonical **Chunk Window** bar under **Recognition Engine**.
+- **Simplified & Unified Settings UI (`SpeechRecognitionSettingsSection`, `DictationChunkingSettingsSection`, `MainActivity`):**
+  - Replaced the 2-row 5-chip Nemotron chunk selector with a compact single-row 5-segment horizontal pill bar (`80ms | 160ms | 320ms | 560ms | 1120ms`) with subtle cached indicators.
+  - Removed redundant Nemotron engine header pills and duplicate status lines inside **Recognition Engine**, and collapsed **Idle Unload Timer** behind a compact expandable chip in the status card.
+  - Unified **Dictation Chunking** and **Floating Bubble** into Material 3 `surfaceVariant` cards with clean `Switch` rows and tighter vertical section spacing.
+
 ## [2.27.0] - 2026-12-06
 
 ### Removed & Changed

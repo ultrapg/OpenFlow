@@ -97,6 +97,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -144,6 +145,7 @@ fun SpeechRecognitionSettingsSection(
     val smartPipeline = remember { SmartPipeline.getInstance(context) }
     val downloadState by ModelDownloadManager.sessionState.collectAsState()
     val pipelineStatus by smartPipeline.pipelineStatus.collectAsState()
+    val storageVersion by DesertAntModelStorage.storageVersion.collectAsState()
 
     var storageRefreshTick by remember { mutableIntStateOf(0) }
     var newVocabInput by remember { mutableStateOf("") }
@@ -164,6 +166,7 @@ fun SpeechRecognitionSettingsSection(
     LaunchedEffect(
         settings,
         storageRefreshTick,
+        storageVersion,
         downloadState.isRunning,
         downloadState.isCompleted,
         downloadState.pendingAutoEnableModels,
@@ -538,10 +541,10 @@ fun SpeechRecognitionSettingsSection(
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "Speech Recognition & AI Pipeline",
+            text = "Speech & AI",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground
@@ -595,11 +598,14 @@ fun SpeechRecognitionSettingsSection(
                                     Text(
                                         text = if (isNemotronSelected) "Nemotron 3.5 Live" else "Voz + Ear",
                                         style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                     if (isNemotronSelected) {
                                         CapabilityBadge(
-                                            text = "EXPERIMENTAL",
+                                            text = "Beta",
                                             emphasized = true
                                         )
                                     } else {
@@ -654,7 +660,7 @@ fun SpeechRecognitionSettingsSection(
                             text = {
                                 Column {
                                     Text(
-                                        text = "Nemotron 3.5 Live (Experimental)",
+                                        text = "Nemotron 3.5 Live (Beta)",
                                         fontWeight = if (isNemotronSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
@@ -677,7 +683,6 @@ fun SpeechRecognitionSettingsSection(
                 HorizontalDivider()
 
                 if (isNemotronSelected) {
-                    val nemotronLoadState = pipelineStatus.modelStates[DesertAntModel.NEMOTRON_3_5_INT8]
                     val nemotronDownloadState = if (downloadState.activeModel == DesertAntModel.NEMOTRON_3_5_INT8 &&
                         (downloadState.isRunning || downloadState.isPaused)
                     ) {
@@ -688,37 +693,6 @@ fun SpeechRecognitionSettingsSection(
                     val nemotronDownloaded = downloadedStatusMap[DesertAntModel.NEMOTRON_3_5_INT8] == true
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "Nemotron 3.5 INT8 (${activeNemotronChunkDisplay.shortLabel} • ${DesertAntModel.NEMOTRON_3_5_INT8.sizeMb} MB)",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium
-                        )
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            CapabilityBadge(text = "CPU ONNX", emphasized = true)
-                            CapabilityBadge(text = "${activeNemotronChunkDisplay.shortLabel} Chunks")
-                            CapabilityBadge(text = "AI Formatting")
-                            CapabilityBadge(text = "Pastes on Stop")
-                        }
-                        if (nemotronLoadState != null) {
-                            val statusColor = when (nemotronLoadState) {
-                                ModelLoadState.LOADED -> Color(0xFF2E7D32)
-                                ModelLoadState.ACTIVE -> MaterialTheme.colorScheme.primary
-                                ModelLoadState.LOADING -> Color(0xFFEF6C00)
-                                ModelLoadState.ERROR -> MaterialTheme.colorScheme.error
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                            Text(
-                                text = "Status: ${nemotronLoadState.label}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = statusColor
-                            )
-                        }
-
                         NemotronChunkSizeSelector(
                             selectedChunkSize = settings.nemotronChunkSize,
                             cachedChunks = cachedNemotronChunks,
@@ -1080,7 +1054,7 @@ fun SpeechRecognitionSettingsSection(
                             )
                         } else {
                             val dotColor = when {
-                                pipelineStatus.isReady -> Color(0xFF2E7D32)
+                                pipelineStatus.isReady -> statusGreenText()
                                 pipelineStatus.phase == PipelinePhase.ERROR -> MaterialTheme.colorScheme.error
                                 else -> MaterialTheme.colorScheme.outline
                             }
@@ -1167,73 +1141,87 @@ fun SpeechRecognitionSettingsSection(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.15f))
 
+                var idleTimerExpanded by rememberSaveable { mutableStateOf(false) }
+                val activeDiskGb = String.format(Locale.US, "%.2f GB", settings.activeDiskFootprintMb / 1024.0)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Default.Storage,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(15.dp),
                             tint = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        val activeDiskGb = String.format(Locale.US, "%.2f GB", settings.activeDiskFootprintMb / 1024.0)
                         Text(
-                            text = "Active Disk: $activeDiskGb ($downloadedCount downloaded)",
+                            text = "Disk: $activeDiskGb ($downloadedCount cached)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Memory,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Idle unload: ${ModelSettings.autoUnloadChipLabel(settings.modelAutoUnloadMinutes)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { idleTimerExpanded = !idleTimerExpanded }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Memory,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "Idle: ${ModelSettings.autoUnloadChipLabel(settings.modelAutoUnloadMinutes)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Icon(
+                                imageVector = if (idleTimerExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (idleTimerExpanded) "Hide idle unload timer" else "Configure idle unload timer",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
                     }
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.15f))
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Idle Unload Timer",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                    Text(
-                        text = settings.autoUnloadSummary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
-                    )
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        ModelSettings.AUTO_UNLOAD_OPTIONS_MINUTES.forEach { minutes ->
-                            val selected = settings.modelAutoUnloadMinutes == minutes
-                            FilterChip(
-                                selected = selected,
-                                onClick = {
-                                    if (!selected) {
-                                        persistAndReload(settings.copy(modelAutoUnloadMinutes = minutes))
+                AnimatedVisibility(visible = idleTimerExpanded) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = settings.autoUnloadSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            ModelSettings.AUTO_UNLOAD_OPTIONS_MINUTES.forEach { minutes ->
+                                val selected = settings.modelAutoUnloadMinutes == minutes
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        if (!selected) {
+                                            persistAndReload(settings.copy(modelAutoUnloadMinutes = minutes))
+                                        }
+                                    },
+                                    label = {
+                                        Text(ModelSettings.autoUnloadChipLabel(minutes))
                                     }
-                                },
-                                label = {
-                                    Text(ModelSettings.autoUnloadChipLabel(minutes))
-                                }
-                            )
+                                )
+                            }
                         }
                     }
                 }
@@ -2406,7 +2394,7 @@ fun SpeechRecognitionSettingsSection(
                                     modifier = Modifier
                                         .weight(reclaimableBytes.toFloat().coerceAtLeast(1f))
                                         .height(8.dp)
-                                        .background(Color(0xFFEF6C00))
+                                        .background(statusAmberText())
                                 )
                             }
                         }
@@ -2439,12 +2427,12 @@ fun SpeechRecognitionSettingsSection(
                                     modifier = Modifier
                                         .size(8.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xFFEF6C00))
+                                        .background(statusAmberText())
                                 )
                                 Text(
                                     text = "Unused: ${formatStorageBytesLabel(reclaimableBytes)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (reclaimableBytes > 0L) Color(0xFFEF6C00) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (reclaimableBytes > 0L) statusAmberText() else MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontWeight = if (reclaimableBytes > 0L) FontWeight.SemiBold else FontWeight.Normal
                                 )
                             }
@@ -2517,8 +2505,8 @@ fun SpeechRecognitionSettingsSection(
                     val (badgeText, badgeBg, badgeFg) = when {
                         loadState == ModelLoadState.LOADED || loadState == ModelLoadState.ACTIVE -> Triple(
                             "In RAM",
-                            Color(0xFF2E7D32).copy(alpha = 0.14f),
-                            Color(0xFF1B5E20)
+                            statusGreenBg(),
+                            statusGreenText()
                         )
                         isLocallyRequired -> Triple(
                             "Required",
@@ -2527,8 +2515,8 @@ fun SpeechRecognitionSettingsSection(
                         )
                         isBypassedByAi || (settings.nemotronLiveModeEnabled && model != DesertAntModel.NEMOTRON_3_5_INT8 && !isEnabled) -> Triple(
                             "Bypassed",
-                            Color(0xFFEF6C00).copy(alpha = 0.14f),
-                            Color(0xFFE65100)
+                            statusAmberBg(),
+                            statusAmberText()
                         )
                         isEnabled && (isDownloaded || (model == DesertAntModel.NEMOTRON_3_5_INT8 && cachedOrPartialChunks.isNotEmpty())) -> Triple(
                             "Active",
@@ -2594,7 +2582,7 @@ fun SpeechRecognitionSettingsSection(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = model.displayName,
+                                        text = model.shortLabel,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -2895,9 +2883,14 @@ fun SpeechRecognitionSettingsSection(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = model.displayName,
+                                        text = model.shortLabel,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 8.dp)
                                     )
                                     Text(
                                         text = expectedLabel,
@@ -2936,9 +2929,9 @@ private fun ModelStatusChip(
 ) {
     val (bgColor, textColor, dotColor) = when (state) {
         ModelLoadState.LOADED -> Triple(
-            Color(0xFF1B5E20).copy(alpha = 0.16f),
-            Color(0xFF2E7D32),
-            Color(0xFF2E7D32)
+            statusGreenBg(),
+            statusGreenText(),
+            statusGreenText()
         )
         ModelLoadState.REMOTE -> Triple(
             MaterialTheme.colorScheme.secondaryContainer,
@@ -2951,9 +2944,9 @@ private fun ModelStatusChip(
             MaterialTheme.colorScheme.primary
         )
         ModelLoadState.LOADING -> Triple(
-            Color(0xFFE65100).copy(alpha = 0.16f),
-            Color(0xFFEF6C00),
-            Color(0xFFEF6C00)
+            statusAmberBg(),
+            statusAmberText(),
+            statusAmberText()
         )
         ModelLoadState.STANDBY -> Triple(
             MaterialTheme.colorScheme.surface.copy(alpha = 0.70f),
@@ -3045,9 +3038,9 @@ private fun ModelToggleItem(
                 )
                 if (loadState != null) {
                     val statusColor = when (loadState) {
-                        ModelLoadState.LOADED -> Color(0xFF2E7D32)
+                        ModelLoadState.LOADED -> statusGreenText()
                         ModelLoadState.ACTIVE -> MaterialTheme.colorScheme.primary
-                        ModelLoadState.LOADING -> Color(0xFFEF6C00)
+                        ModelLoadState.LOADING -> statusAmberText()
                         ModelLoadState.ERROR -> MaterialTheme.colorScheme.error
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
@@ -3100,6 +3093,8 @@ private fun CapabilityBadge(
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
             },
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
     }
@@ -3706,7 +3701,6 @@ internal fun triggerNemotronChunkSelection(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NemotronChunkSizeSelector(
     selectedChunkSize: NemotronChunkSize,
@@ -3724,39 +3718,102 @@ internal fun NemotronChunkSizeSelector(
     val displayChunk = activeDownloadingChunk ?: selectedChunkSize
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = "Streaming Chunk Window",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold
-        )
-        FlowRow(
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Chunk Window",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (cachedChunks.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(statusGreenText())
+                    )
+                    Text(
+                        text = "Cached",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             NemotronChunkSize.entries.forEach { chunk ->
                 val isSelected = displayChunk == chunk
                 val isCached = chunk in cachedChunks
-                FilterChip(
-                    selected = isSelected,
-                    onClick = { onSelectChunk(chunk) },
-                    label = { Text(chunk.shortLabel) },
-                    leadingIcon = if (isCached) {
-                        {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = "Downloaded",
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelectChunk(chunk) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primaryContainer
                     } else {
-                        null
+                        MaterialTheme.colorScheme.surface
+                    },
+                    border = BorderStroke(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp, horizontal = 2.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isCached) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isSelected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            statusGreenText()
+                                        }
+                                    )
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                        }
+                        Text(
+                            text = chunk.shortLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
-                )
+                }
             }
         }
         Text(
-            text = "${displayChunk.shortLabel} · ${displayChunk.summary}. Decoder & joiner are shared (~627 MB per uncached encoder).",
+            text = "${displayChunk.shortLabel} · ${displayChunk.summary} (~627 MB uncached)",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -3830,6 +3887,38 @@ private fun AiFormatterModeCard(
         }
     }
 }
+
+@Composable
+private fun statusGreenText(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
+        Color(0xFF81C784)
+    } else {
+        Color(0xFF1B5E20)
+    }
+
+@Composable
+private fun statusGreenBg(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
+        Color(0xFF1B5E20).copy(alpha = 0.45f)
+    } else {
+        Color(0xFF2E7D32).copy(alpha = 0.14f)
+    }
+
+@Composable
+private fun statusAmberText(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
+        Color(0xFFFFB74D)
+    } else {
+        Color(0xFFE65100)
+    }
+
+@Composable
+private fun statusAmberBg(): Color =
+    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
+        Color(0xFFE65100).copy(alpha = 0.28f)
+    } else {
+        Color(0xFFEF6C00).copy(alpha = 0.14f)
+    }
 
 private fun formatStorageBytesLabel(bytes: Long): String {
     if (bytes <= 0L) return "0 MB"

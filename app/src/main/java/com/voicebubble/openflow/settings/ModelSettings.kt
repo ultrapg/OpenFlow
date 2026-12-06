@@ -21,6 +21,9 @@ import ai.desertant.voz.Voz
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.File
@@ -1215,6 +1218,13 @@ object DesertAntModelStorage {
     // so repeated per-chunk / per-UI checks avoid redundant disk stat() syscalls when nothing on disk changed.
     private val directoryCompleteCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
 
+    private val _storageVersion = MutableStateFlow(0)
+    val storageVersion: StateFlow<Int> = _storageVersion.asStateFlow()
+
+    internal fun notifyStorageChanged() {
+        _storageVersion.value = _storageVersion.value + 1
+    }
+
     @Volatile
     private var bundledExtractionChecked = false
 
@@ -1563,6 +1573,7 @@ object DesertAntModelStorage {
             File(targetDir, VERIFIED_STAMP_FILE).writeText(stampLines.joinToString("\n") + "\n")
         }
         invalidateDirectoryCache(targetDir)
+        notifyStorageChanged()
     }
 
     private fun artifactStampLine(file: File, artifact: ModelFileArtifact): String {
@@ -1657,7 +1668,11 @@ object DesertAntModelStorage {
         if (extraCacheDir != null) {
             forceDelete(extraCacheDir)
         }
-        return primaryDeleted && !targetDir.exists()
+        val deleted = primaryDeleted && !targetDir.exists()
+        if (deleted) {
+            notifyStorageChanged()
+        }
+        return deleted
     }
 
     /**
@@ -1800,6 +1815,9 @@ object DesertAntModelStorage {
             }
         }
         invalidateDirectoryCache(revisionDir)
+        if (freedBytes > 0L) {
+            notifyStorageChanged()
+        }
         return freedBytes
     }
 
