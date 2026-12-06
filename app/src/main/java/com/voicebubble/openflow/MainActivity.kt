@@ -52,6 +52,7 @@ import com.voicebubble.openflow.ui.onboarding.OnboardingScreen
 import com.voicebubble.openflow.ui.settings.DeveloperModeSection
 import com.voicebubble.openflow.ui.settings.DictationChunkingSettingsSection
 import com.voicebubble.openflow.ui.settings.SpeechRecognitionSettingsSection
+import com.voicebubble.openflow.ui.settings.triggerNemotronChunkSelection
 import com.voicebubble.openflow.ui.theme.OpenFlowTheme
 
 class MainActivity : ComponentActivity() {
@@ -76,6 +77,7 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
             val context = LocalContext.current
+            val coroutineScope = rememberCoroutineScope()
             val prefs = remember { getSharedPreferences("openflow_settings", Context.MODE_PRIVATE) }
 
             var modelSettings by remember { mutableStateOf(ModelSettings()) }
@@ -388,7 +390,26 @@ class MainActivity : ComponentActivity() {
 
                             DictationChunkingSettingsSection(
                                 earEnabled = modelSettings.earEnabled,
-                                isNemotronLiveMode = modelSettings.nemotronLiveModeEnabled
+                                isNemotronLiveMode = modelSettings.nemotronLiveModeEnabled,
+                                nemotronChunkSize = modelSettings.nemotronChunkSize,
+                                onSelectNemotronChunkSize = { targetChunk ->
+                                    triggerNemotronChunkSelection(
+                                        context = context,
+                                        scope = coroutineScope,
+                                        settings = modelSettings,
+                                        targetChunk = targetChunk,
+                                        persistAndReload = { updated ->
+                                            ModelSettings.save(context, updated)
+                                            modelSettings = updated
+                                            SmartPipeline.getInstance(context).reloadSettingsAsync(updated)
+                                        },
+                                        onDownloadCompleted = {
+                                            val latest = ModelSettings.load(context)
+                                            modelSettings = latest
+                                            SmartPipeline.getInstance(context).reloadSettingsAsync(latest)
+                                        }
+                                    )
+                                }
                             )
 
                             Spacer(modifier = Modifier.height(24.dp))

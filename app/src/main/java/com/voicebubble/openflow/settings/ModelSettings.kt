@@ -95,8 +95,8 @@ enum class DesertAntModel(
     NEMOTRON_3_5_INT8(
         id = "nemotron3_5_int8",
         shortLabel = "Nemotron 3.5",
-        displayName = "Nemotron 3.5 — Live Streaming ASR (INT8, 560ms)",
-        roleSummary = "Experimental • CPU-only ONNX streaming ASR (40 languages, text formatting off)",
+        displayName = "Nemotron 3.5 — Live Streaming ASR (INT8)",
+        roleSummary = "Experimental • CPU-only ONNX streaming ASR (40 languages, configurable chunks, supports AI formatting)",
         sizeMb = 651,
         expectedBytes = 682_215_356L,
         isRequired = false,
@@ -106,6 +106,88 @@ enum class DesertAntModel(
 
     val sizeGbLabel: String
         get() = String.format(Locale.US, "%.2f GB", expectedBytes.toDouble() / (1024.0 * 1024.0 * 1024.0))
+}
+
+/**
+ * Selectable official ONNX INT8 streaming chunk sizes for NVIDIA Nemotron 3.5 ASR Streaming 0.6B.
+ * All 5 variants share the exact same `decoder.int8.onnx`, `joiner.int8.onnx`, and `tokens.txt` files;
+ * only the conformer `encoder` graph swaps per chunk size (preserving `encoder.int8.onnx` for 560ms).
+ */
+enum class NemotronChunkSize(
+    val id: String,
+    val ms: Int,
+    val windowSize: Int,
+    val chunkShift: Int,
+    val encoderFileName: String,
+    val encoderSizeBytes: Long,
+    val encoderSha256: String,
+    val shortLabel: String,
+    val summary: String
+) {
+    MS_80(
+        id = "80ms",
+        ms = 80,
+        windowSize = 17,
+        chunkShift = 8,
+        encoderFileName = "encoder_80ms.int8.onnx",
+        encoderSizeBytes = 657_601_516L,
+        encoderSha256 = "411e1222810f4a4cf0a3704c7609597a12def5b4ad2c7347a24ccd40d895484d",
+        shortLabel = "80ms",
+        summary = "Ultra-low latency streaming"
+    ),
+    MS_160(
+        id = "160ms",
+        ms = 160,
+        windowSize = 25,
+        chunkShift = 16,
+        encoderFileName = "encoder_160ms.int8.onnx",
+        encoderSizeBytes = 657_601_518L,
+        encoderSha256 = "e1b39e5e16bef578a54ed2fba5f031438e000cc36c3ea2ca49d55699d5baebd4",
+        shortLabel = "160ms",
+        summary = "Very fast streaming"
+    ),
+    MS_320(
+        id = "320ms",
+        ms = 320,
+        windowSize = 41,
+        chunkShift = 32,
+        encoderFileName = "encoder_320ms.int8.onnx",
+        encoderSizeBytes = 657_601_518L,
+        encoderSha256 = "f79c3fcc149f268b54b7d5754bdc2ba5c47c16b1fc70d15728a56f6efbf60ca5",
+        shortLabel = "320ms",
+        summary = "Fast & accurate streaming"
+    ),
+    MS_560(
+        id = "560ms",
+        ms = 560,
+        windowSize = 65,
+        chunkShift = 56,
+        encoderFileName = "encoder.int8.onnx",
+        encoderSizeBytes = 657_601_403L,
+        encoderSha256 = "012e9321373af99021415e0b0eb3ec827b4be3153be6f30d9b448fe65e896e68",
+        shortLabel = "560ms",
+        summary = "Balanced speed & accuracy (Default)"
+    ),
+    MS_1120(
+        id = "1120ms",
+        ms = 1120,
+        windowSize = 121,
+        chunkShift = 112,
+        encoderFileName = "encoder_1120ms.int8.onnx",
+        encoderSizeBytes = 657_601_521L,
+        encoderSha256 = "2fff2166acaa535bd969fb223c1f0783d71029f143cb298bc54c2afe85abf772",
+        shortLabel = "1120ms",
+        summary = "Highest accuracy, longer lookahead"
+    );
+
+    val encoderDownloadUrl: String
+        get() = "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-${ms}ms-int8-2026-06-11/resolve/main/encoder.int8.onnx"
+
+    companion object {
+        fun fromId(id: String?): NemotronChunkSize {
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: MS_560
+        }
+    }
 }
 
 /**
@@ -623,6 +705,7 @@ data class ModelSettings(
     val hardwareAccelerator: HardwareAccelerator = HardwareAccelerator.AUTO,
     val modelAutoUnloadMinutes: Int = DEFAULT_MODEL_AUTO_UNLOAD_MINUTES,
     val nemotronLiveModeEnabled: Boolean = false,
+    val nemotronChunkSize: NemotronChunkSize = NemotronChunkSize.MS_560,
     val nemotronAutoLanguage: Boolean = true,
     val nemotronLivePreviewInBubble: Boolean = false
 ) {
@@ -717,7 +800,6 @@ data class ModelSettings(
     /** Concise status badge text for the collapsed AI Post-Processing card header. */
     val aiSectionSummaryLabel: String
         get() = when {
-            nemotronLiveModeEnabled -> "Off (Nemotron Live)"
             isOpenAiApiEnabled -> "API · ${openAiModel.trim()}"
             /* GEMINI_NANO_DISABLED
             isGeminiNanoEnabled -> "Local · ${geminiNanoVariant.shortLabel}"
@@ -748,7 +830,8 @@ data class ModelSettings(
      */
     val activeDiskFootprintMb: Int
         get() = if (nemotronLiveModeEnabled) {
-            DesertAntModel.NEMOTRON_3_5_INT8.sizeMb
+            DesertAntModel.NEMOTRON_3_5_INT8.sizeMb +
+                (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
         } else {
             (if (isRemoteVozActive) 0 else DesertAntModel.VOZ.sizeMb) +
                 (if (earEnabled && !isRemoteEarActive) DesertAntModel.EAR.sizeMb else 0) +
@@ -758,7 +841,7 @@ data class ModelSettings(
 
     /**
      * Estimated peak app RAM in MB based on models that can ever co-reside in RAM:
-     * - Nemotron Live Mode (CPU-only ONNX INT8 560ms, solo, formatting off): 850 MB
+     * - Nemotron Live Mode (CPU-only ONNX INT8, solo): 850 MB (+ local LLM when co-resident/staged)
      * - Local `Voz` (1,187 MB weights + runtime buffers): 1,400 MB (0 MB when [isRemoteVozActive])
      * - Local `Ear` (10 MB weights + runtime buffers): +50 MB (0 MB when [isRemoteEarActive])
      * - Text cleanup stage (strictly mutually exclusive in RAM — `Punct` is never loaded alongside an active LLM):
@@ -768,7 +851,7 @@ data class ModelSettings(
      */
     val estimatedPeakRamMb: Int
         get() = if (nemotronLiveModeEnabled) {
-            850
+            850 + (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
         } else {
             (if (isRemoteVozActive) 0 else 1400) +
                 (if (earEnabled && !isRemoteEarActive) 50 else 0) +
@@ -781,7 +864,8 @@ data class ModelSettings(
         }
 
     fun isModelEnabled(model: DesertAntModel): Boolean = if (nemotronLiveModeEnabled) {
-        model == DesertAntModel.NEMOTRON_3_5_INT8
+        model == DesertAntModel.NEMOTRON_3_5_INT8 ||
+            (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
     } else {
         when (model) {
             DesertAntModel.VOZ -> !isRemoteVozActive
@@ -815,7 +899,10 @@ data class ModelSettings(
         get() = autoUnloadSummary(modelAutoUnloadMinutes)
 
     fun enabledModels(): List<DesertAntModel> = if (nemotronLiveModeEnabled) {
-        listOf(DesertAntModel.NEMOTRON_3_5_INT8)
+        buildList {
+            add(DesertAntModel.NEMOTRON_3_5_INT8)
+            if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
+        }
     } else {
         buildList {
             if (!isRemoteVozActive) add(DesertAntModel.VOZ)
@@ -831,7 +918,12 @@ data class ModelSettings(
      * downloadable local LLM weights.
      */
     fun plannedLocalModels(): List<DesertAntModel> = if (nemotronLiveModeEnabled) {
-        listOf(DesertAntModel.NEMOTRON_3_5_INT8)
+        buildList {
+            add(DesertAntModel.NEMOTRON_3_5_INT8)
+            if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                add(selectedLlmModel.desertAntModel)
+            }
+        }
     } else {
         buildList {
             if (!remoteVozEnabled) add(DesertAntModel.VOZ)
@@ -847,7 +939,11 @@ data class ModelSettings(
      * Estimated peak local RAM (MB) matching [plannedLocalModels] before API credentials are entered.
      */
     fun plannedPeakRamMb(): Int = if (nemotronLiveModeEnabled) {
-        850
+        850 + if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+            selectedLlmModel.estimatedIncrementalRamMb
+        } else {
+            0
+        }
     } else {
         (if (!remoteVozEnabled) 1400 else 0) +
             (if (earEnabled && !remoteEarEnabled) 50 else 0) +
@@ -901,6 +997,7 @@ data class ModelSettings(
         const val KEY_HARDWARE_ACCELERATOR = "hardware_accelerator"
         const val KEY_MODEL_AUTO_UNLOAD_MINUTES = "model_auto_unload_minutes"
         const val KEY_NEMOTRON_LIVE_MODE_ENABLED = "nemotron_live_mode_enabled"
+        const val KEY_NEMOTRON_CHUNK_SIZE = "nemotron_chunk_size"
         const val KEY_NEMOTRON_AUTO_LANGUAGE = "nemotron_auto_language"
         const val KEY_NEMOTRON_LIVE_PREVIEW_IN_BUBBLE = "nemotron_live_preview_in_bubble"
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
@@ -1096,6 +1193,9 @@ data class ModelSettings(
                 hardwareAccelerator = accel,
                 modelAutoUnloadMinutes = autoUnloadMinutes,
                 nemotronLiveModeEnabled = prefs.getBoolean(KEY_NEMOTRON_LIVE_MODE_ENABLED, false),
+                nemotronChunkSize = NemotronChunkSize.fromId(
+                    prefs.getString(KEY_NEMOTRON_CHUNK_SIZE, NemotronChunkSize.MS_560.id)
+                ),
                 nemotronAutoLanguage = prefs.getBoolean(KEY_NEMOTRON_AUTO_LANGUAGE, true),
                 nemotronLivePreviewInBubble = prefs.getBoolean(KEY_NEMOTRON_LIVE_PREVIEW_IN_BUBBLE, false)
             )
@@ -1158,6 +1258,7 @@ data class ModelSettings(
                 .putString(KEY_HARDWARE_ACCELERATOR, settings.hardwareAccelerator.id)
                 .putInt(KEY_MODEL_AUTO_UNLOAD_MINUTES, validAutoUnload)
                 .putBoolean(KEY_NEMOTRON_LIVE_MODE_ENABLED, settings.nemotronLiveModeEnabled)
+                .putString(KEY_NEMOTRON_CHUNK_SIZE, settings.nemotronChunkSize.id)
                 .putBoolean(KEY_NEMOTRON_AUTO_LANGUAGE, settings.nemotronAutoLanguage)
                 .putBoolean(KEY_NEMOTRON_LIVE_PREVIEW_IN_BUBBLE, settings.nemotronLivePreviewInBubble)
                 .apply()
@@ -1361,6 +1462,51 @@ object DesertAntModelStorage {
         }
     }
 
+    private fun invalidateDirectoryCache(targetDir: File) {
+        val prefix = targetDir.absolutePath
+        directoryCompleteCache.keys.removeAll { it == prefix || it.startsWith("$prefix|") }
+    }
+
+    /**
+     * Checks whether a specific Nemotron chunk size variant (sharing decoder, joiner, and tokens
+     * in the same revision directory) is completely present on disk.
+     */
+    fun isNemotronChunkDownloaded(context: Context, chunkSize: NemotronChunkSize): Boolean {
+        val appContext = context.applicationContext
+        ensureBundledModelsExtracted(appContext)
+        return try {
+            val revision = modelRevision(DesertAntModel.NEMOTRON_3_5_INT8)
+            val targetDir = File(modelCacheRoot(appContext, DesertAntModel.NEMOTRON_3_5_INT8), revision)
+            isModelDirectoryComplete(targetDir, ModelDownloadManager.artifactsForNemotron(chunkSize))
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Checks whether a specific Nemotron chunk size variant is both present on disk and SHA-256 verified.
+     */
+    fun isNemotronChunkVerified(context: Context, chunkSize: NemotronChunkSize): Boolean {
+        val appContext = context.applicationContext
+        ensureBundledModelsExtracted(appContext)
+        return try {
+            val revision = modelRevision(DesertAntModel.NEMOTRON_3_5_INT8)
+            val targetDir = File(modelCacheRoot(appContext, DesertAntModel.NEMOTRON_3_5_INT8), revision)
+            areAllArtifactsVerified(targetDir, ModelDownloadManager.artifactsForNemotron(chunkSize))
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Returns all Nemotron streaming chunk variants completely cached on disk.
+     */
+    fun downloadedNemotronChunks(context: Context): Set<NemotronChunkSize> {
+        return NemotronChunkSize.entries.filterTo(LinkedHashSet()) { chunk ->
+            isNemotronChunkDownloaded(context, chunk)
+        }
+    }
+
     /**
      * Fast, non-blocking O(1) check that verifies whether all required model artifacts exist
      * on disk with their exact expected byte sizes and no incomplete `.part` files.
@@ -1401,11 +1547,13 @@ object DesertAntModelStorage {
      */
     fun isModelDirectoryComplete(targetDir: File, artifacts: List<ModelFileArtifact>): Boolean {
         if (!targetDir.exists() || !targetDir.isDirectory || artifacts.isEmpty()) {
-            directoryCompleteCache.remove(targetDir.absolutePath)
+            invalidateDirectoryCache(targetDir)
             return false
         }
         val manifestFile = File(File(targetDir, ".dal-meta"), "manifest")
-        val dirKey = targetDir.absolutePath
+        // Include artifact relative paths in the cache key so shared directories (such as
+        // Nemotron's multiple chunk-size encoder files) never collide on cache hits.
+        val dirKey = "${targetDir.absolutePath}|${artifacts.joinToString(",") { it.relativePath }}"
         if (manifestFile.exists() && manifestFile.length() > 0L) {
             val cached = directoryCompleteCache[dirKey]
             if (cached != null) {
@@ -1486,7 +1634,7 @@ object DesertAntModelStorage {
             }
             val updated = existing + artifactStampLine(finalFile, artifact)
             stampFile.writeText(updated.joinToString("\n") + "\n")
-            directoryCompleteCache.remove(targetDir.absolutePath)
+            invalidateDirectoryCache(targetDir)
         } catch (_: Throwable) {
         }
     }
@@ -1523,7 +1671,7 @@ object DesertAntModelStorage {
         if (stampLines.size == artifacts.size) {
             File(targetDir, VERIFIED_STAMP_FILE).writeText(stampLines.joinToString("\n") + "\n")
         }
-        directoryCompleteCache.remove(targetDir.absolutePath)
+        invalidateDirectoryCache(targetDir)
     }
 
     private fun artifactStampLine(file: File, artifact: ModelFileArtifact): String {
@@ -1531,7 +1679,13 @@ object DesertAntModelStorage {
     }
 
     fun areAllEnabledModelsDownloaded(context: Context, settings: ModelSettings = ModelSettings.load(context)): Boolean {
-        return settings.enabledModels().all { isModelDownloaded(context, it) }
+        return settings.enabledModels().all { model ->
+            if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
+                isNemotronChunkDownloaded(context, settings.nemotronChunkSize)
+            } else {
+                isModelDownloaded(context, model)
+            }
+        }
     }
 
     fun countDownloadedModels(context: Context): Int {

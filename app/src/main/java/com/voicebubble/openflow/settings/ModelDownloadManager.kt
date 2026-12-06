@@ -39,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,7 +92,9 @@ data class DownloadSessionState(
     val statusNote: String? = null,
     val errorMessage: String? = null,
     val modelStatuses: Map<DesertAntModel, ModelQueueStatus> = emptyMap(),
-    val pendingAutoEnableModels: Set<DesertAntModel> = emptySet()
+    val pendingAutoEnableModels: Set<DesertAntModel> = emptySet(),
+    val activeNemotronChunkSize: NemotronChunkSize? = null,
+    val pendingNemotronChunkSize: NemotronChunkSize? = null
 ) {
     val modelProgress: Float
         get() = if (modelTotalBytes > 0L) {
@@ -172,6 +175,44 @@ object ModelDownloadManager {
     private const val MAX_INTEGRITY_RETRIES = 3
     private const val CONNECT_TIMEOUT_MS = 45_000
     private const val READ_TIMEOUT_MS = 90_000
+
+    private val NEMOTRON_DECODER_ARTIFACT = ModelFileArtifact(
+        relativePath = "decoder.int8.onnx",
+        sizeBytes = 14_978_075L,
+        sha256 = "19f9c98fc6d0a2c33a65a43b36fdb2e914c26c0aa9764be3aebc502a1e982fb0",
+        downloadUrl = "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/decoder.int8.onnx"
+    )
+    private val NEMOTRON_JOINER_ARTIFACT = ModelFileArtifact(
+        relativePath = "joiner.int8.onnx",
+        sizeBytes = 9_504_438L,
+        sha256 = "4101c7c679a0bc30483794b27a059e34e79232aa2068d78d51231a22c8b0d7ce",
+        downloadUrl = "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/joiner.int8.onnx"
+    )
+    private val NEMOTRON_TOKENS_ARTIFACT = ModelFileArtifact(
+        relativePath = "tokens.txt",
+        sizeBytes = 131_440L,
+        sha256 = "729cc103155bafa785f9cd45746cd41cabe97eab7182fc04d594129587958f8a",
+        downloadUrl = "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/tokens.txt"
+    )
+
+    fun artifactsForNemotron(chunkSize: NemotronChunkSize): List<ModelFileArtifact> {
+        val encoderArtifact = ModelFileArtifact(
+            relativePath = chunkSize.encoderFileName,
+            sizeBytes = chunkSize.encoderSizeBytes,
+            sha256 = chunkSize.encoderSha256,
+            downloadUrl = chunkSize.encoderDownloadUrl
+        )
+        return listOf(
+            encoderArtifact,
+            NEMOTRON_DECODER_ARTIFACT,
+            NEMOTRON_JOINER_ARTIFACT,
+            NEMOTRON_TOKENS_ARTIFACT
+        )
+    }
+
+    fun nemotronTotalBytes(chunkSize: NemotronChunkSize): Long {
+        return artifactsForNemotron(chunkSize).sumOf { it.sizeBytes }
+    }
 
     val MODEL_SPECS: Map<DesertAntModel, Pair<String, List<ModelFileArtifact>>> = mapOf(
         DesertAntModel.EAR to (
@@ -259,32 +300,7 @@ object ModelDownloadManager {
             )
             ),
         DesertAntModel.NEMOTRON_3_5_INT8 to (
-            "v1.0.0" to listOf(
-                ModelFileArtifact(
-                    relativePath = "encoder.int8.onnx",
-                    sizeBytes = 657_601_403L,
-                    sha256 = "012e9321373af99021415e0b0eb3ec827b4be3153be6f30d9b448fe65e896e68",
-                    downloadUrl = "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/encoder.int8.onnx"
-                ),
-                ModelFileArtifact(
-                    relativePath = "decoder.int8.onnx",
-                    sizeBytes = 14_978_075L,
-                    sha256 = "19f9c98fc6d0a2c33a65a43b36fdb2e914c26c0aa9764be3aebc502a1e982fb0",
-                    downloadUrl = "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/decoder.int8.onnx"
-                ),
-                ModelFileArtifact(
-                    relativePath = "joiner.int8.onnx",
-                    sizeBytes = 9_504_438L,
-                    sha256 = "4101c7c679a0bc30483794b27a059e34e79232aa2068d78d51231a22c8b0d7ce",
-                    downloadUrl = "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/joiner.int8.onnx"
-                ),
-                ModelFileArtifact(
-                    relativePath = "tokens.txt",
-                    sizeBytes = 131_440L,
-                    sha256 = "729cc103155bafa785f9cd45746cd41cabe97eab7182fc04d594129587958f8a",
-                    downloadUrl = "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/tokens.txt"
-                )
-            )
+            "v1.0.0" to artifactsForNemotron(NemotronChunkSize.MS_560)
             )
     )
 
@@ -298,12 +314,50 @@ object ModelDownloadManager {
         return MODEL_SPECS[model]?.second?.sumOf { it.sizeBytes } ?: model.expectedBytes
     }
 
+    fun modelTotalBytes(context: Context, model: DesertAntModel): Long {
+        return resolveArtifacts(context, model)?.second?.sumOf { it.sizeBytes } ?: model.expectedBytes
+    }
+
+    private fun resolveArtifacts(
+        context: Context,
+        model: DesertAntModel,
+        nemotronChunkOverride: NemotronChunkSize? = null
+    ): Pair<String, List<ModelFileArtifact>>? {
+        if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
+            val chunkSize = nemotronChunkOverride
+                ?: synchronized(queueLock) { targetNemotronChunkSize }
+                ?: ModelSettings.load(context).nemotronChunkSize
+            return DesertAntModelStorage.modelRevision(model) to artifactsForNemotron(chunkSize)
+        }
+        return MODEL_SPECS[model]
+    }
+
+    private fun isModelVerifiedForQueue(context: Context, model: DesertAntModel): Boolean {
+        return if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
+            val chunkSize = synchronized(queueLock) { targetNemotronChunkSize }
+                ?: ModelSettings.load(context).nemotronChunkSize
+            DesertAntModelStorage.isNemotronChunkVerified(context, chunkSize)
+        } else {
+            DesertAntModelStorage.isModelVerified(context, model)
+        }
+    }
+
+    private fun isModelDownloadedForQueue(context: Context, model: DesertAntModel): Boolean {
+        return if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
+            val chunkSize = synchronized(queueLock) { targetNemotronChunkSize }
+                ?: ModelSettings.load(context).nemotronChunkSize
+            DesertAntModelStorage.isNemotronChunkDownloaded(context, chunkSize)
+        } else {
+            DesertAntModelStorage.isModelDownloaded(context, model)
+        }
+    }
+
     /**
      * Returns how many bytes of [model] are already present on disk (including partial `.part` files),
      * enabling instant UI display of resumable progress.
      */
     fun getCachedOrPartialBytes(context: Context, model: DesertAntModel): Long {
-        val (revision, artifacts) = MODEL_SPECS[model] ?: return 0L
+        val (revision, artifacts) = resolveArtifacts(context, model) ?: return 0L
         val modelDir = File(DesertAntModelStorage.modelCacheRoot(context, model), revision)
         if (!modelDir.exists()) return 0L
         var sum = 0L
@@ -323,6 +377,9 @@ object ModelDownloadManager {
     private val activeQueue = mutableListOf<DesertAntModel>()
     private val pendingAutoEnable = mutableSetOf<DesertAntModel>()
     private val completionCallbacks = mutableListOf<() -> Unit>()
+    private var targetNemotronChunkSize: NemotronChunkSize? = null
+    @Volatile
+    private var replacingNemotronChunkJob: Boolean = false
 
     /**
      * Cancels a pending auto-enable request for [model] if the user turns the toggle back off
@@ -331,10 +388,16 @@ object ModelDownloadManager {
     fun cancelAutoEnable(model: DesertAntModel) {
         val snapshotPending = synchronized(queueLock) {
             pendingAutoEnable.remove(model)
+            if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
+                targetNemotronChunkSize = null
+            }
             pendingAutoEnable.toSet()
         }
         updateState {
-            copy(pendingAutoEnableModels = snapshotPending)
+            copy(
+                pendingAutoEnableModels = snapshotPending,
+                pendingNemotronChunkSize = if (model == DesertAntModel.NEMOTRON_3_5_INT8) null else pendingNemotronChunkSize
+            )
         }
     }
 
@@ -353,15 +416,20 @@ object ModelDownloadManager {
     }
 
     private fun autoEnableModelIfRequested(context: Context, model: DesertAntModel) {
-        val shouldEnable = synchronized(queueLock) {
-            pendingAutoEnable.remove(model)
+        val (shouldEnable, nemotronChunk) = synchronized(queueLock) {
+            val enable = pendingAutoEnable.remove(model)
+            val chunk = if (model == DesertAntModel.NEMOTRON_3_5_INT8) targetNemotronChunkSize else null
+            enable to chunk
         }
-        if (shouldEnable && DesertAntModelStorage.isModelDownloaded(context, model)) {
+        if (shouldEnable && isModelDownloadedForQueue(context, model)) {
             val current = ModelSettings.load(context)
             val updated = when {
                 model == DesertAntModel.EAR -> current.copy(earEnabled = true)
                 model == DesertAntModel.PUNCT -> current.copy(punctEnabled = true)
-                model == DesertAntModel.NEMOTRON_3_5_INT8 -> current.copy(nemotronLiveModeEnabled = true)
+                model == DesertAntModel.NEMOTRON_3_5_INT8 -> current.copy(
+                    nemotronLiveModeEnabled = true,
+                    nemotronChunkSize = nemotronChunk ?: current.nemotronChunkSize
+                )
                 model.isLlmModel -> {
                     val llmChoice = LlmModelChoice.fromDesertAntModel(model) ?: current.selectedLlmModel
                     val nextDisableThinking = if (llmChoice != current.selectedLlmModel) {
@@ -381,10 +449,57 @@ object ModelDownloadManager {
                 ModelSettings.save(context, updated)
             }
         }
-        val remainingPending = synchronized(queueLock) { pendingAutoEnable.toSet() }
-        updateState {
-            copy(pendingAutoEnableModels = remainingPending)
+        val (remainingPending, remainingNemotronChunk) = synchronized(queueLock) {
+            if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
+                targetNemotronChunkSize = null
+            }
+            pendingAutoEnable.toSet() to if (DesertAntModel.NEMOTRON_3_5_INT8 in pendingAutoEnable) {
+                targetNemotronChunkSize
+            } else {
+                null
+            }
         }
+        updateState {
+            copy(
+                pendingAutoEnableModels = remainingPending,
+                pendingNemotronChunkSize = remainingNemotronChunk
+            )
+        }
+    }
+
+    /**
+     * Starts or resumes downloading a specific [chunkSize] of Nemotron 3.5 (`encoder` swapped per chunk
+     * size while skipping already-verified shared `decoder`, `joiner`, and `tokens.txt` files).
+     */
+    @Synchronized
+    fun startNemotronChunkQueue(
+        context: Context,
+        chunkSize: NemotronChunkSize,
+        autoEnableOnComplete: Boolean = true,
+        onAllCompleted: (() -> Unit)? = null
+    ) {
+        val previousChunk = synchronized(queueLock) { targetNemotronChunkSize }
+        val isSwitchingActiveChunk = (_sessionState.value.isRunning || _sessionState.value.isPaused) &&
+            _sessionState.value.activeModel == DesertAntModel.NEMOTRON_3_5_INT8 &&
+            previousChunk != null &&
+            previousChunk != chunkSize
+        var jobToCancel: Job? = null
+        if (isSwitchingActiveChunk) {
+            replacingNemotronChunkJob = true
+            jobToCancel = activeJob
+            activeJob = null
+        }
+        synchronized(queueLock) {
+            targetNemotronChunkSize = chunkSize
+        }
+        startQueueInternal(
+            context = context,
+            models = listOf(DesertAntModel.NEMOTRON_3_5_INT8),
+            autoEnableOnComplete = autoEnableOnComplete,
+            onAllCompleted = onAllCompleted,
+            replacedJob = jobToCancel,
+            forcedNemotronChunk = chunkSize
+        )
     }
 
     /**
@@ -399,11 +514,35 @@ object ModelDownloadManager {
         autoEnableOnComplete: Boolean = false,
         onAllCompleted: (() -> Unit)? = null
     ) {
+        startQueueInternal(
+            context = context,
+            models = models,
+            autoEnableOnComplete = autoEnableOnComplete,
+            onAllCompleted = onAllCompleted,
+            replacedJob = null,
+            forcedNemotronChunk = null
+        )
+    }
+
+    @Synchronized
+    private fun startQueueInternal(
+        context: Context,
+        models: List<DesertAntModel>,
+        autoEnableOnComplete: Boolean,
+        onAllCompleted: (() -> Unit)?,
+        replacedJob: Job?,
+        forcedNemotronChunk: NemotronChunkSize?
+    ) {
         val appContext = context.applicationContext
         val requested = models.distinct()
         if (requested.isEmpty()) return
 
         synchronized(queueLock) {
+            if (forcedNemotronChunk != null) {
+                targetNemotronChunkSize = forcedNemotronChunk
+            } else if (DesertAntModel.NEMOTRON_3_5_INT8 in requested && targetNemotronChunkSize == null) {
+                targetNemotronChunkSize = ModelSettings.load(appContext).nemotronChunkSize
+            }
             if (autoEnableOnComplete) {
                 for (m in requested) {
                     if (m != DesertAntModel.VOZ) {
@@ -418,12 +557,12 @@ object ModelDownloadManager {
                 completionCallbacks.add(onAllCompleted)
             }
 
-            if (_sessionState.value.isRunning && activeJob?.isActive == true) {
+            if (replacedJob == null && _sessionState.value.isRunning && activeJob?.isActive == true) {
                 val currentStatuses = _sessionState.value.modelStatuses.toMutableMap()
                 for (m in requested) {
                     if (m !in activeQueue) {
                         activeQueue.add(m)
-                        currentStatuses[m] = if (DesertAntModelStorage.isModelVerified(appContext, m)) {
+                        currentStatuses[m] = if (isModelVerifiedForQueue(appContext, m)) {
                             ModelQueueStatus.DONE
                         } else {
                             ModelQueueStatus.QUEUED
@@ -432,15 +571,18 @@ object ModelDownloadManager {
                 }
                 val snapshotQueue = activeQueue.toList()
                 val snapshotPending = pendingAutoEnable.toSet()
-                val newTotalBytes = snapshotQueue.sumOf { modelTotalBytes(it) }.coerceAtLeast(1L)
+                val newTotalBytes = snapshotQueue.sumOf { modelTotalBytes(appContext, it) }.coerceAtLeast(1L)
                 val newDoneBytes = computeQueueDownloadedBytes(appContext, snapshotQueue)
+                val activeChunkSnap = targetNemotronChunkSize
                 updateState {
                     copy(
                         totalModelsInQueue = snapshotQueue.size,
                         overallDownloadedBytes = newDoneBytes,
                         overallTotalBytes = newTotalBytes,
                         modelStatuses = currentStatuses.toMap(),
-                        pendingAutoEnableModels = snapshotPending
+                        pendingAutoEnableModels = snapshotPending,
+                        activeNemotronChunkSize = if (DesertAntModel.NEMOTRON_3_5_INT8 in snapshotQueue) activeChunkSnap else activeNemotronChunkSize,
+                        pendingNemotronChunkSize = if (DesertAntModel.NEMOTRON_3_5_INT8 in snapshotPending) activeChunkSnap else pendingNemotronChunkSize
                     )
                 }
                 return
@@ -450,18 +592,18 @@ object ModelDownloadManager {
             activeQueue.addAll(requested)
         }
 
-        val (initialQueueSnapshot, initialPendingSnapshot) = synchronized(queueLock) {
-            activeQueue.toList() to pendingAutoEnable.toSet()
+        val (initialQueueSnapshot, initialPendingSnapshot, activeChunkSnapshot) = synchronized(queueLock) {
+            Triple(activeQueue.toList(), pendingAutoEnable.toSet(), targetNemotronChunkSize)
         }
         val initialStatuses = initialQueueSnapshot.associateWith { model ->
-            if (DesertAntModelStorage.isModelVerified(appContext, model)) {
+            if (isModelVerifiedForQueue(appContext, model)) {
                 ModelQueueStatus.DONE
             } else {
                 ModelQueueStatus.QUEUED
             }
         }.toMutableMap()
 
-        val totalBytesAll = initialQueueSnapshot.sumOf { modelTotalBytes(it) }.coerceAtLeast(1L)
+        val totalBytesAll = initialQueueSnapshot.sumOf { modelTotalBytes(appContext, it) }.coerceAtLeast(1L)
         val initialDoneBytes = initialQueueSnapshot.sumOf { getCachedOrPartialBytes(appContext, it) }
 
         _sessionState.value = DownloadSessionState(
@@ -474,12 +616,18 @@ object ModelDownloadManager {
             overallDownloadedBytes = initialDoneBytes,
             overallTotalBytes = totalBytesAll,
             modelStatuses = initialStatuses.toMap(),
-            pendingAutoEnableModels = initialPendingSnapshot
+            pendingAutoEnableModels = initialPendingSnapshot,
+            activeNemotronChunkSize = activeChunkSnapshot.takeIf { DesertAntModel.NEMOTRON_3_5_INT8 in initialQueueSnapshot },
+            pendingNemotronChunkSize = activeChunkSnapshot.takeIf { DesertAntModel.NEMOTRON_3_5_INT8 in initialPendingSnapshot }
         )
 
         ModelDownloadService.start(appContext)
 
         activeJob = scope.launch {
+            if (replacedJob != null) {
+                runCatching { replacedJob.cancelAndJoin() }
+                replacingNemotronChunkJob = false
+            }
             val speedTracker = RollingSpeedTracker()
             try {
                 var idx = 0
@@ -488,9 +636,9 @@ object ModelDownloadManager {
                     val currentQueue = synchronized(queueLock) { activeQueue.toList() }
                     if (idx >= currentQueue.size) break
                     val model = currentQueue[idx]
-                    val mTotal = modelTotalBytes(model)
+                    val mTotal = modelTotalBytes(appContext, model)
 
-                    if (DesertAntModelStorage.isModelVerified(appContext, model)) {
+                    if (isModelVerifiedForQueue(appContext, model)) {
                         initialStatuses[model] = ModelQueueStatus.DONE
                         autoEnableModelIfRequested(appContext, model)
                         updateState {
@@ -501,7 +649,7 @@ object ModelDownloadManager {
                                 modelDownloadedBytes = mTotal,
                                 modelTotalBytes = mTotal,
                                 overallDownloadedBytes = computeQueueDownloadedBytes(appContext, currentQueue),
-                                overallTotalBytes = currentQueue.sumOf { modelTotalBytes(it) }.coerceAtLeast(1L),
+                                overallTotalBytes = currentQueue.sumOf { modelTotalBytes(appContext, it) }.coerceAtLeast(1L),
                                 modelStatuses = initialStatuses.toMap()
                             )
                         }
@@ -518,7 +666,7 @@ object ModelDownloadManager {
                             modelDownloadedBytes = getCachedOrPartialBytes(appContext, model),
                             modelTotalBytes = mTotal,
                             overallDownloadedBytes = computeQueueDownloadedBytes(appContext, currentQueue),
-                            overallTotalBytes = currentQueue.sumOf { modelTotalBytes(it) }.coerceAtLeast(1L),
+                            overallTotalBytes = currentQueue.sumOf { modelTotalBytes(appContext, it) }.coerceAtLeast(1L),
                             statusNote = null,
                             errorMessage = null,
                             modelStatuses = initialStatuses.toMap()
@@ -542,7 +690,7 @@ object ModelDownloadManager {
                             modelDownloadedBytes = mTotal,
                             modelTotalBytes = mTotal,
                             overallDownloadedBytes = computeQueueDownloadedBytes(appContext, updatedQueue),
-                            overallTotalBytes = updatedQueue.sumOf { modelTotalBytes(it) }.coerceAtLeast(1L),
+                            overallTotalBytes = updatedQueue.sumOf { modelTotalBytes(appContext, it) }.coerceAtLeast(1L),
                             statusNote = null,
                             modelStatuses = initialStatuses.toMap()
                         )
@@ -555,6 +703,9 @@ object ModelDownloadManager {
                 ModelSettings.setOnboardingCompleted(appContext, true)
                 SmartPipeline.getInstance(appContext).reloadSettings(latestSettings)
 
+                synchronized(queueLock) {
+                    targetNemotronChunkSize = null
+                }
                 updateState {
                     copy(
                         isRunning = false,
@@ -565,7 +716,9 @@ object ModelDownloadManager {
                         statusNote = "All selected models downloaded, verified, and loaded.",
                         errorMessage = null,
                         modelStatuses = initialStatuses.toMap(),
-                        pendingAutoEnableModels = synchronized(queueLock) { pendingAutoEnable.toSet() }
+                        pendingAutoEnableModels = synchronized(queueLock) { pendingAutoEnable.toSet() },
+                        activeNemotronChunkSize = null,
+                        pendingNemotronChunkSize = null
                     )
                 }
                 val callbacksToRun = synchronized(queueLock) {
@@ -584,6 +737,10 @@ object ModelDownloadManager {
             } catch (ce: CancellationException) {
                 val cancelledForDeletion = cancellingForDeletionModel
                 cancellingForDeletionModel = null
+                if (replacingNemotronChunkJob) {
+                    // Replaced by another Nemotron chunk selection; the new job owns sessionState.
+                    throw ce
+                }
                 if (cancelledForDeletion != null) {
                     val cleanedStatuses = initialStatuses.toMutableMap().apply { remove(cancelledForDeletion) }
                     updateState {
@@ -595,7 +752,9 @@ object ModelDownloadManager {
                             etaSeconds = null,
                             statusNote = null,
                             errorMessage = null,
-                            modelStatuses = cleanedStatuses
+                            modelStatuses = cleanedStatuses,
+                            activeNemotronChunkSize = null,
+                            pendingNemotronChunkSize = null
                         )
                     }
                 } else {
@@ -635,7 +794,9 @@ object ModelDownloadManager {
                     )
                 }
             } finally {
-                ModelDownloadService.stop(appContext)
+                if (!replacingNemotronChunkJob) {
+                    ModelDownloadService.stop(appContext)
+                }
             }
         }
     }
@@ -659,6 +820,9 @@ object ModelDownloadManager {
         val updatedQueue = synchronized(queueLock) {
             pendingAutoEnable.remove(model)
             activeQueue.remove(model)
+            if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
+                targetNemotronChunkSize = null
+            }
             pendingAutoEnable.toSet() to activeQueue.size
         }
         val cancelledJob = if (isActiveModel) {
@@ -678,6 +842,8 @@ object ModelDownloadManager {
                 activeModel = if (isActiveModel) null else activeModel,
                 totalModelsInQueue = updatedQueue.second,
                 pendingAutoEnableModels = updatedQueue.first,
+                activeNemotronChunkSize = if (model == DesertAntModel.NEMOTRON_3_5_INT8) null else activeNemotronChunkSize,
+                pendingNemotronChunkSize = if (model == DesertAntModel.NEMOTRON_3_5_INT8) null else pendingNemotronChunkSize,
                 modelStatuses = cleanedStatuses
             )
         }
@@ -697,7 +863,7 @@ object ModelDownloadManager {
         model: DesertAntModel,
         onProgress: (Float) -> Unit
     ) = withContext(Dispatchers.IO) {
-        val (revision, artifacts) = MODEL_SPECS[model]
+        val (revision, artifacts) = resolveArtifacts(context, model)
             ?: throw IOException("Missing catalog specification for ${model.id}")
         val targetDir = File(DesertAntModelStorage.modelCacheRoot(context, model), revision)
         if (!targetDir.exists() && !targetDir.mkdirs() && !targetDir.exists()) {
@@ -759,7 +925,7 @@ object ModelDownloadManager {
         statuses: MutableMap<DesertAntModel, ModelQueueStatus>,
         speedTracker: RollingSpeedTracker
     ) {
-        val (revision, artifacts) = MODEL_SPECS[model]
+        val (revision, artifacts) = resolveArtifacts(context, model)
             ?: throw IOException("Missing catalog specification for ${model.id}")
         val targetDir = File(DesertAntModelStorage.modelCacheRoot(context, model), revision)
         if (!targetDir.exists() && !targetDir.mkdirs() && !targetDir.exists()) {
@@ -809,7 +975,7 @@ object ModelDownloadManager {
             val otherModelsCachedBytes = currentQueueSnapshot
                 .filter { it != model }
                 .sumOf { getCachedOrPartialBytes(context, it) }
-            val overallTotalSnapshot = currentQueueSnapshot.sumOf { modelTotalBytes(it) }.coerceAtLeast(1L)
+            val overallTotalSnapshot = currentQueueSnapshot.sumOf { modelTotalBytes(context, it) }.coerceAtLeast(1L)
 
             // Streams file AND verifies SHA-256 on-the-fly in memory (0ms post-download delay)
             downloadFileWithAutoResume(
@@ -861,7 +1027,7 @@ object ModelDownloadManager {
         // Write DAL1 manifest and .openflow_verified stamp
         DesertAntModelStorage.writeModelManifestAndStamp(targetDir, artifacts)
 
-        if (!DesertAntModelStorage.isModelDownloaded(context, model)) {
+        if (!isModelDownloadedForQueue(context, model)) {
             throw IOException("Post-download verification failed for ${model.displayName}")
         }
     }

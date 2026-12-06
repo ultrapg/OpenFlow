@@ -2,6 +2,18 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.25.0] - 2026-12-06
+
+### Added & Changed
+- **Configurable Nemotron 3.5 Chunking (`ModelSettings`, `ModelDownloadManager`, `NemotronStreamingRecognizer`, `DictationChunkingSettingsSection`, `SmartPipeline`):**
+  - Added selectable official Nemotron 3.5 ONNX INT8 streaming chunk windows (**`80ms`**, **`160ms`**, **`320ms`**, **`560ms`** default, **`1120ms`**) sharing `decoder.int8.onnx`, `joiner.int8.onnx`, and `tokens.txt` so existing `560ms` caches stay intact and switching chunk sizes downloads only the new encoder.
+  - Dynamically scaled Nemotron end-of-dictation tail flush (`(windowSize + 10) * 160` samples) so even `1120ms` (`windowSize = 121`) flushes trailing speech cleanly.
+  - Unlocked **Dictation Chunking** for Nemotron: choose the streaming chunk window, toggle live streaming while speaking vs batch decoding on Stop, and split long non-live recordings cleanly at natural pauses.
+- **LLM & Instant Text Formatting Supported for Both Models (`SmartPipeline`, `FloatingBubbleService`, `ModelSettings`):**
+  - Enabled **Local AI (`Gemma 4 E2B`)**, **Cloud API (`OpenAI-Compatible`)**, **Instant Cleanup**, and **Custom Vocabulary** (when AI formatting is active) for both **`Voz + Ear`** and **`Nemotron 3.5 Live`**, with memory-aware co-residency staging and dynamic post-processing on the final Nemotron transcript.
+- **Redesigned Simpler Text Formatting & AI UI (`SpeechRecognitionSettingsSection`):**
+  - Redesigned the AI formatting card with a 1-tap **Off / Local AI / Cloud API** mode picker, a compact **Formatting Style** dropdown, a standalone **Instant Cleanup (No AI)** switch, and a collapsed **Advanced AI Options** drawer for Thinking Effort, Text Chunking, System Prompt preview, and Speed Benchmark.
+
 ## [2.24.1] - 2026-12-06
 
 ### Changed

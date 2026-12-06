@@ -97,6 +97,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -132,8 +133,11 @@ import com.voicebubble.openflow.settings.LocalLlmBackend
 */
 import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelSettings
+import com.voicebubble.openflow.settings.NemotronChunkSize
 import com.voicebubble.openflow.settings.supportedLanguages
+import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -172,6 +176,7 @@ fun SpeechRecognitionSettingsSection(
 
     val downloadedStatusMap = remember { mutableStateMapOf<DesertAntModel, Boolean>() }
     val diskBytesMap = remember { mutableStateMapOf<DesertAntModel, Long>() }
+    var cachedNemotronChunks by remember { mutableStateOf<Set<NemotronChunkSize>>(emptySet()) }
     var isDeletingStorage by remember { mutableStateOf(false) }
     var storageActionFeedback by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(
@@ -179,17 +184,23 @@ fun SpeechRecognitionSettingsSection(
         storageRefreshTick,
         downloadState.isRunning,
         downloadState.isCompleted,
-        downloadState.pendingAutoEnableModels
+        downloadState.pendingAutoEnableModels,
+        downloadState.activeNemotronChunkSize
     ) {
-        val (latestPersisted, status, bytes) = withContext(Dispatchers.IO) {
+        val (latestPersisted, status, bytes, nemotronChunks) = withContext(Dispatchers.IO) {
             val loaded = ModelSettings.load(context)
             val diskStatus = DesertAntModel.entries.associateWith { model ->
-                DesertAntModelStorage.isModelDownloaded(context, model)
+                if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
+                    DesertAntModelStorage.isNemotronChunkDownloaded(context, loaded.nemotronChunkSize)
+                } else {
+                    DesertAntModelStorage.isModelDownloaded(context, model)
+                }
             }
             val diskBytes = DesertAntModel.entries.associateWith { model ->
                 DesertAntModelStorage.modelCacheDirectoryBytes(context, model)
             }
-            Triple(loaded, diskStatus, diskBytes)
+            val chunks = DesertAntModelStorage.downloadedNemotronChunks(context)
+            SnapshotRefreshBundle(loaded, diskStatus, diskBytes, chunks)
         }
         if (latestPersisted != settings) {
             onSettingsChanged(latestPersisted)
@@ -198,6 +209,7 @@ fun SpeechRecognitionSettingsSection(
         downloadedStatusMap.putAll(status)
         diskBytesMap.clear()
         diskBytesMap.putAll(bytes)
+        cachedNemotronChunks = nemotronChunks
         smartPipeline.refreshStatusSnapshotAsync()
     }
     val downloadedCount = downloadedStatusMap.values.count { it }
@@ -295,6 +307,20 @@ fun SpeechRecognitionSettingsSection(
                 }
                 persistAndReload(updated)
             }
+        } else if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
+            triggerNemotronChunkSelection(
+                context = context,
+                scope = scope,
+                settings = settings,
+                targetChunk = settings.nemotronChunkSize,
+                persistAndReload = persistAndReload,
+                onDownloadCompleted = {
+                    storageRefreshTick++
+                    val latest = ModelSettings.load(context)
+                    onSettingsChanged(latest)
+                    smartPipeline.reloadSettingsAsync(latest)
+                }
+            )
         } else if (model == DesertAntModel.EAR && settings.remoteEarEnabled && settings.isRemoteEarConfigured) {
             persistAndReload(settings.copy(earEnabled = true))
         } else {
@@ -344,6 +370,7 @@ fun SpeechRecognitionSettingsSection(
                         persistAndReload(
                             settings.copy(
                                 gemmaEnabled = false,
+                                llmProvider = LlmProviderMode.LOCAL,
                                 /* GEMINI_NANO_DISABLED
                                 localLlmBackend = LocalLlmBackend.LITERT_LM,
                                 */
@@ -369,65 +396,15 @@ fun SpeechRecognitionSettingsSection(
         }
     }
 
-    val handleLlmSelection: (LlmModelChoice) -> Unit = { choice ->
-        val anyLlmActiveOrPending = (settings.gemmaEnabled && settings.llmProvider == LlmProviderMode.LOCAL) ||
-            downloadState.pendingAutoEnableModels.any { it.isLlmModel }
-        if (!anyLlmActiveOrPending) {
-            if (settings.selectedLlmModel != choice ||
-                settings.llmProvider != LlmProviderMode.LOCAL
-                /* GEMINI_NANO_DISABLED || settings.localLlmBackend != LocalLlmBackend.LITERT_LM */
-            ) {
-                persistAndReload(
-                    settings.copy(
-                        llmProvider = LlmProviderMode.LOCAL,
-                        /* GEMINI_NANO_DISABLED
-                        localLlmBackend = LocalLlmBackend.LITERT_LM,
-                        */
-                        selectedLlmModel = choice,
-                        gemmaDisableThinking = choice.defaultDisableThinking
-                    )
-                )
-            }
-        } else {
-            // Switching models while AI Post-Processing is enabled (or downloading):
-            // immediately switch & unload any previous LLM, or download + auto-enable the newly chosen model
-            handleOptionalToggle(choice.desertAntModel, true)
-        }
-    }
-
-    val handleLlmProviderChange: (LlmProviderMode) -> Unit = { targetProvider ->
-        if (settings.llmProvider != targetProvider) {
-            if (targetProvider == LlmProviderMode.OPENAI_API) {
-                ModelDownloadManager.cancelAllLlmAutoEnables()
-                persistAndReload(settings.copy(llmProvider = LlmProviderMode.OPENAI_API))
-            /* GEMINI_NANO_DISABLED
-            } else if (settings.localLlmBackend == LocalLlmBackend.GEMINI_NANO) {
-                val nanoReady = nanoCatalog.statusOf(settings.geminiNanoVariant).isAvailable
-                persistAndReload(
-                    settings.copy(
-                        llmProvider = LlmProviderMode.LOCAL,
-                        gemmaEnabled = settings.gemmaEnabled && nanoReady
-                    )
-                )
-            */
-            } else {
-                scope.launch {
-                    val localDownloaded = withContext(Dispatchers.IO) {
-                        DesertAntModelStorage.isModelDownloaded(context, settings.selectedLlmModel.desertAntModel)
-                    }
-                    persistAndReload(
-                        settings.copy(
-                            llmProvider = LlmProviderMode.LOCAL,
-                            gemmaEnabled = settings.gemmaEnabled && localDownloaded
-                        )
-                    )
-                }
-            }
-        }
-    }
-
     val isNemotronPendingDownload = DesertAntModel.NEMOTRON_3_5_INT8 in downloadState.pendingAutoEnableModels
     val isNemotronSelected = settings.nemotronLiveModeEnabled || isNemotronPendingDownload
+    val activeNemotronChunkDisplay = if (downloadState.activeModel == DesertAntModel.NEMOTRON_3_5_INT8 &&
+        (downloadState.isRunning || downloadState.isPaused)
+    ) {
+        downloadState.activeNemotronChunkSize ?: settings.nemotronChunkSize
+    } else {
+        settings.nemotronChunkSize
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -501,7 +478,7 @@ fun SpeechRecognitionSettingsSection(
                                 }
                                 Text(
                                     text = if (isNemotronSelected) {
-                                        "560ms INT8 ONNX • CPU-only • 40 locales • Text formatting off"
+                                        "${activeNemotronChunkDisplay.shortLabel} INT8 ONNX • CPU-only • 40 locales • AI formatting supported"
                                     } else {
                                         "25 languages • NPU / GPU / CPU • Supports Ear, Punct & AI"
                                     },
@@ -529,7 +506,7 @@ fun SpeechRecognitionSettingsSection(
                                         fontWeight = if (!isNemotronSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
-                                        text = "Supports Ear, Punct, AI Post-Processing, NPU/GPU & Chunking",
+                                        text = "Supports Ear, Punct, AI Formatting, NPU/GPU & Chunking",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -551,7 +528,7 @@ fun SpeechRecognitionSettingsSection(
                                         fontWeight = if (isNemotronSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
-                                        text = "560ms INT8 ONNX (${DesertAntModel.NEMOTRON_3_5_INT8.sizeMb} MB) • CPU-only • Formatting off",
+                                        text = "${activeNemotronChunkDisplay.shortLabel} INT8 ONNX (${DesertAntModel.NEMOTRON_3_5_INT8.sizeMb} MB) • CPU-only • Supports AI Formatting",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -582,7 +559,7 @@ fun SpeechRecognitionSettingsSection(
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "Nemotron 3.5 INT8 (560ms • ${DesertAntModel.NEMOTRON_3_5_INT8.sizeMb} MB)",
+                            text = "Nemotron 3.5 INT8 (${activeNemotronChunkDisplay.shortLabel} • ${DesertAntModel.NEMOTRON_3_5_INT8.sizeMb} MB)",
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Medium
                         )
@@ -592,8 +569,8 @@ fun SpeechRecognitionSettingsSection(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             CapabilityBadge(text = "CPU-Only ONNX", emphasized = true)
-                            CapabilityBadge(text = "560ms Streaming")
-                            CapabilityBadge(text = "Text Formatting Off")
+                            CapabilityBadge(text = "${activeNemotronChunkDisplay.shortLabel} Chunks")
+                            CapabilityBadge(text = "AI Formatting Supported")
                             CapabilityBadge(text = "Pastes Full Text on Stop")
                         }
                         if (nemotronLoadState != null) {
@@ -612,11 +589,48 @@ fun SpeechRecognitionSettingsSection(
                             )
                         }
 
+                        NemotronChunkSizeSelector(
+                            selectedChunkSize = settings.nemotronChunkSize,
+                            cachedChunks = cachedNemotronChunks,
+                            downloadState = downloadState,
+                            onSelectChunk = { targetChunk ->
+                                triggerNemotronChunkSelection(
+                                    context = context,
+                                    scope = scope,
+                                    settings = settings,
+                                    targetChunk = targetChunk,
+                                    persistAndReload = persistAndReload,
+                                    onDownloadCompleted = {
+                                        storageRefreshTick++
+                                        val latest = ModelSettings.load(context)
+                                        onSettingsChanged(latest)
+                                        smartPipeline.reloadSettingsAsync(latest)
+                                    }
+                                )
+                            }
+                        )
+
                         if (nemotronDownloadState != null) {
                             ModelDownloadProgressSection(
                                 activeDownloadState = nemotronDownloadState,
                                 onPause = { ModelDownloadManager.pauseDownloads() },
-                                onResume = { handleOptionalToggle(DesertAntModel.NEMOTRON_3_5_INT8, true) }
+                                onResume = {
+                                    val resumeTarget = nemotronDownloadState.activeNemotronChunkSize
+                                        ?: settings.nemotronChunkSize
+                                    triggerNemotronChunkSelection(
+                                        context = context,
+                                        scope = scope,
+                                        settings = settings,
+                                        targetChunk = resumeTarget,
+                                        persistAndReload = persistAndReload,
+                                        onDownloadCompleted = {
+                                            storageRefreshTick++
+                                            val latest = ModelSettings.load(context)
+                                            onSettingsChanged(latest)
+                                            smartPipeline.reloadSettingsAsync(latest)
+                                        }
+                                    )
+                                }
                             )
                         } else if (!nemotronDownloaded) {
                             OutlinedButton(
@@ -629,7 +643,7 @@ fun SpeechRecognitionSettingsSection(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Download Nemotron 3.5 (${DesertAntModel.NEMOTRON_3_5_INT8.sizeMb} MB)")
+                                Text("Download Nemotron 3.5 (${settings.nemotronChunkSize.shortLabel})")
                             }
                         }
 
@@ -642,7 +656,23 @@ fun SpeechRecognitionSettingsSection(
                                 color = MaterialTheme.colorScheme.error
                             )
                             Button(
-                                onClick = { handleOptionalToggle(DesertAntModel.NEMOTRON_3_5_INT8, true) },
+                                onClick = {
+                                    val retryChunk = downloadState.activeNemotronChunkSize
+                                        ?: settings.nemotronChunkSize
+                                    triggerNemotronChunkSelection(
+                                        context = context,
+                                        scope = scope,
+                                        settings = settings,
+                                        targetChunk = retryChunk,
+                                        persistAndReload = persistAndReload,
+                                        onDownloadCompleted = {
+                                            storageRefreshTick++
+                                            val latest = ModelSettings.load(context)
+                                            onSettingsChanged(latest)
+                                            smartPipeline.reloadSettingsAsync(latest)
+                                        }
+                                    )
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(
@@ -959,7 +989,13 @@ fun SpeechRecognitionSettingsSection(
 
                 // Per-model live status pills filtered strictly to the active engine
                 val visibleStatusModels = if (isNemotronSelected) {
-                    listOf(DesertAntModel.NEMOTRON_3_5_INT8)
+                    buildList {
+                        add(DesertAntModel.NEMOTRON_3_5_INT8)
+                        val selectedLlmModel = settings.selectedLlmModel.desertAntModel
+                        if (settings.isLocalLlmEnabled || downloadedStatusMap[selectedLlmModel] == true) {
+                            add(selectedLlmModel)
+                        }
+                    }
                 } else {
                     listOf(
                         DesertAntModel.VOZ,
@@ -1201,33 +1237,42 @@ fun SpeechRecognitionSettingsSection(
             }
         }
 
-        // 4. AI Post-Processing & Formatting (Collapsed by default; grayed out & disabled for Nemotron)
-        val openAiSetupPending = settings.gemmaEnabled &&
+        // 4. Text Formatting & AI (Redesigned, cleaner UI; works with BOTH Voz + Ear and Nemotron 3.5 Live)
+        val selectedLlm = settings.selectedLlmModel
+        val selectedDesertModel = selectedLlm.desertAntModel
+        val anyLlmPendingAutoEnable = downloadState.pendingAutoEnableModels.any { it.isLlmModel }
+        val isLocalModeSelected = (settings.gemmaEnabled && settings.llmProvider == LlmProviderMode.LOCAL) ||
+            anyLlmPendingAutoEnable
+        val isCloudModeSelected = settings.gemmaEnabled &&
             settings.llmProvider == LlmProviderMode.OPENAI_API &&
-            !settings.isOpenAiApiEnabled
+            !anyLlmPendingAutoEnable
+        val isAiModeOff = !isLocalModeSelected && !isCloudModeSelected
+        val openAiSetupPending = isCloudModeSelected && !settings.isOpenAiApiEnabled
         var aiSectionExpanded by rememberSaveable { mutableStateOf(openAiSetupPending) }
-        val aiCardEnabled = !isNemotronSelected
-        val effectiveAiSectionExpanded = aiSectionExpanded && aiCardEnabled
-        val isAiActive = aiCardEnabled && settings.isAiPostProcessingActive
+        var styleDropdownExpanded by remember { mutableStateOf(false) }
+        var advancedOptionsExpanded by rememberSaveable { mutableStateOf(false) }
+        val isSelectedLlmDownloaded = downloadedStatusMap[selectedDesertModel] == true
+        val localDownloadActive = downloadState.activeModel == selectedDesertModel &&
+            (downloadState.isRunning || downloadState.isPaused)
+
+        val headerBadgeText = when {
+            anyLlmPendingAutoEnable && localDownloadActive -> "Downloading..."
+            anyLlmPendingAutoEnable -> "Download Pending"
+            else -> settings.aiSectionSummaryLabel
+        }
+        val isAiActive = settings.isAiPostProcessingActive
+
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceVariant
             )
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .alpha(if (aiCardEnabled) 1f else DISABLED_SECTION_ALPHA)
-            ) {
-                val selectedLlm = settings.selectedLlmModel
-                val selectedDesertModel = selectedLlm.desertAntModel
-                val anyLlmPendingAutoEnable = downloadState.pendingAutoEnableModels.any { it.isLlmModel }
-
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = aiCardEnabled) { aiSectionExpanded = !aiSectionExpanded }
+                        .clickable { aiSectionExpanded = !aiSectionExpanded }
                         .padding(16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1235,7 +1280,7 @@ fun SpeechRecognitionSettingsSection(
                     Icon(
                         imageVector = Icons.Default.AutoAwesome,
                         contentDescription = null,
-                        tint = if (aiCardEnabled) {
+                        tint = if (isAiActive || settings.formattingEngineEnabled) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -1247,37 +1292,31 @@ fun SpeechRecognitionSettingsSection(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "AI Post-Processing & Formatting",
+                            text = "Text Formatting & AI",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = if (aiCardEnabled) {
-                                "Instant Engine, Gemma 4 E2B & OpenAI API"
-                            } else {
-                                "Not supported in Experimental Nemotron Live Mode (text formatting off)"
-                            },
+                            text = "Cleans up fillers, self-corrections, numbers & layout for ${if (isNemotronSelected) "Nemotron 3.5" else "Voz"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = when {
-                                !aiCardEnabled -> MaterialTheme.colorScheme.surface
-                                isAiActive -> MaterialTheme.colorScheme.primaryContainer
-                                settings.formattingEngineEnabled -> MaterialTheme.colorScheme.secondaryContainer
+                                isAiActive || anyLlmPendingAutoEnable -> MaterialTheme.colorScheme.primaryContainer
+                                settings.formattingEngineEnabled || isCloudModeSelected -> MaterialTheme.colorScheme.secondaryContainer
                                 else -> MaterialTheme.colorScheme.surface
                             },
                             modifier = Modifier.padding(top = 2.dp)
                         ) {
                             Text(
-                                text = if (aiCardEnabled) settings.aiSectionSummaryLabel else "Disabled · Formatting Off",
+                                text = headerBadgeText,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = when {
-                                    !aiCardEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    isAiActive -> MaterialTheme.colorScheme.onPrimaryContainer
-                                    settings.formattingEngineEnabled -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    isAiActive || anyLlmPendingAutoEnable -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    settings.formattingEngineEnabled || isCloudModeSelected -> MaterialTheme.colorScheme.onSecondaryContainer
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 1,
@@ -1287,534 +1326,380 @@ fun SpeechRecognitionSettingsSection(
                         }
                     }
                     Icon(
-                        imageVector = if (effectiveAiSectionExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (effectiveAiSectionExpanded) "Collapse AI Post-Processing" else "Expand AI Post-Processing",
+                        imageVector = if (aiSectionExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (aiSectionExpanded) "Collapse Text Formatting & AI" else "Expand Text Formatting & AI",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                AnimatedVisibility(visible = effectiveAiSectionExpanded) {
+                AnimatedVisibility(visible = aiSectionExpanded) {
                     Column(
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = "Removes fillers ('um', 'uh'), fixes self-corrections, and formats numbers & lists via the Instant Engine, an offline LiteRT-LM model, or an OpenAI-compatible API. AI LLM is disabled by default.",
+                            text = "Choose how dictated text is formatted after speech recognition:",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
+                        // 1. Simple 1-tap 3-option AI Formatter picker (Off | Local AI | Cloud API)
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    persistAndReload(settings.copy(formattingEngineEnabled = !settings.formattingEngineEnabled))
-                                }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 12.dp)
-                            ) {
-                                Text(
-                                    text = "Instant Formatting Engine (no AI)",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    text = "Rule-based numbers, units, times, dates, lists, fillers and simple corrections in under 1 ms. Works with or without an AI model.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = settings.formattingEngineEnabled,
-                                onCheckedChange = { persistAndReload(settings.copy(formattingEngineEnabled = it)) }
-                            )
-                        }
-
-                        HorizontalDivider()
-
-                        Text(
-                            text = "AI Backend",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            FilterChip(
-                                selected = settings.llmProvider == LlmProviderMode.LOCAL,
-                                onClick = { handleLlmProviderChange(LlmProviderMode.LOCAL) },
-                                label = { Text("Local Offline Model") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Memory,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                            AiFormatterModeCard(
+                                title = "Off",
+                                subtitle = "No LLM",
+                                selected = isAiModeOff,
+                                icon = Icons.Default.Close,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    ModelDownloadManager.cancelAllLlmAutoEnables()
+                                    if (settings.gemmaEnabled) {
+                                        persistAndReload(settings.copy(gemmaEnabled = false))
+                                    }
                                 }
                             )
-                            FilterChip(
-                                selected = settings.llmProvider == LlmProviderMode.OPENAI_API,
-                                onClick = { handleLlmProviderChange(LlmProviderMode.OPENAI_API) },
-                                label = { Text("OpenAI-Compatible API") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Cloud,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
+                            AiFormatterModeCard(
+                                title = "Local AI",
+                                subtitle = selectedLlm.shortLabel,
+                                selected = isLocalModeSelected,
+                                icon = Icons.Default.Memory,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    handleOptionalToggle(selectedDesertModel, true)
+                                }
+                            )
+                            AiFormatterModeCard(
+                                title = "Cloud API",
+                                subtitle = "OpenAI API",
+                                selected = isCloudModeSelected,
+                                icon = Icons.Default.Cloud,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    ModelDownloadManager.cancelAllLlmAutoEnables()
+                                    persistAndReload(
+                                        settings.copy(
+                                            gemmaEnabled = true,
+                                            llmProvider = LlmProviderMode.OPENAI_API
+                                        )
                                     )
                                 }
                             )
                         }
 
-                        if (settings.llmProvider == LlmProviderMode.LOCAL) {
-                            /* GEMINI_NANO_DISABLED
-                            val selectedNanoVariant = settings.geminiNanoVariant
-                            val selectedNanoStatus = nanoCatalog.statusOf(selectedNanoVariant)
-                            */
-                            val activeGemmaBackend = pipelineStatus.activeGemmaBackendLabel
-                            /* GEMINI_NANO_DISABLED
-                            if (settings.isGeminiNanoEnabled) {
-                                Text(
-                                    text = "Active ${selectedNanoVariant.title}: Android AICore (${selectedNanoStatus.baseModelName ?: "system"})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            } else
-                            */
-                            if (!activeGemmaBackend.isNullOrBlank()) {
-                                Text(
-                                    text = "Active ${selectedLlm.title} runtime: $activeGemmaBackend",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-
-                            /* GEMINI_NANO_DISABLED
-                            if (settings.localLlmBackend == LocalLlmBackend.GEMINI_NANO) {
-                                val nanoToggleEnabled = !selectedNanoStatus.isDownloading
-                                val nanoSubtitle = when (selectedNanoStatus.availability) {
-                                    GeminiNanoAvailability.AVAILABLE ->
-                                        "0 MB OpenFlow storage · Runs on Android AICore${selectedNanoStatus.baseModelName?.let { " ($it)" } ?: ""}"
-                                    GeminiNanoAvailability.DOWNLOADABLE ->
-                                        "0 MB OpenFlow storage · Download ${selectedNanoVariant.shortLabel} via AICore below to use"
-                                    GeminiNanoAvailability.DOWNLOADING ->
-                                        "Downloading ${selectedNanoVariant.shortLabel} via Android AICore..."
-                                    GeminiNanoAvailability.CHECKING, GeminiNanoAvailability.UNKNOWN ->
-                                        "Checking Android AICore availability for ${selectedNanoVariant.shortLabel}..."
-                                    GeminiNanoAvailability.UNAVAILABLE ->
-                                        "Unavailable on this device${if (settings.geminiNanoAutoFallback) " · Auto-fallback enabled" else ""}"
-                                }
-                                SettingToggleRow(
-                                    title = "Enable AI Post-Processing (${selectedNanoVariant.title})",
-                                    subtitle = nanoSubtitle,
-                                    checked = settings.gemmaEnabled && settings.llmProvider == LlmProviderMode.LOCAL,
-                                    onCheckedChange = { enableNano ->
-                                        if (!nanoToggleEnabled) return@SettingToggleRow
-                                        if (!enableNano) {
-                                            persistAndReload(settings.copy(gemmaEnabled = false))
-                                        } else if (selectedNanoStatus.isDownloadable) {
-                                            GeminiNanoManager.startDownload(selectedNanoVariant) { ok ->
-                                                if (ok) {
-                                                    scope.launch(Dispatchers.Main) {
-                                                        persistAndReload(
-                                                            settings.copy(
-                                                                gemmaEnabled = true,
-                                                                llmProvider = LlmProviderMode.LOCAL,
-                                                                localLlmBackend = LocalLlmBackend.GEMINI_NANO
-                                                            )
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            persistAndReload(
-                                                settings.copy(
-                                                    gemmaEnabled = true,
-                                                    llmProvider = LlmProviderMode.LOCAL,
-                                                    localLlmBackend = LocalLlmBackend.GEMINI_NANO
-                                                )
-                                            )
-                                        }
-                                    }
-                                )
-                            } else {
-                            */
-                            ModelToggleItem(
-                                title = "Enable AI Post-Processing (${selectedLlm.title})",
-                                subtitle = "${selectedLlm.sizeGbLabel} • Auto-unloads when idle",
-                                loadState = pipelineStatus.modelStates[selectedDesertModel],
-                                checked = (settings.gemmaEnabled && settings.llmProvider == LlmProviderMode.LOCAL) || anyLlmPendingAutoEnable,
-                                enabled = !(downloadState.isRunning && downloadState.activeModel == selectedDesertModel),
-                                isLocked = false,
-                                activeDownloadState = if (downloadState.activeModel == selectedDesertModel && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
-                                onPause = { ModelDownloadManager.pauseDownloads() },
-                                onResume = { handleOptionalToggle(selectedDesertModel, true) },
-                                onCheckedChange = { handleOptionalToggle(selectedDesertModel, it) }
-                            )
-                            /* GEMINI_NANO_DISABLED } */
-
-                            HorizontalDivider()
-
-                            Text(
-                                text = "Local AI Model",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Gemma 4 E2B runs locally via LiteRT-LM with automatic NPU / GPU / CPU dispatch.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                            LlmModelChoice.entries.forEach { choice ->
-                                val modelEnum = choice.desertAntModel
-                                val isSelected = selectedLlm == choice
-                                val isDownloaded = downloadedStatusMap[modelEnum] == true
-                                val loadState = pipelineStatus.modelStates[modelEnum]
-                                val isDownloadingThis = downloadState.activeModel == modelEnum &&
-                                    (downloadState.isRunning || downloadState.isPaused)
-                                LlmModelOptionCard(
-                                    choice = choice,
-                                    selected = isSelected,
-                                    isDownloaded = isDownloaded,
-                                    loadState = loadState,
-                                    isDownloading = isDownloadingThis,
-                                    onSelect = { handleLlmSelection(choice) }
-                                )
-                            }
-
-                            /* GEMINI_NANO_DISABLED
-                            GeminiNanoCollapsibleSection(
-                                settings = settings,
-                                nanoCatalog = nanoCatalog,
-                                isBusy = pipelineStatus.phase == PipelinePhase.TRANSCRIBING || downloadState.isRunning,
-                                onPersistSettings = persistAndReload
-                            )
-                            */
-
-                            HorizontalDivider()
-
-                            val activeThinkingSupported = selectedLlm.supportsThinking
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(enabled = activeThinkingSupported) {
-                                        persistAndReload(settings.copy(gemmaDisableThinking = !settings.gemmaDisableThinking))
-                                    }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(end = 12.dp)
+                        // 2. Active Mode Status / Endpoint Config
+                        when {
+                            isAiModeOff -> {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = if (activeThinkingSupported) {
-                                            "Disable Model Thinking"
+                                        text = if (settings.formattingEngineEnabled) {
+                                            "AI LLM is off. Instant Cleanup below will still format spoken numbers, lists & fillers locally in <1 ms."
                                         } else {
-                                            "Disable Model Thinking (Always Direct)"
-                                        },
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Text(
-                                        text = when {
-                                            /* GEMINI_NANO_DISABLED
-                                            settings.localLlmBackend == LocalLlmBackend.GEMINI_NANO && !activeThinkingSupported ->
-                                                "${selectedNanoVariant.title} runs in direct fast output mode on this device."
-                                            settings.localLlmBackend == LocalLlmBackend.GEMINI_NANO ->
-                                                "Skips Gemini Nano's thinking pass for lower-latency direct output."
-                                            */
-                                            !activeThinkingSupported ->
-                                                "${selectedLlm.title} is a direct non-thinking model."
-                                            selectedLlm.defaultDisableThinking ->
-                                                "Skips ${selectedLlm.title}'s reasoning step for fast direct output. On by default."
-                                            else ->
-                                                "Skips ${selectedLlm.title}'s reasoning step for direct output. Off by default."
+                                            "AI formatting is off. Recognized speech is pasted directly as spoken."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(12.dp)
                                     )
                                 }
-                                Switch(
-                                    checked = if (activeThinkingSupported) settings.gemmaDisableThinking else true,
-                                    enabled = activeThinkingSupported,
-                                    onCheckedChange = { disableThinking ->
-                                        if (activeThinkingSupported) {
-                                            persistAndReload(settings.copy(gemmaDisableThinking = disableThinking))
-                                        }
-                                    }
-                                )
                             }
-
-                            if (activeThinkingSupported) {
-                                val adaptiveSwitchEnabled = !settings.gemmaDisableThinking
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(enabled = adaptiveSwitchEnabled) {
-                                            persistAndReload(settings.copy(gemmaAdaptiveThinking = !settings.gemmaAdaptiveThinking))
-                                        }
-                                        .padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                            isLocalModeSelected -> {
+                                val gemmaLoadState = pipelineStatus.modelStates[selectedDesertModel]
+                                val activeGemmaBackend = pipelineStatus.activeGemmaBackendLabel
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(end = 12.dp)
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text(
-                                            text = "Adaptive Smart Thinking",
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                        Text(
-                                            text = "Uses reasoning only on self-corrections, spoken lists, or structural rewrites, and outputs directly on simple sentences. On by default.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Switch(
-                                        checked = settings.gemmaAdaptiveThinking && !settings.gemmaDisableThinking,
-                                        enabled = adaptiveSwitchEnabled,
-                                        onCheckedChange = { adaptive ->
-                                            persistAndReload(settings.copy(gemmaAdaptiveThinking = adaptive))
-                                        }
-                                    )
-                                }
-
-                                if (!settings.gemmaDisableThinking) {
-                                    ThinkingEffortDropdown(
-                                        title = "Thinking Effort",
-                                        subtitle = "Controls how much reasoning token budget ${selectedLlm.title} uses when thinking is active.",
-                                        options = LlmThinkingEffort.LOCAL_OPTIONS,
-                                        selected = settings.localThinkingEffort,
-                                        onSelect = { effort ->
-                                            persistAndReload(settings.copy(localThinkingEffort = effort))
-                                        }
-                                    )
-                                }
-                            }
-
-                            SettingToggleRow(
-                                title = "Split Long Text into Chunks",
-                                subtitle = "Splits long transcripts into sentence-bounded passes for finite KV cache memory. On by default for local models.",
-                                checked = settings.localLlmChunkingEnabled,
-                                onCheckedChange = { chunking ->
-                                    persistAndReload(settings.copy(localLlmChunkingEnabled = chunking))
-                                }
-                            )
-                        } else {
-                            OpenAiApiEndpointSection(
-                                settings = settings,
-                                onPersistSettings = persistAndReload
-                            )
-                        }
-
-                        HorizontalDivider()
-
-                        Text(
-                            text = "System Prompt Preset",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = if (settings.llmProvider == LlmProviderMode.OPENAI_API) {
-                                "Sent as the system instruction to your OpenAI-compatible endpoint alongside Custom Vocabulary and anti-chatter guardrails."
-                            } else {
-                                "Each preset is tuned specifically for ${selectedLlm.title}'s size and architecture, or you can write a custom system prompt."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        GemmaPromptPreset.entries.forEach { preset ->
-                            val selected = settings.gemmaPromptPreset == preset
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        if (!selected) {
-                                            persistAndReload(settings.copy(gemmaPromptPreset = preset))
-                                        }
-                                    }
-                                    .padding(vertical = 4.dp, horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                RadioButton(
-                                    selected = selected,
-                                    onClick = {
-                                        if (!selected) {
-                                            persistAndReload(settings.copy(gemmaPromptPreset = preset))
-                                        }
-                                    }
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = preset.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                    )
-                                    Text(
-                                        text = preset.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-
-                        if (settings.gemmaPromptPreset == GemmaPromptPreset.CUSTOM) {
-                            OutlinedTextField(
-                                value = customPromptDraft,
-                                onValueChange = { updatedText ->
-                                    customPromptDraft = updatedText
-                                    persistAndReload(settings.copy(gemmaCustomPrompt = updatedText))
-                                },
-                                label = { Text("Custom System Prompt") },
-                                placeholder = {
-                                    Text(
-                                        GemmaPromptPreset.CUSTOM.promptForProvider(
-                                            settings.llmProvider,
-                                            selectedLlm
-                                        )
-                                    )
-                                },
-                                minLines = 3,
-                                maxLines = 8,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (customPromptDraft.isBlank()) {
-                                        "Using fallback instruction until you enter custom text."
-                                    } else {
-                                        "Anti-chatter & Custom Vocabulary guardrails are applied automatically."
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (customPromptDraft.isNotBlank()) {
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    OutlinedButton(
-                                        onClick = {
-                                            customPromptDraft = ""
-                                            persistAndReload(settings.copy(gemmaCustomPrompt = ""))
-                                        }
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.RestartAlt,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Reset")
-                                    }
-                                }
-                            }
-                        } else {
-                            val activeOptimizedPrompt = settings.gemmaPromptPreset.promptForProvider(
-                                settings.llmProvider,
-                                selectedLlm
-                            )
-                            var instructionPreviewExpanded by rememberSaveable { mutableStateOf(false) }
-                            val instructionHeaderTitle = if (settings.llmProvider == LlmProviderMode.OPENAI_API) {
-                                "Active System Instruction (Cloud API · ${settings.gemmaPromptPreset.shortLabel})"
-                            } else {
-                                "Active System Instruction (${selectedLlm.title})"
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { instructionPreviewExpanded = !instructionPreviewExpanded }
-                                            .padding(12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .padding(end = 8.dp)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(
-                                                text = instructionHeaderTitle,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                            if (!instructionPreviewExpanded) {
+                                            Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = "Tap to view or copy active prompt",
-                                                    style = MaterialTheme.typography.labelSmall,
+                                                    text = "${selectedLlm.title} (${selectedLlm.sizeGbLabel})",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = if (!activeGemmaBackend.isNullOrBlank()) {
+                                                        "On-device LiteRT-LM • Runtime: $activeGemmaBackend"
+                                                    } else {
+                                                        "On-device LiteRT-LM • Auto-unloads when idle"
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
-                                        }
-                                        Icon(
-                                            imageVector = if (instructionPreviewExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                            contentDescription = if (instructionPreviewExpanded) "Collapse system instruction" else "Expand system instruction",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    AnimatedVisibility(visible = instructionPreviewExpanded) {
-                                        Column(
-                                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Text(
-                                                text = activeOptimizedPrompt,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            val stateLabel = when {
+                                                localDownloadActive -> "Downloading"
+                                                gemmaLoadState == ModelLoadState.LOADED || gemmaLoadState == ModelLoadState.ACTIVE -> "In RAM"
+                                                isSelectedLlmDownloaded -> "Ready"
+                                                else -> "Not Downloaded"
+                                            }
+                                            CapabilityBadge(
+                                                text = stateLabel,
+                                                emphasized = isSelectedLlmDownloaded || localDownloadActive
                                             )
+                                        }
+                                        if (localDownloadActive) {
+                                            ModelDownloadProgressSection(
+                                                activeDownloadState = downloadState,
+                                                onPause = { ModelDownloadManager.pauseDownloads() },
+                                                onResume = { handleOptionalToggle(selectedDesertModel, true) }
+                                            )
+                                        } else if (!isSelectedLlmDownloaded) {
                                             OutlinedButton(
-                                                onClick = {
-                                                    customPromptDraft = activeOptimizedPrompt
-                                                    persistAndReload(
-                                                        settings.copy(
-                                                            gemmaPromptPreset = GemmaPromptPreset.CUSTOM,
-                                                            gemmaCustomPrompt = activeOptimizedPrompt
-                                                        )
-                                                    )
-                                                },
+                                                onClick = { handleOptionalToggle(selectedDesertModel, true) },
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Default.ContentCopy,
+                                                    imageVector = Icons.Default.CloudDownload,
                                                     contentDescription = null,
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Copy & Edit as Custom Prompt")
+                                                Text("Download ${selectedLlm.title} (${selectedLlm.sizeGbLabel})")
+                                            }
+                                        }
+                                        if (downloadState.errorMessage != null &&
+                                            downloadState.activeModel == selectedDesertModel
+                                        ) {
+                                            Text(
+                                                text = downloadState.errorMessage ?: "",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                            Button(
+                                                onClick = { handleOptionalToggle(selectedDesertModel, true) },
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.PlayArrow,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Resume ${selectedLlm.shortLabel} Download")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            else -> {
+                                key("openai_llm_endpoint") {
+                                    RemoteEndpointFieldsBlock(
+                                        baseUrl = settings.openAiBaseUrl,
+                                        apiKey = settings.openAiApiKey,
+                                        model = settings.openAiModel,
+                                        timeoutSeconds = settings.openAiTimeoutSeconds,
+                                        presets = OpenAiCompatibleClient.PRESETS.asCompat(),
+                                        urlPlaceholder = "https://api.openai.com/v1",
+                                        modelPlaceholder = "gpt-4o-mini",
+                                        urlSupportingDefault = "Accepts base URL, host:port (LAN Ollama/LM Studio), or /chat/completions.",
+                                        resolveEndpointPreview = OpenAiCompatibleClient::resolveChatCompletionsUrl,
+                                        includeAudioModelsInFetch = false,
+                                        timeoutOptions = listOf(10, 20, 30, 45),
+                                        testButtonLabel = "Test Connection",
+                                        testingButtonLabel = "Testing API Connection...",
+                                        onFieldsCommit = { url, key, model ->
+                                            persistAndReload(
+                                                settings.copy(
+                                                    llmProvider = LlmProviderMode.OPENAI_API,
+                                                    gemmaEnabled = true,
+                                                    openAiBaseUrl = url,
+                                                    openAiApiKey = key,
+                                                    openAiModel = model
+                                                )
+                                            )
+                                        },
+                                        onTimeoutChange = { seconds ->
+                                            persistAndReload(
+                                                settings.copy(
+                                                    llmProvider = LlmProviderMode.OPENAI_API,
+                                                    openAiTimeoutSeconds = seconds
+                                                )
+                                            )
+                                        },
+                                        onTestConnection = { url, key, model, timeout ->
+                                            OpenAiCompatibleClient.testConnection(
+                                                baseUrl = url,
+                                                apiKey = key,
+                                                model = model,
+                                                timeoutSeconds = timeout,
+                                                thinkingEffort = settings.openAiThinkingEffort,
+                                                customReasoningEffort = settings.openAiCustomReasoningEffort
+                                            )
+                                        },
+                                        footerTip = "Voice audio is transcribed on-device first; only transcript text is sent, and hidden reasoning blocks are stripped."
+                                    )
+                                }
+                            }
+                        }
+
+                        // 3. Compact Formatting Style Dropdown (shown only when Local AI or Cloud API is active)
+                        if (!isAiModeOff) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Formatting Style",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { styleDropdownExpanded = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = settings.gemmaPromptPreset.title,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = settings.gemmaPromptPreset.subtitle,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.Default.ArrowDropDown,
+                                                contentDescription = "Choose formatting style",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+
+                                    DropdownMenu(
+                                        expanded = styleDropdownExpanded,
+                                        onDismissRequest = { styleDropdownExpanded = false },
+                                        modifier = Modifier.fillMaxWidth(0.86f)
+                                    ) {
+                                        GemmaPromptPreset.entries.forEach { preset ->
+                                            val selected = settings.gemmaPromptPreset == preset
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                        Text(
+                                                            text = preset.title,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                        )
+                                                        Text(
+                                                            text = preset.subtitle,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                },
+                                                trailingIcon = {
+                                                    if (selected) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.CheckCircle,
+                                                            contentDescription = "Selected",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                },
+                                                onClick = {
+                                                    styleDropdownExpanded = false
+                                                    if (!selected) {
+                                                        persistAndReload(settings.copy(gemmaPromptPreset = preset))
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (settings.gemmaPromptPreset == GemmaPromptPreset.CUSTOM) {
+                                    val customPromptMode = if (isCloudModeSelected) {
+                                        LlmProviderMode.OPENAI_API
+                                    } else {
+                                        LlmProviderMode.LOCAL
+                                    }
+                                    OutlinedTextField(
+                                        value = customPromptDraft,
+                                        onValueChange = { updatedText ->
+                                            customPromptDraft = updatedText
+                                            persistAndReload(settings.copy(gemmaCustomPrompt = updatedText))
+                                        },
+                                        label = { Text("Custom System Prompt") },
+                                        placeholder = {
+                                            Text(
+                                                GemmaPromptPreset.CUSTOM.promptForProvider(
+                                                    customPromptMode,
+                                                    selectedLlm
+                                                )
+                                            )
+                                        },
+                                        minLines = 3,
+                                        maxLines = 8,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (customPromptDraft.isBlank()) {
+                                                "Using default instruction until custom text is entered."
+                                            } else {
+                                                "Custom Vocabulary & anti-chatter rules are applied automatically."
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (customPromptDraft.isNotBlank()) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            OutlinedButton(
+                                                onClick = {
+                                                    customPromptDraft = ""
+                                                    persistAndReload(settings.copy(gemmaCustomPrompt = ""))
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.RestartAlt,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Reset")
                                             }
                                         }
                                     }
@@ -1822,22 +1707,264 @@ fun SpeechRecognitionSettingsSection(
                             }
                         }
 
-                        val isSelectedLlmDownloaded = downloadedStatusMap[selectedDesertModel] == true
-                        if (settings.llmProvider == LlmProviderMode.LOCAL && isSelectedLlmDownloaded) {
+                        HorizontalDivider()
+
+                        // 4. Instant Cleanup (No AI) — simple standalone or pre-LLM switch
+                        SettingToggleRow(
+                            title = "Instant Cleanup (No AI)",
+                            subtitle = "Rule-based numbers, units, dates, lists & fillers in <1 ms. Works alone or before AI.",
+                            checked = settings.formattingEngineEnabled,
+                            onCheckedChange = {
+                                persistAndReload(settings.copy(formattingEngineEnabled = it))
+                            }
+                        )
+
+                        // 5. Collapsible Advanced AI Options Drawer (keeps primary view clean & scannable)
+                        if (!isAiModeOff) {
                             HorizontalDivider()
-                            LlmSpeedBenchmarkSection(
-                                selectedLlm = selectedLlm,
-                                smartPipeline = smartPipeline,
-                                isPipelineBusy = pipelineStatus.phase == PipelinePhase.TRANSCRIBING || downloadState.isRunning
-                            )
+
+                            val advancedSummary = if (isCloudModeSelected) {
+                                "Reasoning: ${settings.openAiThinkingEffort.title} · Chunking: ${if (settings.openAiChunkingEnabled) "On" else "Off"} · Prompt"
+                            } else {
+                                val thinkSummary = if (settings.gemmaDisableThinking) {
+                                    "Off"
+                                } else {
+                                    settings.localThinkingEffort.title
+                                }
+                                "Thinking: $thinkSummary · Chunking: ${if (settings.localLlmChunkingEnabled) "On" else "Off"} · Prompt & Benchmark"
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { advancedOptionsExpanded = !advancedOptionsExpanded }
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp)
+                                ) {
+                                    Text(
+                                        text = "Advanced AI Options",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = advancedSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (advancedOptionsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = if (advancedOptionsExpanded) "Collapse advanced AI options" else "Expand advanced AI options",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            AnimatedVisibility(visible = advancedOptionsExpanded) {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    if (isLocalModeSelected) {
+                                        val activeThinkingSupported = selectedLlm.supportsThinking
+                                        SettingToggleRow(
+                                            title = if (activeThinkingSupported) {
+                                                "Disable Model Thinking"
+                                            } else {
+                                                "Disable Model Thinking (Always Direct)"
+                                            },
+                                            subtitle = if (activeThinkingSupported) {
+                                                "Skips ${selectedLlm.title}'s reasoning step for faster direct output."
+                                            } else {
+                                                "${selectedLlm.title} runs in direct non-thinking mode."
+                                            },
+                                            checked = if (activeThinkingSupported) settings.gemmaDisableThinking else true,
+                                            enabled = activeThinkingSupported,
+                                            onCheckedChange = { disableThinking ->
+                                                if (activeThinkingSupported) {
+                                                    persistAndReload(settings.copy(gemmaDisableThinking = disableThinking))
+                                                }
+                                            }
+                                        )
+
+                                        if (activeThinkingSupported) {
+                                            SettingToggleRow(
+                                                title = "Adaptive Smart Thinking",
+                                                subtitle = "Thinks only on self-corrections, lists, or complex edits; fast direct output on simple sentences.",
+                                                checked = settings.gemmaAdaptiveThinking && !settings.gemmaDisableThinking,
+                                                enabled = !settings.gemmaDisableThinking,
+                                                onCheckedChange = { adaptive ->
+                                                    persistAndReload(settings.copy(gemmaAdaptiveThinking = adaptive))
+                                                }
+                                            )
+
+                                            if (!settings.gemmaDisableThinking) {
+                                                ThinkingEffortDropdown(
+                                                    title = "Thinking Effort",
+                                                    subtitle = "Reasoning token budget when ${selectedLlm.title} thinking is active.",
+                                                    options = LlmThinkingEffort.LOCAL_OPTIONS,
+                                                    selected = settings.localThinkingEffort,
+                                                    onSelect = { effort ->
+                                                        persistAndReload(settings.copy(localThinkingEffort = effort))
+                                                    }
+                                                )
+                                            }
+                                        }
+
+                                        SettingToggleRow(
+                                            title = "Split Long Text into Chunks",
+                                            subtitle = "Splits long transcripts into sentence-bounded passes to protect local KV cache memory.",
+                                            checked = settings.localLlmChunkingEnabled,
+                                            onCheckedChange = { chunking ->
+                                                persistAndReload(settings.copy(localLlmChunkingEnabled = chunking))
+                                            }
+                                        )
+                                    } else {
+                                        ThinkingEffortDropdown(
+                                            title = "Reasoning Effort",
+                                            subtitle = "Controls reasoning_effort sent to your API endpoint. Hidden thinking blocks are stripped automatically.",
+                                            options = LlmThinkingEffort.API_OPTIONS,
+                                            selected = settings.openAiThinkingEffort,
+                                            allowCustom = true,
+                                            customValue = settings.openAiCustomReasoningEffort,
+                                            showApiBadges = true,
+                                            onSelect = { effort ->
+                                                persistAndReload(settings.copy(openAiThinkingEffort = effort))
+                                            },
+                                            onCustomValueChange = { custom ->
+                                                persistAndReload(
+                                                    settings.copy(
+                                                        openAiThinkingEffort = LlmThinkingEffort.CUSTOM,
+                                                        openAiCustomReasoningEffort = custom
+                                                    )
+                                                )
+                                            }
+                                        )
+
+                                        SettingToggleRow(
+                                            title = "Split Long Text into Chunks",
+                                            subtitle = "Off by default so cloud models format full transcripts in one pass. Enable for small local servers.",
+                                            checked = settings.openAiChunkingEnabled,
+                                            onCheckedChange = { chunking ->
+                                                persistAndReload(settings.copy(openAiChunkingEnabled = chunking))
+                                            }
+                                        )
+                                    }
+
+                                    if (settings.gemmaPromptPreset != GemmaPromptPreset.CUSTOM) {
+                                        val activeModeForPrompt = if (isCloudModeSelected) {
+                                            LlmProviderMode.OPENAI_API
+                                        } else {
+                                            LlmProviderMode.LOCAL
+                                        }
+                                        val activeOptimizedPrompt = settings.gemmaPromptPreset.promptForProvider(
+                                            activeModeForPrompt,
+                                            selectedLlm
+                                        )
+                                        var instructionPreviewExpanded by rememberSaveable { mutableStateOf(false) }
+                                        val instructionHeaderTitle = if (isCloudModeSelected) {
+                                            "Active System Prompt (Cloud API · ${settings.gemmaPromptPreset.shortLabel})"
+                                        } else {
+                                            "Active System Prompt (${selectedLlm.title} · ${settings.gemmaPromptPreset.shortLabel})"
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.fillMaxWidth()) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable { instructionPreviewExpanded = !instructionPreviewExpanded }
+                                                        .padding(12.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .padding(end = 8.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = instructionHeaderTitle,
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                        if (!instructionPreviewExpanded) {
+                                                            Text(
+                                                                text = "Tap to view or copy active prompt",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    }
+                                                    Icon(
+                                                        imageVector = if (instructionPreviewExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                                        contentDescription = if (instructionPreviewExpanded) "Collapse system prompt" else "Expand system prompt",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                AnimatedVisibility(visible = instructionPreviewExpanded) {
+                                                    Column(
+                                                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = activeOptimizedPrompt,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                customPromptDraft = activeOptimizedPrompt
+                                                                persistAndReload(
+                                                                    settings.copy(
+                                                                        gemmaPromptPreset = GemmaPromptPreset.CUSTOM,
+                                                                        gemmaCustomPrompt = activeOptimizedPrompt
+                                                                    )
+                                                                )
+                                                            },
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.ContentCopy,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(6.dp))
+                                                            Text("Copy & Edit as Custom Prompt")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (isLocalModeSelected && isSelectedLlmDownloaded) {
+                                        HorizontalDivider()
+                                        LlmSpeedBenchmarkSection(
+                                            selectedLlm = selectedLlm,
+                                            smartPipeline = smartPipeline,
+                                            isPipelineBusy = pipelineStatus.phase == PipelinePhase.TRANSCRIBING || downloadState.isRunning
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 5. Hardware Acceleration Selector (Auto / NPU / GPU / CPU) — CPU-Only for Nemotron
-        val accelEnabled = !isNemotronSelected
+        // 5. Hardware Acceleration Selector (Auto / NPU / GPU / CPU) — CPU-Only for Nemotron (applies to Gemma 4 E2B when enabled)
+        val accelEnabled = !isNemotronSelected || settings.isLocalLlmEnabled
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -1866,7 +1993,9 @@ fun SpeechRecognitionSettingsSection(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (!accelEnabled) {
+                            if (isNemotronSelected && settings.isLocalLlmEnabled) {
+                                CapabilityBadge(text = "Gemma 4 E2B Only")
+                            } else if (!accelEnabled) {
                                 CapabilityBadge(text = "CPU-Only (Nemotron)")
                             }
                         }
@@ -1877,7 +2006,11 @@ fun SpeechRecognitionSettingsSection(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Detected NPU / SoC: ${pipelineStatus.detectedNpuSummary}",
+                                text = if (isNemotronSelected) {
+                                    "Nemotron runs CPU-only; this accelerator applies to Gemma 4 E2B formatting."
+                                } else {
+                                    "Detected NPU / SoC: ${pipelineStatus.detectedNpuSummary}"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1941,8 +2074,8 @@ fun SpeechRecognitionSettingsSection(
             }
         }
 
-        // 6. Custom Vocabulary Editor (Unsupported / Grayed Out for Nemotron)
-        val vocabEnabled = !isNemotronSelected
+        // 6. Custom Vocabulary Editor (Supported by Voz and by AI Formatting under Nemotron)
+        val vocabEnabled = !isNemotronSelected || settings.isAiPostProcessingActive
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -1966,16 +2099,21 @@ fun SpeechRecognitionSettingsSection(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f)
                     )
-                    if (!vocabEnabled) {
+                    if (isNemotronSelected) {
                         Spacer(modifier = Modifier.width(8.dp))
-                        CapabilityBadge(text = "Unsupported (Nemotron)")
+                        CapabilityBadge(
+                            text = if (settings.isAiPostProcessingActive) "Used by AI" else "Needs AI Formatter"
+                        )
                     }
                 }
                 Text(
-                    text = if (vocabEnabled) {
-                        "Add domain-specific terms, proper nouns, or acronyms to bias Voz transcription."
-                    } else {
-                        "Custom vocabulary biasing is only supported by Voz and AI Post-Processing."
+                    text = when {
+                        !isNemotronSelected ->
+                            "Add domain-specific terms, proper nouns, or acronyms to bias Voz and AI post-processing."
+                        settings.isAiPostProcessingActive ->
+                            "Passed to ${if (settings.isOpenAiApiEnabled) settings.openAiModel.trim() else settings.selectedLlmModel.shortLabel} so brand names, terms & acronyms are spelled correctly."
+                        else ->
+                            "Enable Local AI or Cloud API in 'Text Formatting & AI' above to apply custom vocabulary to Nemotron transcripts."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2110,8 +2248,14 @@ fun SpeechRecognitionSettingsSection(
                             } else {
                                 "${model.sizeMb} MB"
                             }
+                            val chunkSuffix = if (model == DesertAntModel.NEMOTRON_3_5_INT8 && isDownloaded) {
+                                val extraChunks = cachedNemotronChunks.size
+                                if (extraChunks > 1) " • ${settings.nemotronChunkSize.shortLabel} + ${extraChunks - 1} more" else " • ${settings.nemotronChunkSize.shortLabel}"
+                            } else {
+                                ""
+                            }
                             val statusText = when {
-                                settings.nemotronLiveModeEnabled && model != DesertAntModel.NEMOTRON_3_5_INT8 && isDownloaded ->
+                                settings.nemotronLiveModeEnabled && model != DesertAntModel.NEMOTRON_3_5_INT8 && !isEnabled && isDownloaded ->
                                     "Downloaded • $sizeLabel (Bypassed — Nemotron Live active)"
                                 model == DesertAntModel.VOZ && settings.isRemoteVozActive ->
                                     if (isOnDisk) "Downloaded • $sizeLabel (Unused — Remote Voz API active)" else "Using Remote Voz API (${model.sizeMb} MB saved)"
@@ -2125,8 +2269,8 @@ fun SpeechRecognitionSettingsSection(
                                 } else {
                                     "Downloaded • $sizeLabel (Bypassed by AI)"
                                 }
-                                isDownloaded && isEnabled -> "Downloaded • $sizeLabel (Active$ramTag)"
-                                isDownloaded && !isEnabled -> "Downloaded • $sizeLabel (Inactive)"
+                                isDownloaded && isEnabled -> "Downloaded • $sizeLabel (Active$chunkSuffix$ramTag)"
+                                isDownloaded && !isEnabled -> "Downloaded • $sizeLabel (Inactive$chunkSuffix)"
                                 else -> "Not downloaded (${if (model.isLlmModel) model.sizeGbLabel else "${model.sizeMb} MB"})"
                             }
                             Text(
@@ -2220,121 +2364,6 @@ fun SpeechRecognitionSettingsSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.align(Alignment.CenterHorizontally)
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LlmModelOptionCard(
-    choice: LlmModelChoice,
-    selected: Boolean,
-    isDownloaded: Boolean,
-    loadState: ModelLoadState?,
-    isDownloading: Boolean,
-    onSelect: () -> Unit
-) {
-    val borderColor = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
-    }
-    val containerColor = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-    } else {
-        MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
-    }
-    val stateLabel = when {
-        isDownloading -> "Downloading..."
-        loadState == ModelLoadState.LOADED || loadState == ModelLoadState.ACTIVE -> "Loaded"
-        isDownloaded -> "Downloaded"
-        else -> null
-    }
-    val stateColor = when {
-        isDownloading -> Color(0xFFEF6C00)
-        loadState == ModelLoadState.LOADED || loadState == ModelLoadState.ACTIVE -> Color(0xFF2E7D32)
-        isDownloaded -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = containerColor,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                color = borderColor,
-                shape = RoundedCornerShape(12.dp)
-            )
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onSelect() }
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            RadioButton(
-                selected = selected,
-                onClick = onSelect
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = choice.title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = when (choice) {
-                            LlmModelChoice.GEMMA_4_E2B -> MaterialTheme.colorScheme.primaryContainer
-                        }
-                    ) {
-                        Text(
-                            text = choice.badgeLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = when (choice) {
-                                LlmModelChoice.GEMMA_4_E2B -> MaterialTheme.colorScheme.onPrimaryContainer
-                            },
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "${choice.sizeGbLabel} • ${choice.description}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (stateLabel != null) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stateLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = stateColor
-                        )
-                    }
-                }
             }
         }
     }
@@ -2517,7 +2546,7 @@ private fun CapabilityBadge(
 }
 
 @Composable
-private fun ModelDownloadProgressSection(
+internal fun ModelDownloadProgressSection(
     activeDownloadState: DownloadSessionState,
     onPause: () -> Unit,
     onResume: () -> Unit
@@ -3077,119 +3106,171 @@ private fun BenchmarkMetricPassCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun OpenAiApiEndpointSection(
+// GeminiNanoStatusChip, GeminiNanoCollapsibleSection, and GeminiNanoVariantCard live in GeminiNanoSettingsComponents.kt
+// (excluded from compilation via app/build.gradle.kts while Gemini Nano is disabled).
+
+private data class SnapshotRefreshBundle(
+    val settings: ModelSettings,
+    val downloaded: Map<DesertAntModel, Boolean>,
+    val bytes: Map<DesertAntModel, Long>,
+    val nemotronChunks: Set<NemotronChunkSize>
+)
+
+internal fun triggerNemotronChunkSelection(
+    context: Context,
+    scope: CoroutineScope,
     settings: ModelSettings,
-    onPersistSettings: (ModelSettings) -> Unit
+    targetChunk: NemotronChunkSize,
+    persistAndReload: (ModelSettings) -> Unit,
+    onDownloadCompleted: () -> Unit
 ) {
-    val urlReady = OpenAiCompatibleClient.isValidHttpUrl(settings.openAiBaseUrl)
-    val modelReady = settings.openAiModel.trim().isNotEmpty()
-
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SettingToggleRow(
-            title = "Enable AI Post-Processing (OpenAI API)",
-            subtitle = when {
-                !urlReady || !modelReady -> "Enter a valid Base URL & Model ID below."
-                settings.gemmaEnabled -> "Active · ${settings.openAiModel.trim()} (${settings.openAiTimeoutSeconds}s timeout)"
-                else -> "Configured · Toggle on to format transcripts remotely."
-            },
-            checked = settings.gemmaEnabled && settings.llmProvider == LlmProviderMode.OPENAI_API,
-            onCheckedChange = { enabled ->
-                onPersistSettings(
-                    settings.copy(
-                        llmProvider = LlmProviderMode.OPENAI_API,
-                        gemmaEnabled = enabled
-                    )
+    scope.launch {
+        val chunkDownloaded = withContext(Dispatchers.IO) {
+            DesertAntModelStorage.isNemotronChunkDownloaded(context, targetChunk)
+        }
+        if (chunkDownloaded) {
+            ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
+            persistAndReload(
+                settings.copy(
+                    nemotronLiveModeEnabled = true,
+                    nemotronChunkSize = targetChunk
                 )
-            }
-        )
-
-        key("openai_llm_endpoint") {
-            RemoteEndpointFieldsBlock(
-                baseUrl = settings.openAiBaseUrl,
-                apiKey = settings.openAiApiKey,
-                model = settings.openAiModel,
-                timeoutSeconds = settings.openAiTimeoutSeconds,
-                presets = OpenAiCompatibleClient.PRESETS.asCompat(),
-                urlPlaceholder = "https://api.openai.com/v1",
-                modelPlaceholder = "gpt-4o-mini",
-                urlSupportingDefault = "Accepts base URL, host:port (LAN Ollama/LM Studio), or /chat/completions.",
-                resolveEndpointPreview = OpenAiCompatibleClient::resolveChatCompletionsUrl,
-                includeAudioModelsInFetch = false,
-                timeoutOptions = listOf(10, 20, 30, 45),
-                testButtonLabel = "Test Connection",
-                testingButtonLabel = "Testing API Connection...",
-                onFieldsCommit = { url, key, model ->
-                    onPersistSettings(
-                        settings.copy(
-                            llmProvider = LlmProviderMode.OPENAI_API,
-                            openAiBaseUrl = url,
-                            openAiApiKey = key,
-                            openAiModel = model
-                        )
-                    )
-                },
-                onTimeoutChange = { seconds ->
-                    onPersistSettings(
-                        settings.copy(
-                            llmProvider = LlmProviderMode.OPENAI_API,
-                            openAiTimeoutSeconds = seconds
-                        )
-                    )
-                },
-                onTestConnection = { url, key, model, timeout ->
-                    OpenAiCompatibleClient.testConnection(
-                        baseUrl = url,
-                        apiKey = key,
-                        model = model,
-                        timeoutSeconds = timeout,
-                        thinkingEffort = settings.openAiThinkingEffort,
-                        customReasoningEffort = settings.openAiCustomReasoningEffort
-                    )
-                },
-                footerTip = if (settings.isRemoteVozActive) {
-                    "Tip: Hidden reasoning/thinking output is automatically stripped so only final formatted text is pasted."
-                } else {
-                    "Tip: Voice audio is transcribed offline on your device first; only transcript text is sent, and hidden reasoning/thinking output is stripped automatically."
-                }
+            )
+        } else {
+            ModelDownloadManager.startNemotronChunkQueue(
+                context = context,
+                chunkSize = targetChunk,
+                autoEnableOnComplete = true,
+                onAllCompleted = onDownloadCompleted
             )
         }
+    }
+}
 
-        ThinkingEffortDropdown(
-            title = "Reasoning Effort",
-            subtitle = "Choose a reasoning depth preset (including Max) or enter any custom level supported by your endpoint. Hidden thinking blocks are stripped automatically.",
-            options = LlmThinkingEffort.API_OPTIONS,
-            selected = settings.openAiThinkingEffort,
-            allowCustom = true,
-            customValue = settings.openAiCustomReasoningEffort,
-            showApiBadges = true,
-            onSelect = { effort ->
-                onPersistSettings(settings.copy(openAiThinkingEffort = effort))
-            },
-            onCustomValueChange = { custom ->
-                onPersistSettings(
-                    settings.copy(
-                        openAiThinkingEffort = LlmThinkingEffort.CUSTOM,
-                        openAiCustomReasoningEffort = custom
-                    )
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun NemotronChunkSizeSelector(
+    selectedChunkSize: NemotronChunkSize,
+    cachedChunks: Set<NemotronChunkSize>,
+    downloadState: DownloadSessionState,
+    onSelectChunk: (NemotronChunkSize) -> Unit
+) {
+    val activeDownloadingChunk = if (downloadState.activeModel == DesertAntModel.NEMOTRON_3_5_INT8 &&
+        (downloadState.isRunning || downloadState.isPaused)
+    ) {
+        downloadState.activeNemotronChunkSize
+    } else {
+        null
+    }
+    val displayChunk = activeDownloadingChunk ?: selectedChunkSize
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "Streaming Chunk Window",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            NemotronChunkSize.entries.forEach { chunk ->
+                val isSelected = displayChunk == chunk
+                val isCached = chunk in cachedChunks
+                FilterChip(
+                    selected = isSelected,
+                    onClick = { onSelectChunk(chunk) },
+                    label = { Text(chunk.shortLabel) },
+                    leadingIcon = if (isCached) {
+                        {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Downloaded",
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    } else {
+                        null
+                    }
                 )
             }
-        )
-
-        SettingToggleRow(
-            title = "Split Long Text into Chunks",
-            subtitle = "Off by default — cloud models have huge context windows and format your entire transcript in one pass. Enable only for small local servers.",
-            checked = settings.openAiChunkingEnabled,
-            onCheckedChange = { chunking ->
-                onPersistSettings(settings.copy(openAiChunkingEnabled = chunking))
-            }
+        }
+        Text(
+            text = "${displayChunk.shortLabel} · ${displayChunk.summary}. Decoder & joiner are shared; switching uncached sizes downloads only the encoder (~627 MB).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
 
-// GeminiNanoStatusChip, GeminiNanoCollapsibleSection, and GeminiNanoVariantCard live in GeminiNanoSettingsComponents.kt
-// (excluded from compilation via app/build.gradle.kts while Gemini Nano is disabled).
+@Composable
+private fun AiFormatterModeCard(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val subtitleColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val borderColor = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = subtitleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
 
 private fun formatStorageBytesLabel(bytes: Long): String {
     if (bytes <= 0L) return "0 MB"

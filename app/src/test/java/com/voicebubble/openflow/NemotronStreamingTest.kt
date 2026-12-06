@@ -23,10 +23,13 @@ import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.LlmProviderMode
 import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelSettings
+import com.voicebubble.openflow.settings.NemotronChunkSize
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 import kotlin.math.PI
 import kotlin.math.ln
 import kotlin.math.sin
@@ -185,7 +188,70 @@ class NemotronStreamingTest {
     }
 
     @Test
-    fun `ModelSettings and ModelDownloadManager enforce CPU-only and text formatting off for Nemotron Live Mode`() {
+    fun `NemotronChunkSize catalog variants share decoder joiner tokens and scale tail flush window`() {
+        assertEquals(5, NemotronChunkSize.entries.size)
+        assertEquals(NemotronChunkSize.MS_560, NemotronChunkSize.fromId("unknown"))
+        assertEquals(NemotronChunkSize.MS_80, NemotronChunkSize.fromId("80ms"))
+        assertEquals(NemotronChunkSize.MS_160, NemotronChunkSize.fromId("160ms"))
+        assertEquals(NemotronChunkSize.MS_320, NemotronChunkSize.fromId("320ms"))
+        assertEquals(NemotronChunkSize.MS_560, NemotronChunkSize.fromId("560ms"))
+        assertEquals(NemotronChunkSize.MS_1120, NemotronChunkSize.fromId("1120ms"))
+
+        // 560ms preserves legacy `encoder.int8.onnx` filename so existing caches need zero re-download
+        assertEquals("encoder.int8.onnx", NemotronChunkSize.MS_560.encoderFileName)
+        assertEquals("encoder_80ms.int8.onnx", NemotronChunkSize.MS_80.encoderFileName)
+        assertEquals("encoder_160ms.int8.onnx", NemotronChunkSize.MS_160.encoderFileName)
+        assertEquals("encoder_320ms.int8.onnx", NemotronChunkSize.MS_320.encoderFileName)
+        assertEquals("encoder_1120ms.int8.onnx", NemotronChunkSize.MS_1120.encoderFileName)
+
+        val sharedNames = listOf("decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
+        val baselineArtifacts = ModelDownloadManager.artifactsForNemotron(NemotronChunkSize.MS_560)
+        assertEquals(682_215_356L, ModelDownloadManager.nemotronTotalBytes(NemotronChunkSize.MS_560))
+
+        for (chunk in NemotronChunkSize.entries) {
+            assertEquals(64, chunk.encoderSha256.length)
+            assertTrue(chunk.encoderSizeBytes > 600_000_000L)
+            assertTrue(chunk.encoderDownloadUrl.startsWith("https://huggingface.co/csukuangfj2/"))
+            assertTrue(chunk.encoderDownloadUrl.contains("${chunk.ms}ms"))
+
+            val artifacts = ModelDownloadManager.artifactsForNemotron(chunk)
+            assertEquals(4, artifacts.size)
+            assertEquals(chunk.encoderFileName, artifacts[0].relativePath)
+            assertEquals(chunk.encoderSizeBytes, artifacts[0].sizeBytes)
+            assertEquals(chunk.encoderSha256, artifacts[0].sha256)
+            assertEquals(sharedNames, artifacts.drop(1).map { it.relativePath })
+            assertEquals(baselineArtifacts.drop(1), artifacts.drop(1))
+        }
+
+        // Dynamic tail flush guarantees even 1120ms (windowSize=121) has enough lookahead frames
+        assertTrue(NemotronStreamingRecognizer.defaultTailSilenceSamples(65) >= 11_200)
+        assertTrue(NemotronStreamingRecognizer.defaultTailSilenceSamples(121) >= (121 + 10) * 160)
+    }
+
+    @Test
+    fun `DesertAntModelStorage isModelDirectoryComplete distinguishes Nemotron chunk encoders in shared directory`() {
+        val tempRoot = Files.createTempDirectory("nemotron_chunk_dir_test").toFile()
+        try {
+            val artifacts560 = ModelDownloadManager.artifactsForNemotron(NemotronChunkSize.MS_560)
+            val artifacts160 = ModelDownloadManager.artifactsForNemotron(NemotronChunkSize.MS_160)
+
+            // Create sparse files with exact expected byte lengths for 560ms only
+            for (artifact in artifacts560) {
+                java.io.RandomAccessFile(File(tempRoot, artifact.relativePath), "rw").use { raf ->
+                    raf.setLength(artifact.sizeBytes)
+                }
+            }
+            DesertAntModelStorage.writeModelManifest(tempRoot, artifacts560)
+
+            assertTrue(DesertAntModelStorage.isModelDirectoryComplete(tempRoot, artifacts560))
+            assertFalse(DesertAntModelStorage.isModelDirectoryComplete(tempRoot, artifacts160))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ModelSettings and ModelDownloadManager support configurable Nemotron chunks and AI formatting for both engines`() {
         val model = DesertAntModel.NEMOTRON_3_5_INT8
         assertTrue(model.isExperimental)
         assertFalse(model.isLlmModel)
@@ -201,44 +267,75 @@ class NemotronStreamingTest {
             assertTrue(artifact.downloadUrl!!.startsWith("https://huggingface.co/"))
         }
 
-        // Disabled by default (including live transcript preview in bubble)
+        // Disabled by default (including live transcript preview in bubble; chunk defaults to 560ms)
         val defaults = ModelSettings()
         assertFalse(defaults.nemotronLiveModeEnabled)
+        assertEquals(NemotronChunkSize.MS_560, defaults.nemotronChunkSize)
         assertTrue(defaults.nemotronAutoLanguage)
         assertFalse(defaults.nemotronLivePreviewInBubble)
         assertFalse(defaults.isModelEnabled(model))
         assertTrue(defaults.canDeleteModel(model))
 
-        // Enabled enforces formatting off, keeps bubble preview off by default, and replaces Voz/Ear/Punct/LLM
-        val nemotronOn = defaults.copy(
+        // Nemotron with Local Gemma 4 E2B enables both Nemotron and Gemma while keeping Voz/Ear/Punct disabled
+        val nemotronWithLocalLlm = defaults.copy(
             nemotronLiveModeEnabled = true,
+            nemotronChunkSize = NemotronChunkSize.MS_160,
             earEnabled = true,
             punctEnabled = true,
             gemmaEnabled = true,
             formattingEngineEnabled = true,
             llmProvider = LlmProviderMode.LOCAL
         )
-        assertFalse(nemotronOn.nemotronLivePreviewInBubble)
-        assertEquals(listOf(model), nemotronOn.enabledModels())
-        assertEquals(listOf(model), nemotronOn.plannedLocalModels())
-        assertEquals(850, nemotronOn.estimatedPeakRamMb)
-        assertEquals(850, nemotronOn.plannedPeakRamMb())
-        assertEquals(model.sizeMb, nemotronOn.activeDiskFootprintMb)
-        assertFalse(nemotronOn.isPunctEffectivelyActive)
-        assertEquals("Off (Nemotron Live)", nemotronOn.aiSectionSummaryLabel)
+        val gemma = DesertAntModel.GEMMA_4_E2B
+        assertFalse(nemotronWithLocalLlm.nemotronLivePreviewInBubble)
+        assertEquals(listOf(model, gemma), nemotronWithLocalLlm.enabledModels())
+        assertEquals(listOf(model, gemma), nemotronWithLocalLlm.plannedLocalModels())
+        assertEquals(
+            850 + defaults.selectedLlmModel.estimatedIncrementalRamMb,
+            nemotronWithLocalLlm.estimatedPeakRamMb
+        )
+        assertEquals(
+            850 + defaults.selectedLlmModel.estimatedIncrementalRamMb,
+            nemotronWithLocalLlm.plannedPeakRamMb()
+        )
+        assertEquals(model.sizeMb + gemma.sizeMb, nemotronWithLocalLlm.activeDiskFootprintMb)
+        assertFalse(nemotronWithLocalLlm.isPunctEffectivelyActive)
+        assertEquals("Local · Gemma 4 E2B", nemotronWithLocalLlm.aiSectionSummaryLabel)
 
-        val nemotronWithBubblePreview = nemotronOn.copy(nemotronLivePreviewInBubble = true)
-        assertTrue(nemotronWithBubblePreview.nemotronLivePreviewInBubble)
-        assertEquals("Off (Nemotron Live)", nemotronWithBubblePreview.aiSectionSummaryLabel)
-        assertFalse(nemotronWithBubblePreview.isPunctEffectivelyActive)
+        assertTrue(nemotronWithLocalLlm.isModelEnabled(model))
+        assertTrue(nemotronWithLocalLlm.isModelEnabled(gemma))
+        assertFalse(nemotronWithLocalLlm.canDeleteModel(model))
+        assertFalse(nemotronWithLocalLlm.canDeleteModel(gemma))
+        assertFalse(nemotronWithLocalLlm.isModelEnabled(DesertAntModel.VOZ))
+        assertFalse(nemotronWithLocalLlm.isModelLocallyRequired(DesertAntModel.VOZ))
+        assertTrue(nemotronWithLocalLlm.canDeleteModel(DesertAntModel.VOZ))
+        assertTrue(nemotronWithLocalLlm.canDeleteModel(DesertAntModel.EAR))
+        assertTrue(nemotronWithLocalLlm.canDeleteModel(DesertAntModel.PUNCT))
 
-        assertTrue(nemotronOn.isModelEnabled(model))
-        assertFalse(nemotronOn.canDeleteModel(model))
-        assertFalse(nemotronOn.isModelEnabled(DesertAntModel.VOZ))
-        assertFalse(nemotronOn.isModelLocallyRequired(DesertAntModel.VOZ))
-        assertTrue(nemotronOn.canDeleteModel(DesertAntModel.VOZ))
-        assertTrue(nemotronOn.canDeleteModel(DesertAntModel.EAR))
-        assertTrue(nemotronOn.canDeleteModel(DesertAntModel.PUNCT))
-        assertTrue(nemotronOn.canDeleteModel(DesertAntModel.GEMMA_4_E2B))
+        // Nemotron with Cloud OpenAI API uses only Nemotron locally and shows API summary
+        val nemotronWithApi = nemotronWithLocalLlm.copy(llmProvider = LlmProviderMode.OPENAI_API)
+        assertEquals(listOf(model), nemotronWithApi.enabledModels())
+        assertEquals(850, nemotronWithApi.estimatedPeakRamMb)
+        assertEquals(model.sizeMb, nemotronWithApi.activeDiskFootprintMb)
+        assertEquals("API · gpt-4o-mini", nemotronWithApi.aiSectionSummaryLabel)
+        assertTrue(nemotronWithApi.canDeleteModel(gemma))
+
+        // Nemotron with Instant Formatting Engine only or all formatting off
+        val nemotronInstantOnly = defaults.copy(
+            nemotronLiveModeEnabled = true,
+            formattingEngineEnabled = true,
+            gemmaEnabled = false
+        )
+        assertEquals("Instant Engine", nemotronInstantOnly.aiSectionSummaryLabel)
+        assertEquals(listOf(model), nemotronInstantOnly.enabledModels())
+
+        val nemotronPlain = defaults.copy(
+            nemotronLiveModeEnabled = true,
+            formattingEngineEnabled = false,
+            gemmaEnabled = false
+        )
+        assertEquals("Off", nemotronPlain.aiSectionSummaryLabel)
+        assertEquals(listOf(model), nemotronPlain.enabledModels())
+        assertTrue(nemotronPlain.canDeleteModel(gemma))
     }
 }

@@ -34,7 +34,8 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Strictly **CPU-only** ONNX Runtime streaming recognizer for NVIDIA Nemotron 3.5 ASR Streaming 0.6B INT8 (560ms).
+ * Strictly **CPU-only** ONNX Runtime streaming recognizer for NVIDIA Nemotron 3.5 ASR Streaming 0.6B INT8
+ * (`80ms`, `160ms`, `320ms`, `560ms`, or `1120ms`).
  *
  * Key guarantees:
  * - Executes exclusively on ONNX Runtime CPU EP (`addCPU(true)`); never registers QNN, NNAPI, or XNNPACK.
@@ -45,7 +46,8 @@ import kotlin.math.min
  *   never unload native ONNX Runtime sessions while a frame is mid-decode.
  */
 class NemotronStreamingRecognizer(
-    modelDir: File
+    modelDir: File,
+    private val encoderFileName: String = ENCODER_FILE_NAME
 ) : AutoCloseable {
 
     companion object {
@@ -61,7 +63,16 @@ class NemotronStreamingRecognizer(
         const val DEFAULT_FEAT_DIM = 128
         const val DEFAULT_AUTO_PROMPT_ID = 101
         const val MAX_SYMBOLS_PER_FRAME = 10
-        const val DEFAULT_TAIL_SILENCE_SAMPLES = 11_200 // 0.70 s @ 16 kHz (70 frames > 65-frame window)
+        const val DEFAULT_TAIL_SILENCE_SAMPLES = 11_200 // 0.70 s minimum @ 16 kHz
+
+        /**
+         * Ensures the flush silence tail always covers at least `windowSize + 10` frames so even
+         * larger lookahead encoders (e.g. `1120ms`, `windowSize = 121`) flush all trailing speech.
+         */
+        fun defaultTailSilenceSamples(windowSize: Int): Int {
+            val dynamicSamples = (windowSize.coerceAtLeast(DEFAULT_WINDOW_SIZE) + 10) * NemotronFbankExtractor.FRAME_SHIFT
+            return max(DEFAULT_TAIL_SILENCE_SAMPLES, dynamicSamples)
+        }
 
         private val LANGUAGE_TAG_REGEX = Regex("^<[a-z]{2,3}(?:-[A-Z]{2})?>$")
         private val SPECIAL_PIPE_TAG_REGEX = Regex("^<\\|.*\\|>$")
@@ -276,7 +287,7 @@ class NemotronStreamingRecognizer(
 
     init {
         val initStart = SystemClock.elapsedRealtime()
-        val encoderFile = File(modelDir, ENCODER_FILE_NAME)
+        val encoderFile = File(modelDir, encoderFileName)
         val decoderFile = File(modelDir, DECODER_FILE_NAME)
         val joinerFile = File(modelDir, JOINER_FILE_NAME)
         val tokensFile = File(modelDir, TOKENS_FILE_NAME)
@@ -442,6 +453,22 @@ class NemotronStreamingRecognizer(
         }
     }
 
+    /**
+     * Convenience helper for non-live batch decoding of a complete 16 kHz mono audio buffer.
+     */
+    fun transcribeSamples(
+        samples: FloatArray,
+        languageCode: String? = null,
+        autoLanguage: Boolean = true
+    ): String {
+        if (samples.isEmpty()) return ""
+        return openSession(languageCode = languageCode, autoLanguage = autoLanguage).use { session ->
+            session.acceptAudio(samples)
+            session.decodeAvailableChunks()
+            session.finishAndFlush().trim()
+        }
+    }
+
     private fun onSessionClosed() {
         val releaseNow = synchronized(lifecycleLock) {
             if (activeSessions > 0) activeSessions--
@@ -528,10 +555,15 @@ class NemotronStreamingRecognizer(
             return assembleTranscriptText(emittedTokens, tokens, blankId)
         }
 
-        fun finishAndFlush(tailSilenceSamples: Int = DEFAULT_TAIL_SILENCE_SAMPLES): String {
+        fun finishAndFlush(tailSilenceSamples: Int = -1): String {
             if (closed) return assembleTranscriptText(emittedTokens, tokens, blankId)
-            if (tailSilenceSamples > 0) {
-                fbank.acceptWaveform(FloatArray(tailSilenceSamples))
+            val effectiveTail = if (tailSilenceSamples >= 0) {
+                tailSilenceSamples
+            } else {
+                defaultTailSilenceSamples(windowSize)
+            }
+            if (effectiveTail > 0) {
+                fbank.acceptWaveform(FloatArray(effectiveTail))
             }
             fbank.inputFinished()
             return decodeAvailableChunks()

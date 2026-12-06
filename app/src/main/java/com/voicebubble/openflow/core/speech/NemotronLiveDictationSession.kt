@@ -146,11 +146,14 @@ class NemotronLiveDictationSession(
      * Feeds [tailSamples] recorded after the last live drain, appends Nemotron's lookahead flush
      * tail, and returns the complete unformatted transcript to be pasted once at the end.
      */
-    suspend fun finish(tailSamples: FloatArray): String = withContext(Dispatchers.Default) {
+    suspend fun finish(
+        tailSamples: FloatArray,
+        deferImmediateUnload: Boolean = false
+    ): String = withContext(Dispatchers.Default) {
         stopRequested.set(true)
         workerJob?.join()
         if (cancelled.get()) {
-            releaseOwnedSessionIfNeeded(0L, 0L)
+            releaseOwnedSessionIfNeeded(0L, 0L, deferImmediateUnload = false)
             return@withContext ""
         }
 
@@ -198,7 +201,11 @@ class NemotronLiveDictationSession(
             val audioDurationMs = sessionSamples.get() / 16L
             val computeMs = inferenceMs.get()
             withContext(NonCancellable) {
-                releaseOwnedSessionIfNeeded(audioDurationMs, computeMs)
+                releaseOwnedSessionIfNeeded(
+                    audioDurationMs = audioDurationMs,
+                    inferenceDurationMs = computeMs,
+                    deferImmediateUnload = deferImmediateUnload && sessionSamples.get() > 0L
+                )
             }
         }
     }
@@ -210,11 +217,15 @@ class NemotronLiveDictationSession(
         workerJob = null
         job?.cancel()
         scope.launch(Dispatchers.Default) {
-            releaseOwnedSessionIfNeeded(0L, 0L)
+            releaseOwnedSessionIfNeeded(0L, 0L, deferImmediateUnload = false)
         }
     }
 
-    private suspend fun releaseOwnedSessionIfNeeded(audioDurationMs: Long, inferenceDurationMs: Long) {
+    private suspend fun releaseOwnedSessionIfNeeded(
+        audioDurationMs: Long,
+        inferenceDurationMs: Long,
+        deferImmediateUnload: Boolean
+    ) {
         val toRelease = synchronized(sessionLock) {
             if (sessionReleased) {
                 null
@@ -228,7 +239,8 @@ class NemotronLiveDictationSession(
         pipeline.releaseNemotronLiveSession(
             session = toRelease,
             audioDurationMs = audioDurationMs,
-            inferenceDurationMs = inferenceDurationMs
+            inferenceDurationMs = inferenceDurationMs,
+            deferImmediateUnload = deferImmediateUnload
         )
     }
 }
