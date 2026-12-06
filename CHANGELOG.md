@@ -2,6 +2,21 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.30.0] - 2026-12-06
+
+### Fixed & Improved
+- **No Auto-Download on Selection for Parakeet Ultra (`SpeechRecognitionSettingsSection`):**
+  - Selecting **`Parakeet Ultra`** in the top **Recognition Engine** dropdown or tapping any uncached quantization pill (`NPU`, `GPU/F16`, `LRT I8`, `W4A8`, `INT8`, `Q4F16`, `FP16`, `FP32`) now cleanly persists your choice without auto-starting a background download. Downloads start strictly when you tap the explicit **Download Parakeet Ultra** button.
+- **Fixed Parakeet Ultra LiteRT NPU, GPU & CPU Execution (`app/build.gradle.kts`, `LiteRtNpuLibraryManager`, `NpuHardwareManager`, `ParakeetUltraLiteRtRecognizer`):**
+  - **Bundled Qualcomm QAIRT 2.50.0 Runtime:** Packaged `libQnnSystem.so`, `libQnnHtp.so`, and Hexagon V69/V73/V75/V79/V81 stubs/skels (`com.qualcomm.qti:qnn-runtime:2.50.0`) inside compressed APK `assets/qnnlibs_litert/` and staged them on demand into Qualcomm's isolated dispatch folder with `ADSP_LIBRARY_PATH` / `CDSP_LIBRARY_PATH` configured.
+  - **Vendor-Isolated LiteRT NPU Dispatch (`LiteRtNpuLibraryManager`):** Eliminated the 3-vendor `libLiteRtDispatch_*.so` collision in `nativeLibraryDir` (where LiteRT always loaded `libLiteRtDispatch_GoogleTensor.so` alphabetically on Snapdragon and MediaTek devices) by staging only the active SoC vendor's dispatch library per directory.
+  - **Thread-Affine Single Executor & Safe XNNPACK Weight Caching:** Pinned LiteRT model creation, buffer binding, inference, and native teardown to a dedicated single-thread executor so GPU OpenCL/EGL and NPU contexts stay thread-affine, removed `xnnPackWeightCachePath` from weightless mel and tiny decoder graphs, added cacheless GPU/XNNPACK retry fallbacks, and ensured AOT NPU binaries always target NPU even if the global Hardware Accelerator setting is changed.
+- **Pipeline Readiness, Live Chunking & Error Reporting (`SmartPipeline`, `StreamingDictationSession`, `FloatingBubbleService`, `ParakeetUltraOnnxRecognizer`):**
+  - Added `SmartPipeline.isActiveBatchSttReady` and updated `StreamingDictationSession` and `FloatingBubbleService` so live pause-split chunking and bubble status labels work properly with Parakeet Ultra.
+  - Surfaced actual LiteRT/ONNX initialization failure diagnostics in `SmartPipeline` status and dictation errors instead of falling back to a generic standby message, and added warning logs for invalid ONNX preprocessor/encoder frames.
+- **Unit Tests (`ParakeetUltraTest`):**
+  - Added tests for vendor-isolated LiteRT NPU staging (`LiteRtNpuLibraryManager`), conflicting dispatch/plugin cleanup, and `QTI` / `malibu` SoC classification in `NpuHardwareManager`.
+
 ## [2.29.0] - 2026-12-06
 
 ### Added & Improved

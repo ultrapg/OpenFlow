@@ -16,6 +16,9 @@
 
 package com.voicebubble.openflow
 
+import com.voicebubble.openflow.core.speech.LiteRtNpuLibraryManager
+import com.voicebubble.openflow.core.speech.NpuHardwareManager
+import com.voicebubble.openflow.core.speech.NpuVendor
 import com.voicebubble.openflow.core.speech.ParakeetUltraDecoderUtils
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
@@ -273,5 +276,86 @@ class ParakeetUltraTest {
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `LiteRtNpuLibraryManager isolates single vendor dispatch lib and excludes conflicting vendors`() {
+        assertEquals(
+            "libLiteRtDispatch_Qualcomm.so",
+            LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.QUALCOMM_HEXAGON)?.dispatchLibName
+        )
+        assertEquals(
+            "libLiteRtDispatch_MediaTek.so",
+            LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.MEDIATEK_NEUROPILOT)?.dispatchLibName
+        )
+        assertEquals(
+            "libLiteRtDispatch_GoogleTensor.so",
+            LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.GOOGLE_TENSOR)?.dispatchLibName
+        )
+        assertNull(LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.SAMSUNG_EXYNOS))
+        assertNull(LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.HISILICON_KIRIN))
+        assertNull(LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.GENERIC_NNAPI))
+        assertNull(LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.NONE))
+
+        val tempRoot = Files.createTempDirectory("litert_npu_isolation_test").toFile()
+        try {
+            val nativeDir = File(tempRoot, "jniLibs").apply { mkdirs() }
+            val targetDir = File(tempRoot, "isolated_qualcomm").apply { mkdirs() }
+
+            // Simulate all 3 vendor dispatch + compiler plugin libs packaged in nativeLibraryDir
+            listOf(
+                "libLiteRtDispatch_GoogleTensor.so",
+                "libLiteRtDispatch_MediaTek.so",
+                "libLiteRtDispatch_Qualcomm.so",
+                "libLiteRtCompilerPlugin_google_tensor.so",
+                "libLiteRtCompilerPlugin_MediaTek.so",
+                "libLiteRtCompilerPlugin_Qualcomm.so"
+            ).forEach { File(nativeDir, it).writeBytes(ByteArray(32)) }
+
+            // Pre-populate stale conflicting vendor dispatch & compiler plugin in targetDir
+            File(targetDir, "libLiteRtDispatch_GoogleTensor.so").writeBytes(ByteArray(16))
+            File(targetDir, "libLiteRtCompilerPlugin_Qualcomm.so").writeBytes(ByteArray(16))
+            // QAIRT library in targetDir must remain untouched
+            File(targetDir, "libQnnHtp.so").writeBytes(ByteArray(64))
+
+            val qualcommSpec = LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.QUALCOMM_HEXAGON)!!
+            val okAot = LiteRtNpuLibraryManager.stageIsolatedVendorLibraries(
+                nativeLibDir = nativeDir,
+                targetDir = targetDir,
+                spec = qualcommSpec,
+                includeCompilerPlugin = false
+            )
+            assertTrue(okAot)
+            assertTrue(File(targetDir, "libLiteRtDispatch_Qualcomm.so").isFile)
+            assertTrue(File(targetDir, "libQnnHtp.so").isFile)
+            assertFalse(File(targetDir, "libLiteRtDispatch_GoogleTensor.so").exists())
+            assertFalse(File(targetDir, "libLiteRtDispatch_MediaTek.so").exists())
+            assertFalse(File(targetDir, "libLiteRtCompilerPlugin_Qualcomm.so").exists())
+            assertFalse(File(targetDir, "libLiteRtCompilerPlugin_google_tensor.so").exists())
+
+            val okJit = LiteRtNpuLibraryManager.stageIsolatedVendorLibraries(
+                nativeLibDir = nativeDir,
+                targetDir = targetDir,
+                spec = qualcommSpec,
+                includeCompilerPlugin = true
+            )
+            assertTrue(okJit)
+            assertTrue(File(targetDir, "libLiteRtDispatch_Qualcomm.so").isFile)
+            assertTrue(File(targetDir, "libLiteRtCompilerPlugin_Qualcomm.so").isFile)
+            assertFalse(File(targetDir, "libLiteRtDispatch_GoogleTensor.so").exists())
+            assertFalse(File(targetDir, "libLiteRtCompilerPlugin_MediaTek.so").exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `NpuHardwareManager classifies QTI Snapdragon and Malibu Tensor G6 variants`() {
+        val (qtiVendor, _) = NpuHardwareManager.classifySocAndVendor(socSignature = "SM8750-AC QTI")
+        assertEquals(NpuVendor.QUALCOMM_HEXAGON, qtiVendor)
+
+        val (malibuVendor, malibuArch) = NpuHardwareManager.classifySocAndVendor(socSignature = "malibu")
+        assertEquals(NpuVendor.GOOGLE_TENSOR, malibuVendor)
+        assertTrue(malibuArch.contains("G6"))
     }
 }

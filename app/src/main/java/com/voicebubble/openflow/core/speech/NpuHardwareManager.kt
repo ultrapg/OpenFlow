@@ -276,6 +276,7 @@ object NpuHardwareManager {
         val isQualcommSoc = norm.contains("qcom") ||
             norm.contains("qualcomm") ||
             norm.contains("snapdragon") ||
+            Regex("\\bqti\\b").containsMatchIn(norm) ||
             QUALCOMM_SOC_REGEX.containsMatchIn(norm)
 
         if (isQualcommSoc || hasQualcommLibs) {
@@ -313,7 +314,8 @@ object NpuHardwareManager {
             norm.contains("gs101") ||
             norm.contains("gs201") ||
             norm.contains("zuma") ||
-            norm.contains("laguna")
+            norm.contains("laguna") ||
+            norm.contains("malibu")
 
         if (isGoogleTensor || hasTensorLibs) {
             val arch = when {
@@ -464,15 +466,45 @@ object NpuHardwareManager {
                     Os.setenv("NNAPI_ALLOW_FP16", "1", true)
                     Os.setenv("ORT_NNAPI_ENABLE_FP16", "1", true)
 
-                    val appNativeLibDir = context.applicationInfo?.nativeLibraryDir?.takeIf { it.isNotBlank() }
-                    val dispatchLibDir = appNativeLibDir ?: profile.dispatchLibraryDir
+                    val isolatedDir = runCatching {
+                        LiteRtNpuLibraryManager.resolveNpuDispatchDir(
+                            context = context,
+                            vendor = profile.vendor,
+                            includeCompilerPlugin = false
+                        )
+                    }.getOrNull()
+                    val isolatedJitDir = if (isolatedDir != null) {
+                        val spec = LiteRtNpuLibraryManager.vendorSpecFor(profile.vendor)
+                        val hasPlugin = spec != null && context.applicationInfo?.nativeLibraryDir
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { File(it, spec.compilerPluginLibName).isFile } == true
+                        if (hasPlugin) {
+                            runCatching {
+                                LiteRtNpuLibraryManager.resolveNpuDispatchDir(
+                                    context = context,
+                                    vendor = profile.vendor,
+                                    includeCompilerPlugin = true
+                                )
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                    val dispatchLibDir = isolatedDir?.absolutePath ?: profile.dispatchLibraryDir
                     dispatchLibDir?.let { dir ->
                         Os.setenv("LITERT_DISPATCH_LIBRARY_DIR", dir, true)
                         Os.setenv("LITERT_DISPATCH_LIB_PATH", dir, true)
-                        Os.setenv("LITERT_COMPILER_PLUGIN_LIBRARY_DIR", dir, true)
-                        Os.setenv("LITERT_COMPILER_PLUGIN_PATH", dir, true)
                     }
-                    val qnnSearchPath = listOfNotNull(appNativeLibDir, profile.dispatchLibraryDir)
+                    isolatedJitDir?.absolutePath?.let { jitDir ->
+                        Os.setenv("LITERT_COMPILER_PLUGIN_LIBRARY_DIR", jitDir, true)
+                        Os.setenv("LITERT_COMPILER_PLUGIN_PATH", jitDir, true)
+                    }
+                    val qnnSearchPath = listOfNotNull(
+                        isolatedDir?.absolutePath,
+                        profile.dispatchLibraryDir
+                    )
                         .distinct()
                         .joinToString(":")
                         .takeIf { it.isNotBlank() }
@@ -482,8 +514,13 @@ object NpuHardwareManager {
 
                     // Qualcomm Hexagon HTP / CDSP FastRPC library paths & PDR (Process Domain Restart) recovery
                     if (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport) {
-                        val dspPath = profile.dspLibraryPath
+                        val baseDspPath = profile.dspLibraryPath
                             ?: "/vendor/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp"
+                        val dspPath = if (isolatedDir != null) {
+                            "${isolatedDir.absolutePath};$baseDspPath"
+                        } else {
+                            baseDspPath
+                        }
                         Os.setenv("ADSP_LIBRARY_PATH", dspPath, true)
                         Os.setenv("CDSP_LIBRARY_PATH", dspPath, true)
                         // Use "sustained_high_performance" rather than "burst" when not in low-memory mode so

@@ -33,8 +33,8 @@ android {
         applicationId = "com.voicebubble.openflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 71
-        versionName = "2.29.0"
+        versionCode = 72
+        versionName = "2.30.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -58,6 +58,7 @@ android {
             if (bundleOffline && bundledCacheDir.exists()) {
                 assets.srcDirs("src/main/assets", bundledCacheDir.absolutePath)
             }
+            assets.srcDir(layout.buildDirectory.dir("generated/qnnlibs_litert_assets"))
         }
     }
 
@@ -194,5 +195,48 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+}
+
+// QAIRT 2.50.0 runtime for LiteRT Qualcomm Hexagon NPU dispatch, kept in compressed APK assets
+// (`assets/qnnlibs_litert/`) rather than `jniLibs` to avoid 16 KB ELF alignment issues and reduce APK bloat.
+val litertQnnRuntime by configurations.creating {
+    isTransitive = false
+}
+
+dependencies {
+    add("litertQnnRuntime", "com.qualcomm.qti:qnn-runtime:2.50.0@aar")
+}
+
+val extractLitertQnnLibs = tasks.register<Sync>("extractLitertQnnLibs") {
+    from({ zipTree(litertQnnRuntime.singleFile) }) {
+        include(
+            "jni/arm64-v8a/libQnnSystem.so",
+            "jni/arm64-v8a/libQnnHtp.so",
+            "jni/arm64-v8a/libQnnHtpV69Skel.so",
+            "jni/arm64-v8a/libQnnHtpV69Stub.so",
+            "jni/arm64-v8a/libQnnHtpV73Skel.so",
+            "jni/arm64-v8a/libQnnHtpV73Stub.so",
+            "jni/arm64-v8a/libQnnHtpV75Skel.so",
+            "jni/arm64-v8a/libQnnHtpV75Stub.so",
+            "jni/arm64-v8a/libQnnHtpV79Skel.so",
+            "jni/arm64-v8a/libQnnHtpV79Stub.so",
+            "jni/arm64-v8a/libQnnHtpV81Skel.so",
+            "jni/arm64-v8a/libQnnHtpV81Stub.so"
+        )
+        eachFile {
+            path = name
+        }
+        includeEmptyDirs = false
+    }
+    into(layout.buildDirectory.dir("generated/qnnlibs_litert_assets/qnnlibs_litert"))
+}
+
+tasks.configureEach {
+    if ((name.startsWith("merge") && name.contains("Assets")) ||
+        (name.startsWith("generate") && name.contains("Assets")) ||
+        name.contains("lint", ignoreCase = true)
+    ) {
+        dependsOn(extractLitertQnnLibs)
+    }
 }
 

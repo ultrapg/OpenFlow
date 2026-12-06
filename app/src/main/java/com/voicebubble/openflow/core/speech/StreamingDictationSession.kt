@@ -139,9 +139,9 @@ class StreamingDictationSession(
                 val buffered = audio.bufferedSampleCount()
                 maybeScheduleEarlyLanguagePreDetect(buffered)
 
-                // If Voz is still cold-loading on the very first chunk, coalesce speech inside the single
-                // PCM buffer until Voz becomes ready (unless approaching maxChunkSamples).
-                if (!pipeline.isVozReady && buffered < readinessCoalesceCap) {
+                // If the active batch STT engine (Voz or Parakeet Ultra) is still cold-loading on the very first chunk,
+                // coalesce speech inside the single PCM buffer until it becomes ready (unless approaching maxChunkSamples).
+                if (!pipeline.isActiveBatchSttReady && buffered < readinessCoalesceCap) {
                     delay(COLD_LOAD_POLL_INTERVAL_MS)
                     continue
                 }
@@ -211,7 +211,7 @@ class StreamingDictationSession(
      */
     private fun maybeScheduleEarlyLanguagePreDetect(bufferedSamples: Int) {
         if (!config.reuseLanguage || language != null || stopRequested.get()) return
-        if (!pipeline.isVozReady || inFlightChunks.get() > 0) return
+        if (pipeline.currentSettings().parakeetUltraModeEnabled || !pipeline.isVozReady || inFlightChunks.get() > 0) return
         val attempts = preDetectAttempts.get()
         val threshold = when (attempts) {
             0 -> PRE_DETECT_FIRST_TRY_SAMPLES

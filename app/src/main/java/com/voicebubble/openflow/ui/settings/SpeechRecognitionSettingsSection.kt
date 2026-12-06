@@ -587,7 +587,7 @@ fun SpeechRecognitionSettingsSection(
             )
         } else if (model == DesertAntModel.PARAKEET_ULTRA) {
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
-            triggerParakeetVariantSelection(
+            startParakeetVariantDownload(
                 context = context,
                 scope = scope,
                 settings = settings,
@@ -687,13 +687,7 @@ fun SpeechRecognitionSettingsSection(
     }
     val isParakeetPendingDownload = DesertAntModel.PARAKEET_ULTRA in downloadState.pendingAutoEnableModels
     val isParakeetSelected = (settings.parakeetUltraModeEnabled || isParakeetPendingDownload) && !isNemotronSelected
-    val activeParakeetVariantDisplay = if (downloadState.activeModel == DesertAntModel.PARAKEET_ULTRA &&
-        (downloadState.isRunning || downloadState.isPaused)
-    ) {
-        downloadState.activeParakeetVariant ?: settings.parakeetUltraVariant
-    } else {
-        settings.parakeetUltraVariant
-    }
+    val activeParakeetVariantDisplay = settings.parakeetUltraVariant
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -845,8 +839,14 @@ fun SpeechRecognitionSettingsSection(
                             onClick = {
                                 engineDropdownExpanded = false
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
-                                if (!isParakeetSelected) {
-                                    handleOptionalToggle(DesertAntModel.PARAKEET_ULTRA, true)
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
+                                if (!settings.parakeetUltraModeEnabled || settings.nemotronLiveModeEnabled) {
+                                    persistAndReload(
+                                        settings.copy(
+                                            parakeetUltraModeEnabled = true,
+                                            nemotronLiveModeEnabled = false
+                                        )
+                                    )
                                 }
                             }
                         )
@@ -1070,7 +1070,10 @@ fun SpeechRecognitionSettingsSection(
                     } else {
                         null
                     }
-                    val parakeetDownloaded = downloadedStatusMap[DesertAntModel.PARAKEET_ULTRA] == true
+                    val selectedVariantDownloaded = settings.parakeetUltraVariant in cachedParakeetVariants
+                    val isDownloadingSelectedVariant = parakeetDownloadState != null &&
+                        (parakeetDownloadState.activeParakeetVariant == null ||
+                            parakeetDownloadState.activeParakeetVariant == settings.parakeetUltraVariant)
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         ParakeetUltraVariantSelector(
@@ -1078,19 +1081,19 @@ fun SpeechRecognitionSettingsSection(
                             cachedVariants = cachedParakeetVariants,
                             downloadState = downloadState,
                             onSelectVariant = { targetVariant ->
-                                triggerParakeetVariantSelection(
-                                    context = context,
-                                    scope = scope,
-                                    settings = settings,
-                                    targetVariant = targetVariant,
-                                    persistAndReload = persistAndReload,
-                                    onDownloadCompleted = {
-                                        storageRefreshTick++
-                                        val latest = ModelSettings.load(context)
-                                        onSettingsChanged(latest)
-                                        smartPipeline.reloadSettingsAsync(latest)
-                                    }
-                                )
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
+                                if (!settings.parakeetUltraModeEnabled ||
+                                    settings.parakeetUltraVariant != targetVariant ||
+                                    settings.nemotronLiveModeEnabled
+                                ) {
+                                    persistAndReload(
+                                        settings.copy(
+                                            parakeetUltraModeEnabled = true,
+                                            parakeetUltraVariant = targetVariant,
+                                            nemotronLiveModeEnabled = false
+                                        )
+                                    )
+                                }
                             }
                         )
 
@@ -1101,7 +1104,7 @@ fun SpeechRecognitionSettingsSection(
                                 onResume = {
                                     val resumeTarget = parakeetDownloadState.activeParakeetVariant
                                         ?: settings.parakeetUltraVariant
-                                    triggerParakeetVariantSelection(
+                                    startParakeetVariantDownload(
                                         context = context,
                                         scope = scope,
                                         settings = settings,
@@ -1116,9 +1119,24 @@ fun SpeechRecognitionSettingsSection(
                                     )
                                 }
                             )
-                        } else if (!parakeetDownloaded) {
+                        }
+                        if (!selectedVariantDownloaded && !isDownloadingSelectedVariant) {
                             OutlinedButton(
-                                onClick = { handleOptionalToggle(DesertAntModel.PARAKEET_ULTRA, true) },
+                                onClick = {
+                                    startParakeetVariantDownload(
+                                        context = context,
+                                        scope = scope,
+                                        settings = settings,
+                                        targetVariant = settings.parakeetUltraVariant,
+                                        persistAndReload = persistAndReload,
+                                        onDownloadCompleted = {
+                                            storageRefreshTick++
+                                            val latest = ModelSettings.load(context)
+                                            onSettingsChanged(latest)
+                                            smartPipeline.reloadSettingsAsync(latest)
+                                        }
+                                    )
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(
@@ -1127,7 +1145,7 @@ fun SpeechRecognitionSettingsSection(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Download Parakeet Ultra (${settings.parakeetUltraVariant.shortLabel})")
+                                Text("Download Parakeet Ultra (${settings.parakeetUltraVariant.shortLabel} · ${settings.parakeetUltraVariant.approxSizeLabel})")
                             }
                         }
 
@@ -1143,7 +1161,7 @@ fun SpeechRecognitionSettingsSection(
                                 onClick = {
                                     val retryVariant = downloadState.activeParakeetVariant
                                         ?: settings.parakeetUltraVariant
-                                    triggerParakeetVariantSelection(
+                                    startParakeetVariantDownload(
                                         context = context,
                                         scope = scope,
                                         settings = settings,
@@ -4298,7 +4316,7 @@ internal fun triggerNemotronChunkSelection(
     }
 }
 
-internal fun triggerParakeetVariantSelection(
+internal fun startParakeetVariantDownload(
     context: Context,
     scope: CoroutineScope,
     settings: ModelSettings,
@@ -4321,8 +4339,17 @@ internal fun triggerParakeetVariantSelection(
                 )
             )
         } else {
-            if (settings.parakeetUltraModeEnabled && settings.parakeetUltraVariant != targetVariant) {
-                persistAndReload(settings.copy(parakeetUltraVariant = targetVariant))
+            if (!settings.parakeetUltraModeEnabled ||
+                settings.parakeetUltraVariant != targetVariant ||
+                settings.nemotronLiveModeEnabled
+            ) {
+                persistAndReload(
+                    settings.copy(
+                        parakeetUltraModeEnabled = true,
+                        parakeetUltraVariant = targetVariant,
+                        nemotronLiveModeEnabled = false
+                    )
+                )
             }
             ModelDownloadManager.startParakeetUltraVariantQueue(
                 context = context,
@@ -4460,14 +4487,7 @@ internal fun ParakeetUltraVariantSelector(
     downloadState: DownloadSessionState,
     onSelectVariant: (ParakeetUltraVariant) -> Unit
 ) {
-    val activeDownloadingVariant = if (downloadState.activeModel == DesertAntModel.PARAKEET_ULTRA &&
-        (downloadState.isRunning || downloadState.isPaused)
-    ) {
-        downloadState.activeParakeetVariant
-    } else {
-        null
-    }
-    val displayVariant = activeDownloadingVariant ?: selectedVariant
+    val displayVariant = selectedVariant
     val detectedSoc = remember { ParakeetUltraAotSoc.detectCurrentDevice() }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -296,7 +296,13 @@ class ParakeetUltraOnnxRecognizer(
             }
         }
 
-        if (melShape.size != 3 || melValidFrames <= 0L) return 0
+        if (melShape.size != 3 || melValidFrames <= 0L) {
+            DebugLogManager.logWarn(
+                TAG,
+                "Parakeet Ultra ONNX preprocessor returned invalid mel output: shape=${melShape.contentToString()}, validFrames=$melValidFrames"
+            )
+            return 0
+        }
 
         // Stage 2: FastConformer encoder
         val (encData, encShape, validEncFrames) = OnnxTensor.createTensor(
@@ -317,7 +323,13 @@ class ParakeetUltraOnnxRecognizer(
             }
         }
 
-        if (encShape.size != 3 || validEncFrames <= 0) return 0
+        if (encShape.size != 3 || validEncFrames <= 0) {
+            DebugLogManager.logWarn(
+                TAG,
+                "Parakeet Ultra ONNX encoder returned invalid output: shape=${encShape.contentToString()}, validFrames=$validEncFrames"
+            )
+            return 0
+        }
 
         // Handle either [B=1, D=1024, T] (canonical NeMo export) or [B=1, T, D=1024]
         val encIsChannelsFirst = encShape[1] == ENCODER_DIM_1024.toLong() || encShape[2] != ENCODER_DIM_1024.toLong()

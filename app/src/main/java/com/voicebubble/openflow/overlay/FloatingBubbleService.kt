@@ -1585,16 +1585,27 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         serviceScope.launch {
             try {
                 if (processingProgress.value.isEmpty() && processingProgressState.value.label.isEmpty()) {
-                    if (smartPipeline.isVozReady) {
+                    val activeSnap = smartPipeline.currentSettings()
+                    val sttReady = if (activeSnap.parakeetUltraModeEnabled) {
+                        smartPipeline.isParakeetUltraReady
+                    } else {
+                        activeSnap.isRemoteVozActive || smartPipeline.isVozReady
+                    }
+                    if (sttReady) {
                         processingProgress.value = "Transcribing"
                         processingProgressState.value = ProcessingProgress(
                             label = "Transcribing",
                             stage = ProcessingStageKind.TRANSCRIBING
                         )
                     } else {
-                        processingProgress.value = "Loading Voz"
+                        val loadLabel = if (activeSnap.parakeetUltraModeEnabled) {
+                            "Loading Parakeet"
+                        } else {
+                            "Loading Voz"
+                        }
+                        processingProgress.value = loadLabel
                         processingProgressState.value = ProcessingProgress(
-                            label = "Loading Voz",
+                            label = loadLabel,
                             stage = ProcessingStageKind.LOADING_MODEL
                         )
                     }

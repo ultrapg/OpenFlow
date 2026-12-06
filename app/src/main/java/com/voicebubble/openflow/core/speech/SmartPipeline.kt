@@ -395,6 +395,8 @@ class SmartPipeline(
     private var loadedParakeetVariant: ParakeetUltraVariant? = null
     @Volatile
     private var loadedParakeetAccelerator: HardwareAccelerator? = null
+    @Volatile
+    private var lastParakeetLoadError: String? = null
 
     private var vozWarmedUp: Boolean = false
     private var earWarmedUp: Boolean = false
@@ -415,6 +417,17 @@ class SmartPipeline(
     /** `true` when Parakeet Ultra is loaded in RAM for the active runtime/quantization variant (lock-free check). */
     val isParakeetUltraReady: Boolean
         get() = parakeetUltraRecognizer != null && loadedParakeetVariant == settings.parakeetUltraVariant
+
+    /** `true` when the active batch STT engine (`Voz` or `Parakeet Ultra`) is ready in RAM (lock-free check). */
+    val isActiveBatchSttReady: Boolean
+        get() {
+            val snap = settings
+            return if (snap.parakeetUltraModeEnabled) {
+                isParakeetUltraReady
+            } else {
+                snap.isRemoteVozActive || isVozReady
+            }
+        }
 
     /** `true` if inference is running OR a real audio chunk / stop-tap is queued at [pipelineMutex]. */
     val hasPendingOrActiveInference: Boolean
@@ -641,6 +654,7 @@ class SmartPipeline(
                     }
                     ensureParakeetUltraLocked(currentSettings)
                 } else {
+                    lastParakeetLoadError = null
                     false
                 }
                 ensureAuxiliaryModelsLocked(
@@ -659,7 +673,7 @@ class SmartPipeline(
                 val finalMsg = when (finalPhase) {
                     PipelinePhase.READY -> readyStatusMessageLocked(currentSettings)
                     PipelinePhase.UNINITIALIZED -> "Parakeet Ultra (${activeVariant.shortLabel}) not downloaded yet"
-                    else -> "Failed to load Parakeet Ultra speech model"
+                    else -> "Parakeet Ultra (${activeVariant.shortLabel}) failed: ${lastParakeetLoadError ?: "Unable to initialize"}"
                 }
                 _pipelineStatus.value = _pipelineStatus.value.copy(
                     lastWarmupMs = if (ready) elapsedMs else _pipelineStatus.value.lastWarmupMs
@@ -911,7 +925,7 @@ class SmartPipeline(
                             updateStatusSnapshot(
                                 activeSettings = activeSnap,
                                 phaseOverride = PipelinePhase.ERROR,
-                                messageOverride = "Failed to load Parakeet Ultra speech model"
+                                messageOverride = "Parakeet Ultra (${activeVariant.shortLabel}) failed: ${lastParakeetLoadError ?: "Unable to initialize"}"
                             )
                             return@withLock
                         }
@@ -1657,6 +1671,13 @@ class SmartPipeline(
             val memReport = evaluateMemoryPressure()
 
             if (!hasAnyLoadedModelLocked()) {
+                if (!snapshot.parakeetUltraModeEnabled ||
+                    appliedSettingsSnapshot?.parakeetUltraModeEnabled != snapshot.parakeetUltraModeEnabled ||
+                    appliedSettingsSnapshot?.parakeetUltraVariant != snapshot.parakeetUltraVariant ||
+                    appliedSettingsSnapshot?.hardwareAccelerator != snapshot.hardwareAccelerator
+                ) {
+                    lastParakeetLoadError = null
+                }
                 applyHardwareAcceleratorSettingsLocked(snapshot.hardwareAccelerator, memReport.isAnyMemoryTight)
                 appliedSettingsSnapshot = snapshot
                 idleEvictionJob?.cancel()
@@ -1833,9 +1854,12 @@ class SmartPipeline(
                     try {
                         ensureParakeetUltraLocked(snapshot)
                     } catch (t: Throwable) {
+                        lastParakeetLoadError = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
                         DebugLogManager.logError(TAG, "reloadSettings Parakeet Ultra load failed", t)
-                        closeParakeetUltraLocked()
+                        closeParakeetUltraLocked(clearLastError = false)
                     }
+                } else if (!parakeetDownloaded) {
+                    lastParakeetLoadError = null
                 }
                 ensureAuxiliaryModelsLocked(
                     activeSettings = snapshot,
@@ -1845,10 +1869,20 @@ class SmartPipeline(
                 appliedSettingsSnapshot = snapshot
                 resetIdleEvictionTimerLocked()
                 val ready = parakeetUltraRecognizer != null
+                val loadFailed = parakeetDownloaded && !ready
                 updateStatusSnapshot(
                     activeSettings = snapshot,
-                    phaseOverride = if (ready) PipelinePhase.READY else PipelinePhase.UNINITIALIZED,
-                    messageOverride = if (ready) readyStatusMessageLocked(snapshot) else standbyStatusMessageLocked(snapshot)
+                    phaseOverride = when {
+                        ready -> PipelinePhase.READY
+                        loadFailed -> PipelinePhase.ERROR
+                        else -> PipelinePhase.UNINITIALIZED
+                    },
+                    messageOverride = when {
+                        ready -> readyStatusMessageLocked(snapshot)
+                        loadFailed ->
+                            "Parakeet Ultra (${activeVariant.shortLabel}) failed: ${lastParakeetLoadError ?: "Unable to initialize"}"
+                        else -> standbyStatusMessageLocked(snapshot)
+                    }
                 )
                 return@withLock
             }
@@ -2195,8 +2229,9 @@ class SmartPipeline(
                                 )
                             )
                             if (!ensureParakeetUltraLocked(activeSettings)) {
+                                val errDetail = lastParakeetLoadError?.let { ": $it" } ?: "."
                                 throw IllegalStateException(
-                                    "Failed to load Parakeet Ultra (${activeVariant.shortLabel}) speech model."
+                                    "Failed to load Parakeet Ultra (${activeVariant.shortLabel})$errDetail"
                                 )
                             }
                         }
@@ -3616,7 +3651,10 @@ class SmartPipeline(
         } else {
             ensureParakeetUltraLocked(activeSettings)
             parakeetUltraRecognizer
-        } ?: throw IllegalStateException("Parakeet Ultra (${activeVariant.shortLabel}) could not be initialized.")
+        } ?: throw IllegalStateException(
+            "Parakeet Ultra (${activeVariant.shortLabel}) could not be initialized" +
+                (lastParakeetLoadError?.let { ": $it" } ?: ".")
+        )
 
         return try {
             firstRecognizer.transcribe(
@@ -3645,8 +3683,9 @@ class SmartPipeline(
 
             applyHardwareAcceleratorSettingsLocked(activeSettings.hardwareAccelerator, lowMemoryPressure = true)
             if (!ensureParakeetUltraLocked(activeSettings, forceLowMemory = true)) {
+                val retryDetail = lastParakeetLoadError?.let { " ($it)" } ?: ""
                 throw IllegalStateException(
-                    "Parakeet Ultra transcription failed after re-initialization: ${firstError.message}",
+                    "Parakeet Ultra transcription failed after re-initialization$retryDetail: ${firstError.message}",
                     firstError
                 )
             }
@@ -4686,15 +4725,21 @@ class SmartPipeline(
         val loaded = countLoadedModelsLocked(activeSettings)
         val enabled = activeSettings.enabledModels().size
         val anyLoaded = hasAnyLoadedModelLocked()
+        val hasParakeetError = activeSettings.parakeetUltraModeEnabled &&
+            parakeetUltraRecognizer == null &&
+            !lastParakeetLoadError.isNullOrBlank()
         val resolvedPhase = phaseOverride ?: when {
             isTranscribing || isNemotronSessionActive -> PipelinePhase.TRANSCRIBING
             anyLoaded -> PipelinePhase.READY
+            hasParakeetError -> PipelinePhase.ERROR
             else -> PipelinePhase.UNINITIALIZED
         }
-        val resolvedMsg = messageOverride ?: if (!anyLoaded && !isTranscribing && !isNemotronSessionActive) {
-            standbyStatusMessageLocked(activeSettings)
-        } else {
-            _pipelineStatus.value.statusMessage
+        val resolvedMsg = messageOverride ?: when {
+            hasParakeetError ->
+                "Parakeet Ultra (${activeSettings.parakeetUltraVariant.shortLabel}) failed: $lastParakeetLoadError"
+            !anyLoaded && !isTranscribing && !isNemotronSessionActive ->
+                standbyStatusMessageLocked(activeSettings)
+            else -> _pipelineStatus.value.statusMessage
         }
         _pipelineStatus.value = _pipelineStatus.value.copy(
             phase = resolvedPhase,
@@ -4842,12 +4887,14 @@ class SmartPipeline(
             loadedParakeetAccelerator != null &&
             loadedParakeetAccelerator != activeSettings.hardwareAccelerator
         if (current != null && loadedParakeetVariant == targetVariant && !acceleratorMismatch) {
+            lastParakeetLoadError = null
             return true
         }
         if (current != null) {
             closeParakeetUltraLocked()
         }
         if (!DesertAntModelStorage.isParakeetVariantDownloaded(appContext, targetVariant)) {
+            lastParakeetLoadError = null
             return false
         }
         return try {
@@ -4863,6 +4910,7 @@ class SmartPipeline(
             parakeetUltraRecognizer = created
             loadedParakeetVariant = targetVariant
             loadedParakeetAccelerator = activeSettings.hardwareAccelerator
+            lastParakeetLoadError = null
             DebugLogManager.logInfo(
                 TAG,
                 "Loaded Parakeet Ultra (${targetVariant.shortLabel}) [${created.activeBackendSummary}]",
@@ -4870,18 +4918,23 @@ class SmartPipeline(
             )
             true
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed to load Parakeet Ultra (${targetVariant.shortLabel}): ${t.message}", t)
+            val errSummary = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+            lastParakeetLoadError = errSummary
+            Log.e(TAG, "Failed to load Parakeet Ultra (${targetVariant.shortLabel}): $errSummary", t)
             DebugLogManager.logError(TAG, "Failed to load Parakeet Ultra (${targetVariant.shortLabel})", t)
-            closeParakeetUltraLocked()
+            closeParakeetUltraLocked(clearLastError = false)
             false
         }
     }
 
-    private fun closeParakeetUltraLocked() {
+    private fun closeParakeetUltraLocked(clearLastError: Boolean = true) {
         val instance = parakeetUltraRecognizer
         parakeetUltraRecognizer = null
         loadedParakeetVariant = null
         loadedParakeetAccelerator = null
+        if (clearLastError) {
+            lastParakeetLoadError = null
+        }
         if (instance != null) {
             try {
                 instance.close()
