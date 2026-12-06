@@ -794,7 +794,7 @@ internal fun RemoteAudioModelsCollapsibleSection(
                     fontWeight = FontWeight.Medium
                 )
                 Text(
-                    text = "Host speech-to-text & language ID on one or two remote endpoints",
+                    text = "Run transcription & language ID on remote APIs",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -834,11 +834,11 @@ internal fun RemoteAudioModelsCollapsibleSection(
                     title = "Remote Voz (Speech-to-Text API)",
                     subtitle = when {
                         settings.isRemoteVozActive ->
-                            "Active · Sending 16 kHz WAV to '${settings.remoteVozModel.trim()}' (0 MB local RAM)"
+                            "Active · 16 kHz WAV -> '${settings.remoteVozModel.trim()}' (0 MB RAM)"
                         settings.remoteVozEnabled ->
                             "Enter a valid endpoint URL & model ID below."
                         else ->
-                            "Offload Voz transcription to a remote/LAN /audio/transcriptions server."
+                            "Offload transcription to a remote /audio/transcriptions server."
                     },
                     checked = settings.remoteVozEnabled,
                     onCheckedChange = { enabled ->
@@ -883,7 +883,7 @@ internal fun RemoteAudioModelsCollapsibleSection(
                                     timeoutSeconds = timeout
                                 )
                             },
-                            footerTip = "Uploads 16 kHz PCM16 WAV segments directly to /audio/transcriptions with Custom Vocabulary hints."
+                            footerTip = "Uploads 16 kHz WAV with custom vocabulary hints."
                         )
                     }
                 }
@@ -895,11 +895,11 @@ internal fun RemoteAudioModelsCollapsibleSection(
                     title = "Remote Ear (Language ID API)",
                     subtitle = when {
                         settings.isRemoteEarActive ->
-                            "Active · Detecting spoken language via '${settings.remoteEarModel.trim()}' (${if (settings.remoteEarUseSameEndpoint && settings.remoteVozEnabled) "same endpoint" else "separate endpoint"})"
+                            "Active · '${settings.remoteEarModel.trim()}' (${if (settings.remoteEarUseSameEndpoint && settings.remoteVozEnabled) "shared" else "separate"})"
                         remoteEarSwitchChecked ->
                             "Configure the Ear endpoint & model ID below."
                         else ->
-                            "Run automatic language detection on an OpenAI-compatible server."
+                            "Detect language remotely via an OpenAI-compatible server."
                     },
                     checked = remoteEarSwitchChecked,
                     onCheckedChange = { enabled ->
@@ -915,8 +915,8 @@ internal fun RemoteAudioModelsCollapsibleSection(
                 if (remoteEarSwitchChecked) {
                     if (settings.remoteVozEnabled) {
                         SettingToggleRow(
-                            title = "Same endpoint & API key as Remote Voz",
-                            subtitle = "On: reuses Remote Voz URL & API key. Off: use a separate server for Ear.",
+                            title = "Reuse Remote Voz URL & API key",
+                            subtitle = "On: shared endpoint. Off: separate Ear server.",
                             checked = settings.remoteEarUseSameEndpoint,
                             onCheckedChange = { same ->
                                 onPersistSettings(settings.copy(remoteEarUseSameEndpoint = same))
@@ -965,7 +965,7 @@ internal fun RemoteAudioModelsCollapsibleSection(
                                     timeoutSeconds = timeout
                                 )
                             },
-                            footerTip = "Detects language from the first <=5.5s speech slice, falling back to your Preferred Language on error."
+                            footerTip = "Uses first <=5.5s of audio; falls back to Preferred Language on error."
                         )
                     }
                 }

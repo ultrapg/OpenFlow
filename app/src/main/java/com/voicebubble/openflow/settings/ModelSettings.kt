@@ -58,7 +58,7 @@ enum class DesertAntModel(
         id = "voz",
         shortLabel = "Voz",
         displayName = "Voz — Speech Recognition",
-        roleSummary = "Required • Core transcription across 25 European languages",
+        roleSummary = "Core offline transcription · 25 EU languages",
         sizeMb = 1187,
         expectedBytes = 1_244_258_225L,
         isRequired = true
@@ -66,8 +66,8 @@ enum class DesertAntModel(
     EAR(
         id = "ear",
         shortLabel = "Ear",
-        displayName = "Ear — Auto Language Detection",
-        roleSummary = "Automatically detects spoken language before transcription",
+        displayName = "Ear — Language Detection",
+        roleSummary = "Auto-detects spoken language before transcription",
         sizeMb = 10,
         expectedBytes = 10_738_698L,
         isRequired = false
@@ -75,8 +75,8 @@ enum class DesertAntModel(
     PUNCT(
         id = "punct",
         shortLabel = "Punct",
-        displayName = "Punct — Text & Punctuation Cleanup",
-        roleSummary = "XLM-RoBERTa token tagger that fixes mid-sentence periods, commas & casing on the NPU (0% hallucination)",
+        displayName = "Punct — Punctuation & Casing",
+        roleSummary = "Fixes periods, commas & casing on NPU · zero rewriting",
         sizeMb = 282,
         expectedBytes = 295_740_930L,
         isRequired = false
@@ -85,7 +85,7 @@ enum class DesertAntModel(
         id = "gemma4_e2b",
         shortLabel = "Gemma 4 E2B",
         displayName = "Gemma 4 E2B",
-        roleSummary = "2.41 GB • Default flagship reasoning & formatting",
+        roleSummary = "2.41 GB · On-device LiteRT-LM reasoning & formatting",
         sizeMb = 2468,
         expectedBytes = 2_588_147_712L,
         isRequired = false,
@@ -95,8 +95,8 @@ enum class DesertAntModel(
     NEMOTRON_3_5_INT8(
         id = "nemotron3_5_int8",
         shortLabel = "Nemotron 3.5",
-        displayName = "Nemotron 3.5 — Live Streaming ASR (INT8)",
-        roleSummary = "Experimental • CPU-only ONNX streaming ASR (40 languages, configurable chunks, supports AI formatting)",
+        displayName = "Nemotron 3.5 Live (INT8)",
+        roleSummary = "Experimental CPU streaming ASR · 40 locales · configurable chunks",
         sizeMb = 651,
         expectedBytes = 682_215_356L,
         isRequired = false,
@@ -195,16 +195,13 @@ enum class NemotronChunkSize(
  * instruction-following behavior, and reasoning architecture.
  */
 enum class LlmPromptTier {
-    /* GEMINI_NANO_DISABLED
-    /** Compact, high-signal non-chatty prompt tuned for Android AICore system Gemini Nano (Full & Fast). */
+    /** Ultra-compact prompt tuned for Android AICore system Gemini Nano (Full & Fast). */
     GEMINI_NANO,
-    */
 
     /** Full Wispr Flow multi-clause, nuance-preserving prompt + multilingual examples for flagship Gemma 4 E2B. */
     FLAGSHIP_GEMMA_4
 }
 
-/* GEMINI_NANO_DISABLED
 /**
  * Execution backend used when [LlmProviderMode.LOCAL] is selected for AI Post-Processing:
  * - [LITERT_LM]: OpenFlow-managed downloadable LiteRT-LM model (`Gemma 4 E2B`, 2.41 GB).
@@ -223,8 +220,8 @@ enum class LocalLlmBackend(val id: String, val title: String) {
 
 /**
  * Selectable on-device Gemini Nano model variants managed by Android AICore via ML Kit GenAI Prompt API:
- * - [FULL]: Full-capability Gemini Nano (`ModelPreference.FULL`) for highest nuance & accuracy.
- * - [FAST]: Latency-optimized Gemini Nano (`ModelPreference.FAST`) for quickest response times.
+ * - [FULL]: Full-capability Gemini Nano (`ModelPreference.FULL`) for higher nuance & quality.
+ * - [FAST]: Latency-optimized Gemini Nano (`ModelPreference.FAST`) for quickest responses.
  */
 enum class GeminiNanoVariant(
     val id: String,
@@ -238,14 +235,14 @@ enum class GeminiNanoVariant(
         title = "Gemini Nano (Full)",
         shortLabel = "Nano Full",
         badgeLabel = "FULL",
-        description = "Full-capability system Gemini Nano via Android AICore (0 MB app download)"
+        description = "Higher quality · System AICore (0 MB)"
     ),
     FAST(
         id = "fast",
-        title = "Gemini Nano Fast",
+        title = "Gemini Nano (Fast)",
         shortLabel = "Nano Fast",
         badgeLabel = "FAST",
-        description = "Low-latency speed-optimized Gemini Nano variant via Android AICore (0 MB app download)"
+        description = "Lower latency · System AICore (0 MB)"
     );
 
     companion object {
@@ -254,7 +251,6 @@ enum class GeminiNanoVariant(
         }
     }
 }
-*/
 
 /**
  * Selectable downloadable on-device LiteRT-LM models for AI post-processing & dictation cleanup.
@@ -344,9 +340,9 @@ enum class GemmaPromptPreset(
 ) {
     CLEAN_AND_POLISH(
         id = "clean_polish",
-        title = "Wispr Flow Auto-Edit (Default)",
+        title = "Auto-Edit (Recommended)",
         shortLabel = "Auto-Edit",
-        subtitle = "Resolves mid-sentence backtracks, strips fillers, auto-formats spoken lists, numbers, dates, emails & app-aware layout",
+        subtitle = "Fixes self-corrections, strips fillers, and formats lists, numbers & layout",
         defaultSystemPrompt = """Edit raw spoken dictation into clean, natural, ready-to-send text in the speaker's exact voice, tone, and language:
 1. Self-corrections & backtracks: When the speaker retracts or revises words mid-thought ('wait', 'no wait', 'wait no', 'actually', 'actually sorry', 'sorry', 'I mean', 'scratch that', 'make that', 'nein warte', 'oder nein', 'ich meine', 'besser gesagt'), delete BOTH the abandoned phrase and the repair cue, keeping ONLY the final intended wording. Keep genuine contrasts ('not X, but Y').
 2. Fillers, stutters & sentence flow: Strip vocal fillers ('um', 'uh', 'er', 'ah', 'hmm', 'äh', 'ähm'), word stutters ('the the', 'I I'), false starts, and hesitation 'like' / 'you know' / 'sort of' (never remove literal uses like 'I like this' or 'looks like'). Repair false mid-sentence pause periods, capitalization, and punctuation; keep spoken questions as questions.
@@ -363,7 +359,7 @@ enum class GemmaPromptPreset(
         id = "strict_cleanup",
         title = "Light Cleanup (Verbatim)",
         shortLabel = "Light Cleanup",
-        subtitle = "Verbatim cleanup: strips fillers, stutters & obvious backtracks, formats numbers/units & fixes punctuation with zero rephrasing",
+        subtitle = "Strips fillers & stutters and fixes punctuation/numbers without rephrasing",
         defaultSystemPrompt = "Perform light, verbatim dictation cleanup: remove vocal fillers ('um', 'uh', 'äh', 'ähm', 'er', 'hm'), stutters, and obvious mid-phrase self-corrections (keeping only the intended correction), convert spoken decimals, percentages, currencies, dates, times, version numbers, measurements/units ('0 MB', '6 GB', '380 ms'), and 10+ counts into digits, capitalize standard acronyms ('NPU', 'GPU', 'RAM', 'LLM', 'KV', 'API'), and repair broken punctuation, mid-sentence pause periods, and capitalization. Never rephrase, reorder, summarize, or alter the speaker's vocabulary.",
         cloudSystemPrompt = "Perform light, faithful verbatim cleanup in the speaker's exact language and wording: remove vocal fillers ('um', 'uh', 'er', 'ah', 'hmm', 'äh', 'ähm'), stutters, and clear mid-sentence self-corrections (keeping only the intended repair), convert spoken decimals, percentages, currencies, clock times, dates, version numbers, numbers paired with units, and standalone 10+ into clean digits, format dictated emails/URLs and standard acronyms, apply explicit 'new line'/'new paragraph' breaks, and fix punctuation and capitalization without rephrasing, reordering, or summarizing."
     ),
@@ -371,7 +367,7 @@ enum class GemmaPromptPreset(
         id = "concise_direct",
         title = "Crisp & Direct",
         shortLabel = "Crisp",
-        subtitle = "Resolves backtracks and tightens rambling spoken thoughts into crisp, scannable sentences, lists & clean numbers",
+        subtitle = "Tightens rambling speech into crisp sentences while keeping every fact",
         defaultSystemPrompt = "Edit the spoken dictation into crisp, concise, scannable text. Resolve all mid-sentence backtracks and self-corrections, strip vocal fillers, hedging, and redundant phrasing, place multi-item enumerations on separate '1. ' or '- ' lines after a ':', and format spoken numbers, decimals, percentages, currencies, dates, times, versions, and units accurately as digits while preserving every fact, name, and the speaker's original language.",
         cloudSystemPrompt = "Distill the spoken dictation into crisp, high-signal written text in the speaker's exact language: resolve all self-corrections, strip vocal fillers, throat-clearing, and hedging, tighten wordy repetition into direct sentences while preserving 100% of facts, names, constraints, and intent, break distinct topics into clean paragraphs, place multi-item enumerations on separate '1. ' or '- ' lines after ':', and format numbers, times, dates, currencies, percentages, versions, units, and emails cleanly."
     ),
@@ -379,7 +375,7 @@ enum class GemmaPromptPreset(
         id = "professional_message",
         title = "Email & Work Message",
         shortLabel = "Email / Work",
-        subtitle = "Structures emails & work messages with clean greeting/sign-off spacing, paragraphs, action lists & accurate numbers",
+        subtitle = "Formats greetings, sign-offs, paragraphs & action lists for messages",
         defaultSystemPrompt = "Format the spoken dictation into a natural, well-structured email or work message. Resolve all mid-sentence self-corrections and remove vocal hesitations, place spoken greetings (e.g., 'Hi Sarah,') and sign-offs (e.g., 'Best,\\nAlex') on separate lines with clean paragraph breaks, place multi-step action items on separate '1. ' or '- ' lines, and convert spoken numbers, dates, times, currencies, versions, and units into clean written digits in the speaker's original language without inventing placeholders or greetings that were not spoken.",
         cloudSystemPrompt = "Format the spoken dictation into a polished, natural email or workplace message in the speaker's exact language: resolve self-corrections and strip vocal fillers while keeping a genuine human voice (never add stiff corporate clichés). Place any spoken greeting (e.g., 'Hi Sarah,') on its own line followed by a blank line, structure distinct topics into paragraphs, put multi-step action items on separate '1. ' or '- ' lines after ':', place any spoken sign-off at the end on separate lines without inventing unspoken ones, and format numbers, dates, times, currencies, versions, units, and dictated emails cleanly."
     ),
@@ -387,15 +383,15 @@ enum class GemmaPromptPreset(
         id = "structured_notes",
         title = "Structured Lists & Notes",
         shortLabel = "Lists & Notes",
-        subtitle = "Organizes spoken thoughts, meeting notes, or tasks into clean bulleted or numbered lists with backtrack cleanup",
+        subtitle = "Turns spoken thoughts or meeting notes into bulleted or numbered lists",
         defaultSystemPrompt = "Transform the spoken dictation into a clean, scannable set of structured notes with each point on its own '- ' bullet line (or '1. ' numbered line when sequential). Resolve mid-sentence self-corrections, remove all vocal fillers and repetitions, format spoken numbers, dates, times, versions, currencies, and units cleanly as digits, group related action items logically, and preserve the speaker's original language.",
         cloudSystemPrompt = "Organize the spoken dictation into crisp, scannable structured notes in the speaker's exact language: place any brief spoken topic heading above a list ending with ':', put each distinct point or action item on its own '- ' bullet line (or '1. ' numbered line when sequential), resolve all self-corrections and remove fillers while retaining every concrete detail, name, and caveat, and format numbers, dates, times, versions, currencies, units, and emails accurately."
     ),
     CUSTOM(
         id = "custom",
-        title = "Custom System Prompt",
+        title = "Custom Prompt",
         shortLabel = "Custom",
-        subtitle = "Write your own custom system instruction for how the selected AI model transforms dictated speech",
+        subtitle = "Write your own instruction for how AI edits dictated text",
         defaultSystemPrompt = "Resolve mid-sentence self-corrections, remove vocal fillers ('um', 'uh', 'like') and stutters, convert spoken numbers, dates, versions, and units into proper digits, and format the text cleanly while keeping the original meaning.",
         cloudSystemPrompt = "Apply the user's custom instruction cleanly to the dictated speech inside <transcript>...</transcript>: resolve obvious vocal fillers and mid-sentence self-corrections unless literal output is requested, format numbers, dates, and entities cleanly, and return only the transformed text without commentary."
     );
@@ -404,20 +400,20 @@ enum class GemmaPromptPreset(
      * Returns the task instruction specifically optimized for [tier].
      */
     fun promptForTier(tier: LlmPromptTier): String = when (tier) {
-        /* GEMINI_NANO_DISABLED
         LlmPromptTier.GEMINI_NANO -> when (this) {
-            CLEAN_AND_POLISH -> """Clean raw spoken dictation into natural, ready-to-send written text in the speaker's exact voice and language:
-- Backtracks: When the speaker changes course ('wait', 'no wait', 'actually', 'sorry', 'I mean', 'scratch that', 'make that', 'nein warte', 'ich meine'), delete the retracted words and cue, keeping only the final intended words. Keep contrasts ('not X, but Y').
-- Fillers & punctuation: Remove vocal fillers ('um', 'uh', 'er', 'ah', 'hmm', 'äh', 'ähm'), stutters, and hesitation 'like'/'you know' (keep literal 'I like'). Fix punctuation, false pause periods, and capitalization; keep questions as questions.
-- Vertical lists: Format spoken enumerations ('number one... number two...', 'first... second...', 'erstens... zweitens...', 'bullet point...') with ':' after any lead-in clause and each item on its own new line ('1. ', '2. ' or '- '). Keep brief triples inline.
-- Numbers, emails & tech: Use digits for 0+ paired with units, times, dates, percents, currencies, versions ('6 GB', '380 ms', '25%', '3:30 PM', 'v2.10'), and standalone 10+; spell out standalone one through nine. Format spoken emails ('name@domain.com'), acronyms ('NPU', 'GPU', 'RAM', 'LLM', 'API'), and spoken 'new line'/'new paragraph' breaks cleanly."""
-            STRICT_CLEANUP -> "Clean spoken dictation verbatim in the speaker's exact language: remove vocal fillers ('um', 'uh', 'äh', 'ähm'), stutters, and clear mid-phrase self-corrections (keeping only the intended correction), format decimals, percentages, currencies, times, dates, versions, units, and 10+ as digits, capitalize acronyms ('NPU', 'GPU', 'RAM', 'API'), and fix punctuation and casing without rephrasing."
-            CONCISE_DIRECT -> "Tighten spoken dictation into crisp, direct text in the speaker's original language: resolve self-corrections, remove fillers and hedging while keeping every fact, name, number, and constraint, put enumerations on vertical '1. ' or '- ' lines after ':', and format numbers, times, dates, currencies, and units cleanly."
-            PROFESSIONAL_MESSAGE -> "Format spoken dictation as a clean email or work message in the speaker's language: resolve self-corrections and fillers, place any spoken greeting or sign-off on its own line (without inventing unspoken ones), structure paragraphs and vertical '1. '/' - ' action lists cleanly, and format numbers, dates, times, currencies, and spoken emails."
-            STRUCTURED_NOTES -> "Turn spoken dictation into clean notes in the speaker's language: put each distinct point on its own '- ' bullet line (or '1. ' line when sequential) beneath any spoken heading ending with ':', resolve self-corrections, strip fillers, and format numbers, dates, times, units, and emails cleanly."
-            CUSTOM -> defaultSystemPrompt
+            CLEAN_AND_POLISH ->
+                "Edit speech: drop fillers/stutters, keep final self-corrections, fix punctuation/numbers/units, format spoken lists as newline '1. ' or '- '."
+            STRICT_CLEANUP ->
+                "Clean speech verbatim: drop fillers/stutters, keep corrections, fix punctuation/numbers. Do not rephrase."
+            CONCISE_DIRECT ->
+                "Make speech concise and direct: drop fillers/hedging, keep all facts, fix numbers and lists."
+            PROFESSIONAL_MESSAGE ->
+                "Format speech as a clean work email/message: fix corrections/fillers, separate spoken greeting/sign-off and lists."
+            STRUCTURED_NOTES ->
+                "Turn speech into concise '- ' bullet notes (or '1. ' if sequential). Drop fillers, keep facts and numbers."
+            CUSTOM ->
+                "Clean speech: drop fillers, fix corrections, numbers, and punctuation."
         }
-        */
 
         LlmPromptTier.FLAGSHIP_GEMMA_4 -> when (this) {
             CLEAN_AND_POLISH -> """Edit raw spoken dictation into clean, natural, ready-to-send text in the speaker's exact voice, tone, and language:
@@ -472,15 +468,11 @@ enum class GemmaPromptPreset(
      */
     fun promptForProvider(
         provider: LlmProviderMode,
-        llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B
-        /* GEMINI_NANO_DISABLED
-        , localLlmBackend: LocalLlmBackend = LocalLlmBackend.LITERT_LM
-        */
+        llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
+        localLlmBackend: LocalLlmBackend = LocalLlmBackend.LITERT_LM
     ): String = when {
         provider == LlmProviderMode.OPENAI_API -> cloudSystemPrompt
-        /* GEMINI_NANO_DISABLED
         localLlmBackend == LocalLlmBackend.GEMINI_NANO -> promptForTier(LlmPromptTier.GEMINI_NANO)
-        */
         else -> promptForModel(llmChoice)
     }
 
@@ -504,25 +496,25 @@ enum class HardwareAccelerator(
         id = "auto",
         displayName = "Auto (NPU / GPU / CPU)",
         shortLabel = "Auto",
-        description = "Automatically selects Qualcomm Hexagon NPU, MediaTek NeuroPilot, Tensor TPU, Exynos NPU, or OpenCL GPU with XNNPACK fallback"
+        description = "Auto-selects NPU, GPU, or CPU with safe fallback"
     ),
     NPU(
         id = "npu",
         displayName = "NPU / AI Accelerator",
         shortLabel = "NPU",
-        description = "Prioritizes Qualcomm Hexagon HTP/QNN, MediaTek NeuroPilot APU, Google Tensor TPU, Exynos ENN, Kirin HiAI & NNAPI"
+        description = "Prioritizes device NPU (Hexagon, MediaTek, Tensor, Exynos, NNAPI)"
     ),
     GPU(
         id = "gpu",
         displayName = "GPU (OpenCL / GLES)",
         shortLabel = "GPU",
-        description = "Accelerates neural audio models on Adreno / Mali / Immortalis GPU via LiteRT OpenCL/GLES with CPU fallback"
+        description = "Runs neural audio on mobile GPU with CPU fallback"
     ),
     CPU(
         id = "cpu",
         displayName = "CPU (XNNPACK)",
         shortLabel = "CPU",
-        description = "Multi-threaded ARM NEON / XNNPACK execution; lowest memory footprint and maximum stability"
+        description = "Multi-threaded ARM CPU · lowest RAM use and high stability"
     );
 
     companion object {
@@ -562,64 +554,64 @@ enum class LlmThinkingEffort(
 ) {
     DEFAULT(
         id = "default",
-        title = "Auto (Server Default)",
-        description = "Omits reasoning_effort so your endpoint uses its default",
+        title = "Auto",
+        description = "Use endpoint default",
         apiValue = null,
         localBudgetScale = 1.0f
     ),
     OFF(
         id = "off",
         title = "Off (none)",
-        description = "Requests disabled reasoning via reasoning_effort = \"none\"",
+        description = "Disable reasoning (reasoning_effort = \"none\")",
         apiValue = "none",
         localBudgetScale = 0.0f
     ),
     MINIMAL(
         id = "minimal",
         title = "Minimal",
-        description = "Ultra-light reasoning pass for lowest latency",
+        description = "Ultra-light check for lowest latency",
         apiValue = "minimal",
         localBudgetScale = 0.35f
     ),
     LOW(
         id = "low",
         title = "Low",
-        description = "Light reasoning check for quick dictation cleanup",
+        description = "Fast light check",
         apiValue = "low",
         localBudgetScale = 0.55f
     ),
     MEDIUM(
         id = "medium",
         title = "Medium",
-        description = "Balanced reasoning for self-corrections and structure",
+        description = "Balanced accuracy and speed",
         apiValue = "medium",
         localBudgetScale = 1.0f
     ),
     HIGH(
         id = "high",
         title = "High",
-        description = "Deep reasoning for complex edits and tricky formatting",
+        description = "Deeper pass for complex edits",
         apiValue = "high",
         localBudgetScale = 1.6f
     ),
     XHIGH(
         id = "xhigh",
         title = "Very High (xhigh)",
-        description = "Extended reasoning depth (e.g. OpenAI GPT-5 / o-series endpoints)",
+        description = "Extended reasoning (GPT-5 / o-series)",
         apiValue = "xhigh",
         localBudgetScale = 1.85f
     ),
     MAX(
         id = "max",
         title = "Max",
-        description = "Maximum thinking depth when supported (not recommended for everyday speed)",
+        description = "Maximum reasoning depth (slowest)",
         apiValue = "max",
         localBudgetScale = 2.0f
     ),
     CUSTOM(
         id = "custom",
         title = "Custom…",
-        description = "Type an exact reasoning_effort string supported by your endpoint",
+        description = "Custom reasoning_effort string",
         apiValue = null,
         localBudgetScale = 1.5f
     );
@@ -669,11 +661,9 @@ data class ModelSettings(
     val gemmaEnabled: Boolean = false,
     /** Deterministic non-AI formatting engine (numbers, lists, fillers, corrections). Works with or without an LLM. */
     val formattingEngineEnabled: Boolean = false,
-    /* GEMINI_NANO_DISABLED
     val localLlmBackend: LocalLlmBackend = LocalLlmBackend.LITERT_LM,
     val geminiNanoVariant: GeminiNanoVariant = GeminiNanoVariant.FULL,
     val geminiNanoAutoFallback: Boolean = true,
-    */
     val selectedLlmModel: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
     val gemmaDisableThinking: Boolean = selectedLlmModel.defaultDisableThinking,
     val gemmaAdaptiveThinking: Boolean = true,
@@ -756,20 +746,20 @@ data class ModelSettings(
         }
 
     /** `true` when AI post-processing is enabled in local LiteRT-LM mode (`Gemma 4 E2B`). */
-    val isLocalLlmEnabled: Boolean
-        get() = gemmaEnabled && llmProvider == LlmProviderMode.LOCAL
-
-    /* GEMINI_NANO_DISABLED
     val isLocalLiteRtLlmEnabled: Boolean
         get() = gemmaEnabled &&
             llmProvider == LlmProviderMode.LOCAL &&
             localLlmBackend == LocalLlmBackend.LITERT_LM
 
+    /** Alias kept for compatibility: `true` only when downloadable LiteRT-LM (`Gemma 4 E2B`) is enabled. */
+    val isLocalLlmEnabled: Boolean
+        get() = isLocalLiteRtLlmEnabled
+
+    /** `true` when AI post-processing uses Android AICore system Gemini Nano (`0 MB` app storage). */
     val isGeminiNanoEnabled: Boolean
         get() = gemmaEnabled &&
             llmProvider == LlmProviderMode.LOCAL &&
             localLlmBackend == LocalLlmBackend.GEMINI_NANO
-    */
 
     /** `true` when AI post-processing is enabled and configured to call a remote/LAN OpenAI-compatible API. */
     val isOpenAiApiEnabled: Boolean
@@ -778,9 +768,9 @@ data class ModelSettings(
             openAiBaseUrl.isNotBlank() &&
             openAiModel.isNotBlank()
 
-    /** `true` when either a local AI model (`Gemma 4 E2B`) or an OpenAI-compatible API handles post-processing. */
+    /** `true` when a local AI model (`Gemma 4 E2B`, `Gemini Nano`) or an OpenAI-compatible API handles post-processing. */
     val isAiPostProcessingActive: Boolean
-        get() = isLocalLlmEnabled || isOpenAiApiEnabled
+        get() = isLocalLiteRtLlmEnabled || isGeminiNanoEnabled || isOpenAiApiEnabled
 
     /**
      * Effective `reasoning_effort` string sent in OpenAI-compatible API requests, or `null` when
@@ -797,13 +787,10 @@ data class ModelSettings(
     val isPunctEffectivelyActive: Boolean
         get() = !nemotronLiveModeEnabled && punctEnabled && !isAiPostProcessingActive
 
-    /** Concise status badge text for the collapsed AI Post-Processing card header. */
     val aiSectionSummaryLabel: String
         get() = when {
             isOpenAiApiEnabled -> "API · ${openAiModel.trim()}"
-            /* GEMINI_NANO_DISABLED
             isGeminiNanoEnabled -> "Local · ${geminiNanoVariant.shortLabel}"
-            */
             isLocalLlmEnabled -> "Local · ${selectedLlmModel.title}"
             gemmaEnabled && llmProvider == LlmProviderMode.OPENAI_API -> "API · Setup needed"
             formattingEngineEnabled -> "Instant Engine"
@@ -812,15 +799,15 @@ data class ModelSettings(
 
     /**
      * Resolves the active provider/model task instruction based on [llmProvider],
-     * [selectedLlmModel], [gemmaPromptPreset], and [gemmaCustomPrompt].
+     * [selectedLlmModel], [localLlmBackend], [gemmaPromptPreset], and [gemmaCustomPrompt].
      */
     fun resolvedGemmaTaskInstruction(): String {
         return if (gemmaPromptPreset == GemmaPromptPreset.CUSTOM) {
             gemmaCustomPrompt.trim().ifEmpty {
-                GemmaPromptPreset.CUSTOM.promptForProvider(llmProvider, selectedLlmModel)
+                GemmaPromptPreset.CUSTOM.promptForProvider(llmProvider, selectedLlmModel, localLlmBackend)
             }
         } else {
-            gemmaPromptPreset.promptForProvider(llmProvider, selectedLlmModel)
+            gemmaPromptPreset.promptForProvider(llmProvider, selectedLlmModel, localLlmBackend)
         }
     }
 
@@ -920,7 +907,10 @@ data class ModelSettings(
     fun plannedLocalModels(): List<DesertAntModel> = if (nemotronLiveModeEnabled) {
         buildList {
             add(DesertAntModel.NEMOTRON_3_5_INT8)
-            if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+            if (gemmaEnabled &&
+                llmProvider == LlmProviderMode.LOCAL &&
+                localLlmBackend == LocalLlmBackend.LITERT_LM
+            ) {
                 add(selectedLlmModel.desertAntModel)
             }
         }
@@ -929,7 +919,10 @@ data class ModelSettings(
             if (!remoteVozEnabled) add(DesertAntModel.VOZ)
             if (earEnabled && !remoteEarEnabled) add(DesertAntModel.EAR)
             if (punctEnabled) add(DesertAntModel.PUNCT)
-            if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+            if (gemmaEnabled &&
+                llmProvider == LlmProviderMode.LOCAL &&
+                localLlmBackend == LocalLlmBackend.LITERT_LM
+            ) {
                 add(selectedLlmModel.desertAntModel)
             }
         }
@@ -939,7 +932,10 @@ data class ModelSettings(
      * Estimated peak local RAM (MB) matching [plannedLocalModels] before API credentials are entered.
      */
     fun plannedPeakRamMb(): Int = if (nemotronLiveModeEnabled) {
-        850 + if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+        850 + if (gemmaEnabled &&
+            llmProvider == LlmProviderMode.LOCAL &&
+            localLlmBackend == LocalLlmBackend.LITERT_LM
+        ) {
             selectedLlmModel.estimatedIncrementalRamMb
         } else {
             0
@@ -948,7 +944,9 @@ data class ModelSettings(
         (if (!remoteVozEnabled) 1400 else 0) +
             (if (earEnabled && !remoteEarEnabled) 50 else 0) +
             when {
-                gemmaEnabled && llmProvider == LlmProviderMode.LOCAL ->
+                gemmaEnabled &&
+                    llmProvider == LlmProviderMode.LOCAL &&
+                    localLlmBackend == LocalLlmBackend.LITERT_LM ->
                     selectedLlmModel.estimatedIncrementalRamMb
                 punctEnabled && !gemmaEnabled -> 120
                 else -> 0
@@ -961,11 +959,9 @@ data class ModelSettings(
         const val KEY_PUNCT_ENABLED = "punct_enabled"
         const val KEY_GEMMA_ENABLED = "gemma_enabled"
         const val KEY_FORMATTING_ENGINE_ENABLED = "formatting_engine_enabled_v2"
-        /* GEMINI_NANO_DISABLED
         const val KEY_LOCAL_LLM_BACKEND = "local_llm_backend"
         const val KEY_GEMINI_NANO_VARIANT = "gemini_nano_variant"
         const val KEY_GEMINI_NANO_AUTO_FALLBACK = "gemini_nano_auto_fallback"
-        */
         const val KEY_SELECTED_LLM_MODEL = "selected_llm_model"
         const val KEY_GEMMA_DISABLE_THINKING = "gemma_disable_thinking"
         const val KEY_GEMMA_ADAPTIVE_THINKING = "gemma_adaptive_thinking"
@@ -1028,13 +1024,13 @@ data class ModelSettings(
 
         fun autoUnloadSummary(minutes: Int): String = when (minutes) {
             AUTO_UNLOAD_IMMEDIATELY ->
-                "Unloads all models to 0 MB immediately after each dictation — maximum battery & RAM savings; reloads automatically while you speak when the bubble is tapped."
+                "Unloads immediately after dictation (0 MB idle RAM)."
             AUTO_UNLOAD_NEVER ->
-                "Keeps loaded models warm in RAM once the bubble is tapped (evicts only under Android low-memory pressure)."
+                "Stays in RAM until Unload Now is tapped or Android reclaims memory."
             1 ->
-                "Unloads all models (Voz, Ear, Punct & LLM) to 0 MB after 1 minute of inactivity and reloads only when the bubble is tapped."
+                "Unloads to 0 MB after 1 min idle; reloads when you tap the bubble."
             else ->
-                "Unloads all models (Voz, Ear, Punct & LLM) to 0 MB after $minutes minutes of inactivity and reloads only when the bubble is tapped."
+                "Unloads to 0 MB after $minutes min idle; reloads when you tap the bubble."
         }
 
         fun defaultPreferredLanguage(): String {
@@ -1110,7 +1106,6 @@ data class ModelSettings(
                 com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_AUDIO_TIMEOUT_SECONDS
             ).coerceIn(5, 120)
             val rawGemmaEnabled = prefs.getBoolean(KEY_GEMMA_ENABLED, false)
-            /* GEMINI_NANO_DISABLED
             val localLlmBackend = LocalLlmBackend.fromId(
                 prefs.getString(KEY_LOCAL_LLM_BACKEND, LocalLlmBackend.LITERT_LM.id)
             )
@@ -1118,7 +1113,6 @@ data class ModelSettings(
                 prefs.getString(KEY_GEMINI_NANO_VARIANT, GeminiNanoVariant.FULL.id)
             )
             val geminiNanoAutoFallback = prefs.getBoolean(KEY_GEMINI_NANO_AUTO_FALLBACK, true)
-            */
             val rawSelectedId = prefs.getString(KEY_SELECTED_LLM_MODEL, null)
             val hasValidExplicitModel = LlmModelChoice.isSupportedId(rawSelectedId)
             val migratedFromRemovedModel = !rawSelectedId.isNullOrBlank() && !hasValidExplicitModel
@@ -1134,7 +1128,8 @@ data class ModelSettings(
             }
             val gemmaEnabled = if (migratedFromRemovedModel &&
                 rawGemmaEnabled &&
-                llmProvider == LlmProviderMode.LOCAL
+                llmProvider == LlmProviderMode.LOCAL &&
+                localLlmBackend == LocalLlmBackend.LITERT_LM
             ) {
                 DesertAntModelStorage.isModelDownloaded(context, selectedLlm.desertAntModel)
             } else {
@@ -1157,11 +1152,9 @@ data class ModelSettings(
                 punctEnabled = prefs.getBoolean(KEY_PUNCT_ENABLED, false),
                 gemmaEnabled = gemmaEnabled,
                 formattingEngineEnabled = prefs.getBoolean(KEY_FORMATTING_ENGINE_ENABLED, false),
-                /* GEMINI_NANO_DISABLED
                 localLlmBackend = localLlmBackend,
                 geminiNanoVariant = geminiNanoVariant,
                 geminiNanoAutoFallback = geminiNanoAutoFallback,
-                */
                 selectedLlmModel = selectedLlm,
                 gemmaDisableThinking = resolvedDisableThinking,
                 gemmaAdaptiveThinking = prefs.getBoolean(KEY_GEMMA_ADAPTIVE_THINKING, true),
@@ -1222,11 +1215,9 @@ data class ModelSettings(
                 .putBoolean(KEY_PUNCT_ENABLED, settings.punctEnabled)
                 .putBoolean(KEY_GEMMA_ENABLED, settings.gemmaEnabled)
                 .putBoolean(KEY_FORMATTING_ENGINE_ENABLED, settings.formattingEngineEnabled)
-                /* GEMINI_NANO_DISABLED
                 .putString(KEY_LOCAL_LLM_BACKEND, settings.localLlmBackend.id)
                 .putString(KEY_GEMINI_NANO_VARIANT, settings.geminiNanoVariant.id)
                 .putBoolean(KEY_GEMINI_NANO_AUTO_FALLBACK, settings.geminiNanoAutoFallback)
-                */
                 .putString(KEY_SELECTED_LLM_MODEL, settings.selectedLlmModel.id)
                 .putBoolean(KEY_GEMMA_DISABLE_THINKING, settings.gemmaDisableThinking)
                 .putBoolean(KEY_GEMMA_ADAPTIVE_THINKING, settings.gemmaAdaptiveThinking)

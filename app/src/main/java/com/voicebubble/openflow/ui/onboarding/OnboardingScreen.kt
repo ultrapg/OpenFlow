@@ -67,19 +67,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-/* GEMINI_NANO_DISABLED
 import com.voicebubble.openflow.core.speech.GeminiNanoAvailability
 import com.voicebubble.openflow.core.speech.GeminiNanoManager
-*/
 import com.voicebubble.openflow.core.speech.SmartPipeline
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.DownloadSessionState
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmProviderMode
-/* GEMINI_NANO_DISABLED
 import com.voicebubble.openflow.settings.LocalLlmBackend
-*/
 import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelQueueStatus
 import com.voicebubble.openflow.settings.ModelSettings
@@ -108,14 +104,12 @@ fun OnboardingScreen(
     var punctSelected by remember { mutableStateOf(initialSettings.punctEnabled) }
     var gemmaSelected by remember { mutableStateOf(initialSettings.gemmaEnabled) }
     var llmProvider by remember { mutableStateOf(initialSettings.llmProvider) }
-    /* GEMINI_NANO_DISABLED
     var localLlmBackend by remember { mutableStateOf(initialSettings.localLlmBackend) }
     val nanoCatalog by GeminiNanoManager.catalogState.collectAsState()
 
     LaunchedEffect(Unit) {
         GeminiNanoManager.refreshStatusesAsync(force = false)
     }
-    */
 
     var step by remember {
         mutableStateOf(
@@ -133,10 +127,8 @@ fun OnboardingScreen(
         remoteEarEnabled = earSelected && remoteEarSelected,
         punctEnabled = punctSelected,
         gemmaEnabled = gemmaSelected,
-        llmProvider = llmProvider
-        /* GEMINI_NANO_DISABLED
-        , localLlmBackend = localLlmBackend
-        */
+        llmProvider = llmProvider,
+        localLlmBackend = localLlmBackend
     )
 
     val modelsToDownload = configuredSettings.plannedLocalModels()
@@ -230,7 +222,7 @@ fun OnboardingScreen(
             )
 
             Text(
-                text = "Run offline on your device using Desert Ant Labs LiteRT models, connect OpenAI-compatible remote/cloud APIs with zero downloads, or mix both.",
+                text = "Run offline on your device, connect OpenAI-compatible APIs (0 MB), or combine both.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -353,37 +345,31 @@ fun OnboardingScreen(
 
                         HorizontalDivider()
 
-                        // AI Post-Processing (Gemma 4 E2B or OpenAI-Compatible API)
+                        // AI Post-Processing (Gemma 4 E2B, Gemini Nano, or OpenAI-Compatible API)
                         val onboardingLlm = configuredSettings.selectedLlmModel
-                        /* GEMINI_NANO_DISABLED
                         val nanoStatus = nanoCatalog.statusOf(configuredSettings.geminiNanoVariant)
                         val nanoAnyReadyOrDownloadable = nanoCatalog.anyAvailable || nanoCatalog.anyDownloadable
-                        */
                         OnboardingModelRow(
                             title = when {
                                 gemmaSelected && llmProvider == LlmProviderMode.OPENAI_API ->
-                                    "AI Post-Processing (OpenAI-Compatible API · 0 MB)"
-                                /* GEMINI_NANO_DISABLED
+                                    "AI Formatting (OpenAI API · 0 MB)"
                                 gemmaSelected && localLlmBackend == LocalLlmBackend.GEMINI_NANO ->
-                                    "Gemini Nano — System AI Post-Processing (0 MB)"
-                                */
+                                    "Gemini Nano — System AI (0 MB)"
                                 else ->
-                                    "${onboardingLlm.title} — AI Post-Processing (${onboardingLlm.desertAntModel.sizeMb} MB, Optional)"
+                                    "${onboardingLlm.title} — AI Formatting (${onboardingLlm.desertAntModel.sizeMb} MB, Optional)"
                             },
                             subtitle = when {
                                 gemmaSelected && llmProvider == LlmProviderMode.OPENAI_API ->
-                                    "Cleans dictation using your own cloud or LAN OpenAI-compatible API endpoint."
-                                /* GEMINI_NANO_DISABLED
+                                    "Uses your cloud or LAN OpenAI-compatible endpoint."
                                 gemmaSelected && localLlmBackend == LocalLlmBackend.GEMINI_NANO ->
                                     when (nanoStatus.availability) {
                                         GeminiNanoAvailability.AVAILABLE ->
-                                            "Ready on Android AICore · zero app model download."
+                                            "Ready on Android AICore (0 MB download)."
                                         GeminiNanoAvailability.DOWNLOADABLE ->
-                                            "Supported via Android AICore · can be downloaded in Settings."
+                                            "Supported on AICore (download in Settings)."
                                         else ->
-                                            "Uses Android system AICore when available (configure Full / Fast in Settings)."
+                                            "Android system AICore (Full / Fast in Settings)."
                                     }
-                                */
                                 else ->
                                     onboardingLlm.description
                             },
@@ -393,15 +379,6 @@ fun OnboardingScreen(
                             onCheckedChange = { gemmaSelected = it }
                         )
                         if (gemmaSelected) {
-                            OnboardingModeChipRow(
-                                localLabel = "${onboardingLlm.title} (${onboardingLlm.desertAntModel.sizeMb} MB)",
-                                remoteLabel = "OpenAI API (0 MB)",
-                                isRemote = llmProvider == LlmProviderMode.OPENAI_API,
-                                onSelectRemote = { useRemote ->
-                                    llmProvider = if (useRemote) LlmProviderMode.OPENAI_API else LlmProviderMode.LOCAL
-                                }
-                            )
-                            /* GEMINI_NANO_DISABLED
                             FlowRow(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -415,7 +392,7 @@ fun OnboardingScreen(
                                         llmProvider = LlmProviderMode.LOCAL
                                         localLlmBackend = LocalLlmBackend.LITERT_LM
                                     },
-                                    label = { Text("Gemma 4 E2B (${onboardingLlm.desertAntModel.sizeMb} MB)", maxLines = 1, softWrap = false) }
+                                    label = { Text("${onboardingLlm.title} (${onboardingLlm.desertAntModel.sizeMb} MB)", maxLines = 1, softWrap = false) }
                                 )
                                 if (nanoAnyReadyOrDownloadable || localLlmBackend == LocalLlmBackend.GEMINI_NANO) {
                                     FilterChip(
@@ -433,7 +410,6 @@ fun OnboardingScreen(
                                     label = { Text("OpenAI API (0 MB)", maxLines = 1, softWrap = false) }
                                 )
                             }
-                            */
                         }
                     }
                 }
@@ -640,7 +616,7 @@ fun OnboardingScreen(
 
                         Text(
                             text = sessionState.statusNote
-                                ?: "Downloads continue in the background with a status notification even if you switch apps or lock your screen.",
+                                ?: "Downloads continue in the background with a notification.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )

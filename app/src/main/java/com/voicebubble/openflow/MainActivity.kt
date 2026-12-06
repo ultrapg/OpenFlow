@@ -456,7 +456,7 @@ class MainActivity : ComponentActivity() {
                             }
                             if (showOnlyOnInputs && !isAccessibilityConnected) {
                                 Text(
-                                    text = "Tip: Enable Accessibility Service above for instant keyboard detection across all apps and automatic text pasting.",
+                                    text = "Tip: Enable Accessibility Service above for keyboard detection and auto-paste.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(start = 12.dp, bottom = 4.dp)
@@ -470,7 +470,7 @@ class MainActivity : ComponentActivity() {
                                     String.format(java.util.Locale.US, "%.2fs (%d ms)", disappearDelayMs / 1000.0, disappearDelayMs)
                                 }
                                 Text(
-                                    text = "Disappear Delay After Keyboard Closes: $delaySecondsFormatted",
+                                    text = "Hide delay after keyboard closes: $delaySecondsFormatted",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onBackground,
                                     modifier = Modifier.padding(start = 12.dp)
@@ -523,7 +523,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 )
                                 Text(
-                                    "Auto-start on phone boot & auto-restart after crash",
+                                    "Auto-start on boot & restart after crash",
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
                             }

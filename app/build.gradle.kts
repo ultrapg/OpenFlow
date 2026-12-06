@@ -21,8 +21,8 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-// Disabled for now (needs more work later): keeps Gemini Nano sources in the repository without compiling them into the app.
-val enableGeminiNano = false
+// Enables Android AICore Gemini Nano support (src/geminiNano, src/geminiNanoTest, and ML Kit GenAI Prompt API).
+val enableGeminiNano = true
 
 android {
     namespace = "com.voicebubble.openflow"
@@ -36,8 +36,8 @@ android {
         applicationId = "com.voicebubble.openflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 67
-        versionName = "2.25.0"
+        versionCode = 68
+        versionName = "2.26.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

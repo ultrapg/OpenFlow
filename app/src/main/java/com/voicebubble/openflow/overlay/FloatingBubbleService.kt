@@ -1604,10 +1604,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                     if (activeModelSettings.punctEnabled && !activeModelSettings.gemmaEnabled) append("+punct")
                     if (activeModelSettings.isOpenAiApiEnabled) {
                         append("+api:${activeModelSettings.openAiModel.trim()}")
-                    /* GEMINI_NANO_DISABLED
                     } else if (activeModelSettings.isGeminiNanoEnabled) {
                         append("+gemini-nano:${activeModelSettings.geminiNanoVariant.id}")
-                    */
                     } else if (activeModelSettings.isLocalLlmEnabled) {
                         append("+${activeModelSettings.selectedLlmModel.id}")
                     }
@@ -1645,8 +1643,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
             try {
                 val activeSettings = smartPipeline.currentSettings()
                 val needsFormatting = activeSettings.formattingEngineEnabled ||
-                    activeSettings.isLocalLlmEnabled ||
-                    activeSettings.isOpenAiApiEnabled
+                    activeSettings.isAiPostProcessingActive
                 val rawText = session.finish(
                     tailSamples = tailDetail.samples,
                     deferImmediateUnload = needsFormatting
@@ -1687,8 +1684,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
             try {
                 val activeSettings = smartPipeline.currentSettings()
                 val needsFormatting = activeSettings.formattingEngineEnabled ||
-                    activeSettings.isLocalLlmEnabled ||
-                    activeSettings.isOpenAiApiEnabled
+                    activeSettings.isAiPostProcessingActive
                 val rawText = smartPipeline.transcribeWithNemotronBatch(
                     samples = samples,
                     chunkConfig = chunkConfig,
@@ -1773,6 +1769,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
             }
             if (activeModelSettings.isOpenAiApiEnabled) {
                 append("+api:${activeModelSettings.openAiModel.trim()}")
+            } else if (activeModelSettings.isGeminiNanoEnabled) {
+                append("+gemini-nano:${activeModelSettings.geminiNanoVariant.id}")
             } else if (activeModelSettings.isLocalLlmEnabled) {
                 append("+${activeModelSettings.selectedLlmModel.id}")
             }

@@ -174,12 +174,12 @@ fun DeveloperModeSection(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Text(
-                            text = "Developer Mode • Crash & Debug Logs",
+                            text = "Developer Mode · Logs",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Tracks OOM kills, native LiteRT/OpenCL exits, & stage RAM telemetry",
+                            text = "Crash traces, OOM events & RAM telemetry",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -236,12 +236,12 @@ fun DeveloperModeSection(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text(
-                        text = "Write Debug & Memory Telemetry to Disk",
+                        text = "Save Debug Telemetry",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = "Flushes model loads, inference stages, and heap usage to debug_log.txt before OOM kills can occur",
+                        text = "Writes model loads & heap snapshots to debug_log.txt",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

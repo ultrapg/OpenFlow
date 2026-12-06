@@ -541,35 +541,74 @@ object GeminiNanoTextProcessor {
 
     /**
      * Computes a safe character budget per AICore request pass from the reported [tokenLimit]
-     * (reserving system instruction + response output budget inside the on-device context window).
+     * and compact Nano [systemPromptChars], leaving headroom for XML framing and output tokens.
      */
     internal fun computeMaxInputCharsPerPass(
         tokenLimit: Int?,
-        preset: GemmaPromptPreset
+        preset: GemmaPromptPreset,
+        systemPromptChars: Int = 280
     ): Int {
         val effectiveLimit = (tokenLimit ?: DEFAULT_NANO_TOKEN_LIMIT).coerceIn(512, 8_192)
-        val systemOverheadTokens = when {
-            preset == GemmaPromptPreset.CLEAN_AND_POLISH -> 390
-            else -> 250
-        }
+        val systemOverheadTokens = ((systemPromptChars + 3) / 4 + 48).coerceIn(96, effectiveLimit / 3)
         val availableForIo = (effectiveLimit - systemOverheadTokens).coerceAtLeast(240)
-        // Roughly ~50% input / ~50% output tokens at ~3.2 chars/token average across EU languages
-        val estimatedInputTokens = (availableForIo * 45) / 100
-        return (estimatedInputTokens * 3).coerceIn(380, 2_200)
+        val inputRatio = if (preset == GemmaPromptPreset.CUSTOM || preset == GemmaPromptPreset.STRUCTURED_NOTES) {
+            38
+        } else {
+            42
+        }
+        val estimatedInputTokens = (availableForIo * inputRatio) / 100
+        return (estimatedInputTokens * 3).coerceIn(320, 2_000)
     }
 
+    /**
+     * Clamps generated tokens tightly inside the reported [tokenLimit] minus prompt tokens so
+     * short AICore windows never trigger [GenAiException.ErrorCode.REQUEST_TOO_LARGE].
+     */
     internal fun computeMaxOutputTokensForPass(
         inputText: String,
         tokenLimit: Int?,
         preset: GemmaPromptPreset,
-        thinkingEnabled: Boolean
+        thinkingEnabled: Boolean,
+        measuredPromptTokens: Int? = null
     ): Int {
         val effectiveLimit = (tokenLimit ?: DEFAULT_NANO_TOKEN_LIMIT).coerceIn(512, 8_192)
         val words = inputText.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
-        val multiplier = if (preset == GemmaPromptPreset.PROFESSIONAL_MESSAGE || preset == GemmaPromptPreset.CUSTOM) 3 else 2
-        val requested = words * multiplier + 96 + if (thinkingEnabled) 96 else 0
-        val safeUpperCap = min((effectiveLimit * 45) / 100, 1_536).coerceAtLeast(160)
-        return requested.coerceIn(128, safeUpperCap)
+        val multiplier = when (preset) {
+            GemmaPromptPreset.CUSTOM,
+            GemmaPromptPreset.PROFESSIONAL_MESSAGE,
+            GemmaPromptPreset.STRUCTURED_NOTES -> 3
+            else -> 2
+        }
+        val requested = (words * multiplier + 72 + if (thinkingEnabled) 80 else 0).coerceAtLeast(96)
+        val windowRemainingCap = if (measuredPromptTokens != null && measuredPromptTokens > 0) {
+            (effectiveLimit - measuredPromptTokens - 24).coerceAtLeast(64)
+        } else {
+            val estPromptTokens = (inputText.length / 3) + 120
+            (effectiveLimit - estPromptTokens - 24).coerceAtLeast(96)
+        }
+        val safeUpperCap = min(min((effectiveLimit * 45) / 100, windowRemainingCap), 1_280)
+            .coerceAtLeast(64)
+        return requested.coerceIn(64, safeUpperCap)
+    }
+
+    private fun splitSegmentInHalf(segment: String): List<String> {
+        val trimmed = segment.trim()
+        if (trimmed.length < 80) return listOf(trimmed)
+        val maxHalf = maxOf(40, trimmed.length / 2)
+        val split = GemmaTextProcessor.splitLongTranscript(trimmed, maxHalf)
+        if (split.size > 1) return split
+        val mid = trimmed.length / 2
+        val rightSpace = trimmed.indexOf(' ', mid)
+        val leftSpace = trimmed.lastIndexOf(' ', mid)
+        val splitIdx = when {
+            leftSpace > trimmed.length / 4 -> leftSpace
+            rightSpace in (mid until (trimmed.length * 3) / 4) -> rightSpace
+            else -> -1
+        }
+        if (splitIdx <= 0) return listOf(trimmed)
+        val first = trimmed.substring(0, splitIdx).trim()
+        val second = trimmed.substring(splitIdx + 1).trim()
+        return if (first.isNotEmpty() && second.isNotEmpty()) listOf(first, second) else listOf(trimmed)
     }
 
     suspend fun process(
@@ -723,6 +762,7 @@ object GeminiNanoTextProcessor {
         }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     private suspend fun runChunkedNanoPasses(
         client: GenerativeModel,
         status: GeminiNanoVariantStatus,
@@ -736,11 +776,24 @@ object GeminiNanoTextProcessor {
         chunkingEnabled: Boolean,
         precedingSegmentTail: String?
     ): String {
-        val maxChars = if (chunkingEnabled) {
-            computeMaxInputCharsPerPass(status.tokenLimit, preset)
-        } else {
-            maxOf(rawInput.length + 1, 2_200)
-        }
+        val sampleSystemInstruction = GemmaTextProcessor.buildSystemInstruction(
+            preset = preset,
+            customPrompt = customPrompt,
+            languageCode = languageCode,
+            customVocabulary = customVocabulary,
+            fieldContext = fieldContext,
+            precedingSegmentTail = precedingSegmentTail,
+            disableThinking = !enableThinking,
+            llmChoice = LlmModelChoice.GEMMA_4_E2B,
+            llmProvider = LlmProviderMode.LOCAL,
+            promptTierOverride = LlmPromptTier.GEMINI_NANO
+        )
+        // Always chunk against Nano's context window regardless of the global chunking toggle.
+        val maxChars = computeMaxInputCharsPerPass(
+            tokenLimit = status.tokenLimit,
+            preset = preset,
+            systemPromptChars = sampleSystemInstruction.length
+        )
         val segments = GemmaTextProcessor.splitLongTranscript(rawInput, maxChars)
         if (segments.isEmpty()) return rawInput
 
@@ -785,7 +838,8 @@ object GeminiNanoTextProcessor {
         customVocabulary: List<String>,
         fieldContext: FlowFieldContext,
         enableThinking: Boolean,
-        precedingSegmentTail: String?
+        precedingSegmentTail: String?,
+        splitDepth: Int = 0
     ): String {
         val preNormalized = GemmaTextProcessor.preNormalizeSpokenConstructs(segment, preset)
         val systemInstructionText = GemmaTextProcessor.buildSystemInstruction(
@@ -801,9 +855,8 @@ object GeminiNanoTextProcessor {
             promptTierOverride = LlmPromptTier.GEMINI_NANO
         )
         val userPromptText = GemmaTextProcessor.buildUserPrompt(preNormalized, languageCode)
-        val maxOut = computeMaxOutputTokensForPass(preNormalized, status.tokenLimit, preset, enableThinking)
 
-        val request = if (status.supportsSystemPrompt) {
+        fun buildRequest(maxOutTokens: Int) = if (status.supportsSystemPrompt) {
             generateContentRequest(
                 SystemInstruction(systemInstructionText),
                 TextPart(userPromptText)
@@ -811,7 +864,7 @@ object GeminiNanoTextProcessor {
                 temperature = 0.1f
                 topK = 20
                 candidateCount = 1
-                maxOutputTokens = maxOut
+                maxOutputTokens = maxOutTokens
                 this.enableThinking = enableThinking
             }
         } else {
@@ -821,12 +874,104 @@ object GeminiNanoTextProcessor {
                 temperature = 0.1f
                 topK = 20
                 candidateCount = 1
-                maxOutputTokens = maxOut
+                maxOutputTokens = maxOutTokens
                 this.enableThinking = enableThinking
             }
         }
 
-        val response = client.generateContent(request)
+        val effectiveLimit = (status.tokenLimit ?: DEFAULT_NANO_TOKEN_LIMIT).coerceIn(512, 8_192)
+        val measuredPromptTokens = runCatching {
+            client.countTokens(buildRequest(maxOutTokens = 128)).totalTokens
+        }.getOrNull()?.takeIf { it > 0 }
+
+        if (measuredPromptTokens != null &&
+            measuredPromptTokens > (effectiveLimit * 60) / 100 &&
+            splitDepth < 3
+        ) {
+            val halves = splitSegmentInHalf(segment)
+            if (halves.size > 1) {
+                val out = ArrayList<String>(halves.size)
+                var rollingTail = precedingSegmentTail
+                for ((idx, half) in halves.withIndex()) {
+                    val halfCtx = if (idx == 0) {
+                        fieldContext
+                    } else {
+                        fieldContext.copy(
+                            isMidSentenceContinuation = false,
+                            continuingNumberedListFrom = null,
+                            isContinuingBulletList = false
+                        )
+                    }
+                    val cleanedHalf = runSingleNanoPass(
+                        client = client,
+                        status = status,
+                        segment = half,
+                        preset = preset,
+                        customPrompt = customPrompt,
+                        languageCode = languageCode,
+                        customVocabulary = customVocabulary,
+                        fieldContext = halfCtx,
+                        enableThinking = enableThinking,
+                        precedingSegmentTail = rollingTail,
+                        splitDepth = splitDepth + 1
+                    )
+                    out.add(cleanedHalf)
+                    rollingTail = GemmaTextProcessor.extractContinuityTail(cleanedHalf)
+                }
+                return GemmaTextProcessor.joinFormattedSegments(out, preset)
+            }
+        }
+
+        val maxOut = computeMaxOutputTokensForPass(
+            inputText = preNormalized,
+            tokenLimit = status.tokenLimit,
+            preset = preset,
+            thinkingEnabled = enableThinking,
+            measuredPromptTokens = measuredPromptTokens
+        )
+        val request = buildRequest(maxOutTokens = maxOut)
+
+        val response = try {
+            client.generateContent(request)
+        } catch (ge: GenAiException) {
+            if (ge.errorCode == GenAiException.ErrorCode.REQUEST_TOO_LARGE && splitDepth < 3) {
+                val halves = splitSegmentInHalf(segment)
+                if (halves.size > 1) {
+                    Log.i(TAG, "Prompt exceeded Nano window at depth=$splitDepth; splitting into ${halves.size} halves")
+                    val out = ArrayList<String>(halves.size)
+                    var rollingTail = precedingSegmentTail
+                    for ((idx, half) in halves.withIndex()) {
+                        val halfCtx = if (idx == 0) {
+                            fieldContext
+                        } else {
+                            fieldContext.copy(
+                                isMidSentenceContinuation = false,
+                                continuingNumberedListFrom = null,
+                                isContinuingBulletList = false
+                            )
+                        }
+                        val cleanedHalf = runSingleNanoPass(
+                            client = client,
+                            status = status,
+                            segment = half,
+                            preset = preset,
+                            customPrompt = customPrompt,
+                            languageCode = languageCode,
+                            customVocabulary = customVocabulary,
+                            fieldContext = halfCtx,
+                            enableThinking = enableThinking,
+                            precedingSegmentTail = rollingTail,
+                            splitDepth = splitDepth + 1
+                        )
+                        out.add(cleanedHalf)
+                        rollingTail = GemmaTextProcessor.extractContinuityTail(cleanedHalf)
+                    }
+                    return GemmaTextProcessor.joinFormattedSegments(out, preset)
+                }
+            }
+            throw ge
+        }
+
         val rawText = response.candidates.firstOrNull()?.text.orEmpty()
         var cleaned = GemmaTextProcessor.sanitizeGemmaOutput(
             rawOutput = rawText,

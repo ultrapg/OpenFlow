@@ -2,6 +2,19 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.26.0] - 2026-12-06
+
+### Added & Changed
+- **No Auto-Download When Switching to `Local AI` (`SpeechRecognitionSettingsSection`):**
+  - Tapping **`Local AI`** or switching between local backends (`Gemini Nano` / `Gemma 4 E2B`) or variants (`Fast` / `Full`) now persists your selection without starting a multi-gigabyte background download. Downloads start strictly when tapping an explicit **Download** button.
+- **Re-Enabled System Gemini Nano (`Fast` & `Full`) Under `Local AI` (`app/build.gradle.kts`, `GeminiNanoTextProcessor`, `GeminiNanoSettingsComponents`, `GemmaTextProcessor`, `SmartPipeline`, `FloatingBubbleService`, `OnboardingScreen`):**
+  - Integrated Android AICore **`Gemini Nano`** (**`Fast`** and **`Full`**) directly inside `Local AI` alongside **`Gemma 4 E2B`**, supported by both **`Voz + Ear`** and **`Nemotron 3.5 Live`**.
+  - Added a side-by-side **`Fast`** vs **`Full`** variant picker with explicit download controls, progress/cancel state, live AICore status chips, token-limit readout, optional **Fallback to Gemma 4 E2B**, and **Quick Test** in **Advanced AI Options**.
+  - Shrunk the Gemini Nano system prompt (`GemmaTextProcessor.buildSystemInstruction`) down to ~270–400 chars by removing multi-paragraph reference examples and boilerplate so short AICore context windows keep maximum headroom for speech text.
+  - Hardened short-window reliability in `GeminiNanoTextProcessor`: forces sentence-bounded chunking against the reported AICore token limit, runs pre-flight `countTokens()` checks with automatic half-splitting when near window capacity, clamps `maxOutputTokens` below `tokenLimit - promptTokens - 24`, and recursively splits and retries on `GenAiException.ErrorCode.REQUEST_TOO_LARGE`.
+- **Streamlined UI Copy (`SpeechRecognitionSettingsSection`, `GeminiNanoSettingsComponents`, `DictationChunkingSettingsSection`, `MainActivity`, `OnboardingScreen`, `RemoteEndpointSettingsComponents`, `DeveloperModeSection`, `ModelSettings`):**
+  - Tightened titles, subtitles, badges, and helper text across Settings, Onboarding, Chunking, Remote Endpoints, and Developer Mode so every card is concise and quick to scan.
+
 ## [2.25.0] - 2026-12-06
 
 ### Added & Changed

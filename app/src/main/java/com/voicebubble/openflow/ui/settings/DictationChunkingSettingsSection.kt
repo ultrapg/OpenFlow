@@ -106,10 +106,9 @@ fun DictationChunkingSettingsSection(
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = if (isNemotronLiveMode) {
-                "Choose Nemotron's ONNX streaming chunk window and whether to stream live while speaking or transcribe in pause-split chunks on Stop."
+                "Configure Nemotron's streaming chunk window and live vs batch decoding."
             } else {
-                "Long dictations split at natural clause pauses (or overlap across low-energy valleys during " +
-                    "non-stop speech) and align word timestamps so boundaries never drop or duplicate words."
+                "Splits long dictation at natural pauses and aligns word boundaries seamlessly."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -161,9 +160,9 @@ fun DictationChunkingSettingsSection(
                     )
                     Text(
                         text = if (settings.liveTranscriptionEnabled) {
-                            "Streams continuously in ${nemotronChunkSize.shortLabel} ONNX chunks while you speak, then pastes full text on Stop."
+                            "Streams in ${nemotronChunkSize.shortLabel} chunks and pastes full text on Stop."
                         } else {
-                            "Records full audio first and runs Nemotron batch decoding when you tap Stop."
+                            "Records full audio first and decodes in chunks on Stop."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -225,8 +224,7 @@ fun DictationChunkingSettingsSection(
             }
             if (!settings.chunkingEnabled) {
                 Text(
-                    "Off: dictations are processed in one piece and live transcription is unavailable. " +
-                        "Audio is only split if it exceeds 60 s or memory is very low.",
+                    "Off: processes dictations in one pass (live transcription off). Auto-splits only past 60s or low RAM.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 12.dp, bottom = 4.dp)
@@ -302,7 +300,7 @@ fun DictationChunkingSettingsSection(
                 onFinished = { apply(settings, persist = true) }
             )
             if (settings.chunkingEnabled) ChunkSlider(
-                label = String.format(Locale.US, "Silence level: %.3f (lower = only very quiet pauses count)", settings.silenceThreshold),
+                label = String.format(Locale.US, "Silence threshold: %.3f (lower = quieter pauses only)", settings.silenceThreshold),
                 value = settings.silenceThreshold,
                 range = DictationChunkSettings.MIN_SILENCE_THRESHOLD..DictationChunkSettings.MAX_SILENCE_THRESHOLD,
                 steps = 0,

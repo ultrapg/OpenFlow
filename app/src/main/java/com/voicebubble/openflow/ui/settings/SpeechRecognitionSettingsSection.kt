@@ -103,13 +103,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-/* GEMINI_NANO_DISABLED
 import com.voicebubble.openflow.core.speech.GeminiNanoAvailability
 import com.voicebubble.openflow.core.speech.GeminiNanoBenchmarkResult
 import com.voicebubble.openflow.core.speech.GeminiNanoManager
 import com.voicebubble.openflow.core.speech.GeminiNanoTextProcessor
 import com.voicebubble.openflow.core.speech.GeminiNanoVariantStatus
-*/
 import com.voicebubble.openflow.core.speech.LlmBenchmarkResult
 import com.voicebubble.openflow.core.speech.LlmSinglePassMetrics
 import com.voicebubble.openflow.core.speech.ModelLoadState
@@ -119,18 +117,14 @@ import com.voicebubble.openflow.core.speech.SmartPipeline
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.DownloadSessionState
-/* GEMINI_NANO_DISABLED
 import com.voicebubble.openflow.settings.GeminiNanoVariant
-*/
 import com.voicebubble.openflow.settings.GemmaPromptPreset
 import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.LlmBenchmarkSample
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmProviderMode
 import com.voicebubble.openflow.settings.LlmThinkingEffort
-/* GEMINI_NANO_DISABLED
 import com.voicebubble.openflow.settings.LocalLlmBackend
-*/
 import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.NemotronChunkSize
@@ -157,13 +151,11 @@ fun SpeechRecognitionSettingsSection(
     val smartPipeline = remember { SmartPipeline.getInstance(context) }
     val downloadState by ModelDownloadManager.sessionState.collectAsState()
     val pipelineStatus by smartPipeline.pipelineStatus.collectAsState()
-    /* GEMINI_NANO_DISABLED
     val nanoCatalog by GeminiNanoManager.catalogState.collectAsState()
 
     LaunchedEffect(Unit) {
         GeminiNanoManager.refreshStatusesAsync(force = false)
     }
-    */
 
     var storageRefreshTick by remember { mutableIntStateOf(0) }
     var newVocabInput by remember { mutableStateOf("") }
@@ -341,9 +333,7 @@ fun SpeechRecognitionSettingsSection(
                             settings.copy(
                                 gemmaEnabled = true,
                                 llmProvider = LlmProviderMode.LOCAL,
-                                /* GEMINI_NANO_DISABLED
                                 localLlmBackend = LocalLlmBackend.LITERT_LM,
-                                */
                                 selectedLlmModel = llmChoice,
                                 gemmaDisableThinking = nextDisableThinking
                             )
@@ -371,9 +361,7 @@ fun SpeechRecognitionSettingsSection(
                             settings.copy(
                                 gemmaEnabled = false,
                                 llmProvider = LlmProviderMode.LOCAL,
-                                /* GEMINI_NANO_DISABLED
                                 localLlmBackend = LocalLlmBackend.LITERT_LM,
-                                */
                                 selectedLlmModel = llmChoice,
                                 gemmaDisableThinking = nextDisableThinking
                             )
@@ -430,7 +418,7 @@ fun SpeechRecognitionSettingsSection(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Speech Recognition Engine",
+                    text = "Recognition Engine",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -478,9 +466,9 @@ fun SpeechRecognitionSettingsSection(
                                 }
                                 Text(
                                     text = if (isNemotronSelected) {
-                                        "${activeNemotronChunkDisplay.shortLabel} INT8 ONNX • CPU-only • 40 locales • AI formatting supported"
+                                        "${activeNemotronChunkDisplay.shortLabel} INT8 · CPU · 40 locales · AI supported"
                                     } else {
-                                        "25 languages • NPU / GPU / CPU • Supports Ear, Punct & AI"
+                                        "25 languages · NPU / GPU / CPU · Ear, Punct & AI"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -506,7 +494,7 @@ fun SpeechRecognitionSettingsSection(
                                         fontWeight = if (!isNemotronSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
-                                        text = "Supports Ear, Punct, AI Formatting, NPU/GPU & Chunking",
+                                        text = "Ear, Punct, AI formatting, NPU/GPU & chunking",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -528,7 +516,7 @@ fun SpeechRecognitionSettingsSection(
                                         fontWeight = if (isNemotronSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
-                                        text = "${activeNemotronChunkDisplay.shortLabel} INT8 ONNX (${DesertAntModel.NEMOTRON_3_5_INT8.sizeMb} MB) • CPU-only • Supports AI Formatting",
+                                        text = "${activeNemotronChunkDisplay.shortLabel} INT8 (${DesertAntModel.NEMOTRON_3_5_INT8.sizeMb} MB) · CPU · AI supported",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -568,10 +556,10 @@ fun SpeechRecognitionSettingsSection(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            CapabilityBadge(text = "CPU-Only ONNX", emphasized = true)
+                            CapabilityBadge(text = "CPU ONNX", emphasized = true)
                             CapabilityBadge(text = "${activeNemotronChunkDisplay.shortLabel} Chunks")
-                            CapabilityBadge(text = "AI Formatting Supported")
-                            CapabilityBadge(text = "Pastes Full Text on Stop")
+                            CapabilityBadge(text = "AI Formatting")
+                            CapabilityBadge(text = "Pastes on Stop")
                         }
                         if (nemotronLoadState != null) {
                             val statusColor = when (nemotronLoadState) {
@@ -704,15 +692,15 @@ fun SpeechRecognitionSettingsSection(
                                     .padding(end = 12.dp)
                             ) {
                                 Text(
-                                    text = "Auto-detect language (40 locales)",
+                                    text = "Auto-detect language",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
                                     text = if (settings.nemotronAutoLanguage) {
-                                        "Built-in multilingual prompt (auto)"
+                                        "Automatic across 40 locales"
                                     } else {
-                                        "Using Language setting below (${ModelSettings.languageDisplayName(settings.preferredLanguage)})"
+                                        "Manual hint: ${ModelSettings.languageDisplayName(settings.preferredLanguage)}"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -745,12 +733,12 @@ fun SpeechRecognitionSettingsSection(
                                     .padding(end = 12.dp)
                             ) {
                                 Text(
-                                    text = "Show live transcript in bubble",
+                                    text = "Live transcript in bubble",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = "Off by default — keeps the recording bubble compact while streaming in the background and pasting full text on Stop.",
+                                    text = "Stream preview in bubble while recording; full text pastes on Stop.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -766,17 +754,17 @@ fun SpeechRecognitionSettingsSection(
                 } else {
                     // Voz (Local or Remote API)
                     val vozTitle = if (settings.isRemoteVozActive) {
-                        "Voz — Speech Recognition (Remote API)"
+                        "Voz (Remote API)"
                     } else {
-                        "Voz — Speech Recognition (${DesertAntModel.VOZ.sizeMb} MB)"
+                        "Voz (${DesertAntModel.VOZ.sizeMb} MB)"
                     }
                     val vozSubtitle = when {
                         settings.isRemoteVozActive ->
-                            "Using remote model '${settings.remoteVozModel.trim()}' • 0 MB local RAM"
+                            "Remote '${settings.remoteVozModel.trim()}' · 0 MB RAM"
                         settings.remoteVozEnabled ->
-                            "Remote Voz selected • Finish configuring URL & model below (local fallback active)"
+                            "Remote incomplete — set URL & model below"
                         else ->
-                            "Required • Core transcription across 25 European languages"
+                            "Required · Core speech recognition (25 languages)"
                     }
                     ModelToggleItem(
                         title = vozTitle,
@@ -824,17 +812,17 @@ fun SpeechRecognitionSettingsSection(
 
                     // Ear (Local or Remote API)
                     val earTitle = if (settings.isRemoteEarActive) {
-                        "Ear — Auto Language Detection (Remote API)"
+                        "Ear (Remote API)"
                     } else {
-                        "Ear — Auto Language Detection (${DesertAntModel.EAR.sizeMb} MB)"
+                        "Ear (${DesertAntModel.EAR.sizeMb} MB)"
                     }
                     val earSubtitle = if (settings.isRemoteEarActive) {
                         val endpointTag = if (settings.remoteEarUseSameEndpoint && settings.remoteVozEnabled) {
-                            "shared endpoint"
+                            "shared"
                         } else {
-                            "separate endpoint"
+                            "separate"
                         }
-                        "Using remote model '${settings.remoteEarModel.trim()}' ($endpointTag) • 0 MB local RAM"
+                        "Remote '${settings.remoteEarModel.trim()}' ($endpointTag) · 0 MB RAM"
                     } else {
                         DesertAntModel.EAR.roleSummary
                     }
@@ -856,18 +844,16 @@ fun SpeechRecognitionSettingsSection(
                     // Punct (Off by default)
                     val punctSubtitle = when {
                         settings.isOpenAiApiEnabled ->
-                            "Automatically bypassed & kept out of RAM while OpenAI API (${settings.openAiModel.trim()}) is active"
-                        /* GEMINI_NANO_DISABLED
+                            "Bypassed while OpenAI API (${settings.openAiModel.trim()}) is active"
                         settings.isGeminiNanoEnabled ->
-                            "Automatically bypassed & kept out of RAM while ${settings.geminiNanoVariant.shortLabel} is active"
-                        */
+                            "Bypassed while ${settings.geminiNanoVariant.shortLabel} is active"
                         settings.isLocalLlmEnabled ->
-                            "Automatically bypassed & kept out of RAM while ${settings.selectedLlmModel.shortLabel} is active"
+                            "Bypassed while ${settings.selectedLlmModel.shortLabel} is active"
                         else ->
                             DesertAntModel.PUNCT.roleSummary
                     }
                     ModelToggleItem(
-                        title = "Punct — Text & Punctuation Cleanup (${DesertAntModel.PUNCT.sizeMb} MB)",
+                        title = "Punct (${DesertAntModel.PUNCT.sizeMb} MB)",
                         subtitle = punctSubtitle,
                         loadState = pipelineStatus.modelStates[DesertAntModel.PUNCT],
                         checked = settings.punctEnabled || DesertAntModel.PUNCT in downloadState.pendingAutoEnableModels,
@@ -1013,7 +999,6 @@ fun SpeechRecognitionSettingsSection(
                         val state = pipelineStatus.modelStates[model] ?: ModelLoadState.STANDBY
                         ModelStatusChip(model = model, state = state)
                     }
-                    /* GEMINI_NANO_DISABLED
                     if (settings.isGeminiNanoEnabled || nanoCatalog.anyAvailable || nanoCatalog.anyDownloadable) {
                         val activeNanoVariant = settings.geminiNanoVariant
                         val nanoStatus = nanoCatalog.statusOf(activeNanoVariant)
@@ -1023,7 +1008,6 @@ fun SpeechRecognitionSettingsSection(
                             status = nanoStatus
                         )
                     }
-                    */
                 }
 
                 // Last inference latency & speed telemetry
@@ -1091,7 +1075,7 @@ fun SpeechRecognitionSettingsSection(
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "Auto-Unload All Models When Idle (Battery Saver)",
+                        text = "Idle Unload Timer",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -1179,17 +1163,17 @@ fun SpeechRecognitionSettingsSection(
             ) {
                 val selectorTitle = when {
                     isNemotronSelected && settings.nemotronAutoLanguage -> "Language"
-                    isNemotronSelected -> "Nemotron Language Hint"
-                    settings.earEnabled -> "Fallback Language (Used if auto-detect is uncertain)"
-                    else -> "Transcription Language (Manual)"
+                    isNemotronSelected -> "Language Hint"
+                    settings.earEnabled -> "Fallback Language"
+                    else -> "Language"
                 }
                 val selectorSubtitle = when {
                     isNemotronSelected && settings.nemotronAutoLanguage ->
-                        "Handled automatically by Nemotron 3.5 across 40 locales. Turn off 'Auto-detect language' above to pick a manual hint."
+                        "Auto-detected across 40 locales. Turn off auto-detect above to choose manually."
                     isNemotronSelected ->
-                        "Preferred language hint passed to Nemotron's multilingual prompt."
+                        "Manual language hint passed to Nemotron."
                     else ->
-                        "Supported by Voz (${Voz.supportedLanguages.size} European languages)"
+                        "Voz supports ${Voz.supportedLanguages.size} European languages"
                 }
 
                 Row(
@@ -1237,12 +1221,13 @@ fun SpeechRecognitionSettingsSection(
             }
         }
 
-        // 4. Text Formatting & AI (Redesigned, cleaner UI; works with BOTH Voz + Ear and Nemotron 3.5 Live)
+        // 4. Text Formatting & AI (Works with BOTH Voz + Ear and Nemotron 3.5 Live)
         val selectedLlm = settings.selectedLlmModel
         val selectedDesertModel = selectedLlm.desertAntModel
         val anyLlmPendingAutoEnable = downloadState.pendingAutoEnableModels.any { it.isLlmModel }
         val isLocalModeSelected = (settings.gemmaEnabled && settings.llmProvider == LlmProviderMode.LOCAL) ||
             anyLlmPendingAutoEnable
+        val isNanoBackendSelected = settings.localLlmBackend == LocalLlmBackend.GEMINI_NANO && !anyLlmPendingAutoEnable
         val isCloudModeSelected = settings.gemmaEnabled &&
             settings.llmProvider == LlmProviderMode.OPENAI_API &&
             !anyLlmPendingAutoEnable
@@ -1258,6 +1243,7 @@ fun SpeechRecognitionSettingsSection(
         val headerBadgeText = when {
             anyLlmPendingAutoEnable && localDownloadActive -> "Downloading..."
             anyLlmPendingAutoEnable -> "Download Pending"
+            isLocalModeSelected && !isNanoBackendSelected && !isSelectedLlmDownloaded -> "Local · Not downloaded"
             else -> settings.aiSectionSummaryLabel
         }
         val isAiActive = settings.isAiPostProcessingActive
@@ -1297,7 +1283,7 @@ fun SpeechRecognitionSettingsSection(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Cleans up fillers, self-corrections, numbers & layout for ${if (isNemotronSelected) "Nemotron 3.5" else "Voz"}",
+                            text = "Cleans fillers, self-corrections & layout (${if (isNemotronSelected) "Nemotron 3.5" else "Voz"})",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1305,7 +1291,7 @@ fun SpeechRecognitionSettingsSection(
                             shape = RoundedCornerShape(10.dp),
                             color = when {
                                 isAiActive || anyLlmPendingAutoEnable -> MaterialTheme.colorScheme.primaryContainer
-                                settings.formattingEngineEnabled || isCloudModeSelected -> MaterialTheme.colorScheme.secondaryContainer
+                                settings.formattingEngineEnabled || isCloudModeSelected || isLocalModeSelected -> MaterialTheme.colorScheme.secondaryContainer
                                 else -> MaterialTheme.colorScheme.surface
                             },
                             modifier = Modifier.padding(top = 2.dp)
@@ -1316,7 +1302,7 @@ fun SpeechRecognitionSettingsSection(
                                 fontWeight = FontWeight.Bold,
                                 color = when {
                                     isAiActive || anyLlmPendingAutoEnable -> MaterialTheme.colorScheme.onPrimaryContainer
-                                    settings.formattingEngineEnabled || isCloudModeSelected -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    settings.formattingEngineEnabled || isCloudModeSelected || isLocalModeSelected -> MaterialTheme.colorScheme.onSecondaryContainer
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 1,
@@ -1337,13 +1323,7 @@ fun SpeechRecognitionSettingsSection(
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = "Choose how dictated text is formatted after speech recognition:",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        // 1. Simple 1-tap 3-option AI Formatter picker (Off | Local AI | Cloud API)
+                        // 1. 3-option AI Mode picker (Off | Local AI | Cloud API) — selection never auto-downloads
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1363,12 +1343,18 @@ fun SpeechRecognitionSettingsSection(
                             )
                             AiFormatterModeCard(
                                 title = "Local AI",
-                                subtitle = selectedLlm.shortLabel,
+                                subtitle = if (isNanoBackendSelected) settings.geminiNanoVariant.shortLabel else selectedLlm.shortLabel,
                                 selected = isLocalModeSelected,
                                 icon = Icons.Default.Memory,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
-                                    handleOptionalToggle(selectedDesertModel, true)
+                                    ModelDownloadManager.cancelAllLlmAutoEnables()
+                                    persistAndReload(
+                                        settings.copy(
+                                            gemmaEnabled = true,
+                                            llmProvider = LlmProviderMode.LOCAL
+                                        )
+                                    )
                                 }
                             )
                             AiFormatterModeCard(
@@ -1389,7 +1375,7 @@ fun SpeechRecognitionSettingsSection(
                             )
                         }
 
-                        // 2. Active Mode Status / Endpoint Config
+                        // 2. Active Mode Status / Local Model Picker / Endpoint Config
                         when {
                             isAiModeOff -> {
                                 Surface(
@@ -1399,9 +1385,9 @@ fun SpeechRecognitionSettingsSection(
                                 ) {
                                     Text(
                                         text = if (settings.formattingEngineEnabled) {
-                                            "AI LLM is off. Instant Cleanup below will still format spoken numbers, lists & fillers locally in <1 ms."
+                                            "AI off. Instant Cleanup handles numbers, lists & fillers locally (<1 ms)."
                                         } else {
-                                            "AI formatting is off. Recognized speech is pasted directly as spoken."
+                                            "AI off. Recognized text pastes as spoken."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1410,89 +1396,167 @@ fun SpeechRecognitionSettingsSection(
                                 }
                             }
                             isLocalModeSelected -> {
-                                val gemmaLoadState = pipelineStatus.modelStates[selectedDesertModel]
-                                val activeGemmaBackend = pipelineStatus.activeGemmaBackendLabel
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    // Local Backend Picker: Gemini Nano (AICore) vs Gemma 4 E2B (LiteRT-LM) — no auto-download
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                        AiFormatterModeCard(
+                                            title = "Gemini Nano",
+                                            subtitle = "AICore · 0 MB",
+                                            selected = isNanoBackendSelected,
+                                            icon = Icons.Default.AutoAwesome,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                ModelDownloadManager.cancelAllLlmAutoEnables()
+                                                if (!settings.gemmaEnabled ||
+                                                    settings.llmProvider != LlmProviderMode.LOCAL ||
+                                                    settings.localLlmBackend != LocalLlmBackend.GEMINI_NANO
+                                                ) {
+                                                    persistAndReload(
+                                                        settings.copy(
+                                                            gemmaEnabled = true,
+                                                            llmProvider = LlmProviderMode.LOCAL,
+                                                            localLlmBackend = LocalLlmBackend.GEMINI_NANO
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        )
+                                        AiFormatterModeCard(
+                                            title = selectedLlm.title,
+                                            subtitle = "LiteRT · ${selectedLlm.sizeGbLabel}",
+                                            selected = !isNanoBackendSelected,
+                                            icon = Icons.Default.Memory,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                if (!settings.gemmaEnabled ||
+                                                    settings.llmProvider != LlmProviderMode.LOCAL ||
+                                                    settings.localLlmBackend != LocalLlmBackend.LITERT_LM
+                                                ) {
+                                                    persistAndReload(
+                                                        settings.copy(
+                                                            gemmaEnabled = true,
+                                                            llmProvider = LlmProviderMode.LOCAL,
+                                                            localLlmBackend = LocalLlmBackend.LITERT_LM
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    }
+
+                                    if (isNanoBackendSelected) {
+                                        GeminiNanoLocalPickerPanel(
+                                            selectedVariant = settings.geminiNanoVariant,
+                                            nanoCatalog = nanoCatalog,
+                                            onSelectVariant = { variant ->
+                                                persistAndReload(
+                                                    settings.copy(
+                                                        gemmaEnabled = true,
+                                                        llmProvider = LlmProviderMode.LOCAL,
+                                                        localLlmBackend = LocalLlmBackend.GEMINI_NANO,
+                                                        geminiNanoVariant = variant
+                                                    )
+                                                )
+                                            },
+                                            onRefreshStatus = {
+                                                GeminiNanoManager.refreshStatusesAsync(force = true)
+                                            },
+                                            onDownloadVariant = { variant ->
+                                                GeminiNanoManager.startDownload(variant)
+                                            },
+                                            onCancelDownload = { variant ->
+                                                GeminiNanoManager.cancelDownload(variant)
+                                            }
+                                        )
+                                    } else {
+                                        val gemmaLoadState = pipelineStatus.modelStates[selectedDesertModel]
+                                        val activeGemmaBackend = pipelineStatus.activeGemmaBackendLabel
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                            modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "${selectedLlm.title} (${selectedLlm.sizeGbLabel})",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                                Text(
-                                                    text = if (!activeGemmaBackend.isNullOrBlank()) {
-                                                        "On-device LiteRT-LM • Runtime: $activeGemmaBackend"
-                                                    } else {
-                                                        "On-device LiteRT-LM • Auto-unloads when idle"
-                                                    },
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            val stateLabel = when {
-                                                localDownloadActive -> "Downloading"
-                                                gemmaLoadState == ModelLoadState.LOADED || gemmaLoadState == ModelLoadState.ACTIVE -> "In RAM"
-                                                isSelectedLlmDownloaded -> "Ready"
-                                                else -> "Not Downloaded"
-                                            }
-                                            CapabilityBadge(
-                                                text = stateLabel,
-                                                emphasized = isSelectedLlmDownloaded || localDownloadActive
-                                            )
-                                        }
-                                        if (localDownloadActive) {
-                                            ModelDownloadProgressSection(
-                                                activeDownloadState = downloadState,
-                                                onPause = { ModelDownloadManager.pauseDownloads() },
-                                                onResume = { handleOptionalToggle(selectedDesertModel, true) }
-                                            )
-                                        } else if (!isSelectedLlmDownloaded) {
-                                            OutlinedButton(
-                                                onClick = { handleOptionalToggle(selectedDesertModel, true) },
-                                                modifier = Modifier.fillMaxWidth()
+                                            Column(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.CloudDownload,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Download ${selectedLlm.title} (${selectedLlm.sizeGbLabel})")
-                                            }
-                                        }
-                                        if (downloadState.errorMessage != null &&
-                                            downloadState.activeModel == selectedDesertModel
-                                        ) {
-                                            Text(
-                                                text = downloadState.errorMessage ?: "",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.error
-                                            )
-                                            Button(
-                                                onClick = { handleOptionalToggle(selectedDesertModel, true) },
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.PlayArrow,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Resume ${selectedLlm.shortLabel} Download")
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = "${selectedLlm.title} (${selectedLlm.sizeGbLabel})",
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                        Text(
+                                                            text = if (!activeGemmaBackend.isNullOrBlank()) {
+                                                                "LiteRT-LM · $activeGemmaBackend"
+                                                            } else {
+                                                                "LiteRT-LM · Auto-unloads when idle"
+                                                            },
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    val stateLabel = when {
+                                                        localDownloadActive -> "Downloading"
+                                                        gemmaLoadState == ModelLoadState.LOADED || gemmaLoadState == ModelLoadState.ACTIVE -> "In RAM"
+                                                        isSelectedLlmDownloaded -> "Ready"
+                                                        else -> "Not Downloaded"
+                                                    }
+                                                    CapabilityBadge(
+                                                        text = stateLabel,
+                                                        emphasized = isSelectedLlmDownloaded || localDownloadActive
+                                                    )
+                                                }
+                                                if (localDownloadActive) {
+                                                    ModelDownloadProgressSection(
+                                                        activeDownloadState = downloadState,
+                                                        onPause = { ModelDownloadManager.pauseDownloads() },
+                                                        onResume = { handleOptionalToggle(selectedDesertModel, true) }
+                                                    )
+                                                } else if (!isSelectedLlmDownloaded) {
+                                                    OutlinedButton(
+                                                        onClick = { handleOptionalToggle(selectedDesertModel, true) },
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.CloudDownload,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text("Download ${selectedLlm.title} (${selectedLlm.sizeGbLabel})")
+                                                    }
+                                                }
+                                                if (downloadState.errorMessage != null &&
+                                                    downloadState.activeModel == selectedDesertModel
+                                                ) {
+                                                    Text(
+                                                        text = downloadState.errorMessage ?: "",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.error
+                                                    )
+                                                    Button(
+                                                        onClick = { handleOptionalToggle(selectedDesertModel, true) },
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.PlayArrow,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                        Text("Resume Download")
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1508,12 +1572,12 @@ fun SpeechRecognitionSettingsSection(
                                         presets = OpenAiCompatibleClient.PRESETS.asCompat(),
                                         urlPlaceholder = "https://api.openai.com/v1",
                                         modelPlaceholder = "gpt-4o-mini",
-                                        urlSupportingDefault = "Accepts base URL, host:port (LAN Ollama/LM Studio), or /chat/completions.",
+                                        urlSupportingDefault = "Base URL, host:port (Ollama/LM Studio), or /chat/completions.",
                                         resolveEndpointPreview = OpenAiCompatibleClient::resolveChatCompletionsUrl,
                                         includeAudioModelsInFetch = false,
                                         timeoutOptions = listOf(10, 20, 30, 45),
                                         testButtonLabel = "Test Connection",
-                                        testingButtonLabel = "Testing API Connection...",
+                                        testingButtonLabel = "Testing...",
                                         onFieldsCommit = { url, key, model ->
                                             persistAndReload(
                                                 settings.copy(
@@ -1543,7 +1607,7 @@ fun SpeechRecognitionSettingsSection(
                                                 customReasoningEffort = settings.openAiCustomReasoningEffort
                                             )
                                         },
-                                        footerTip = "Voice audio is transcribed on-device first; only transcript text is sent, and hidden reasoning blocks are stripped."
+                                        footerTip = "Audio is transcribed locally first; only transcript text is sent."
                                     )
                                 }
                             }
@@ -1656,12 +1720,13 @@ fun SpeechRecognitionSettingsSection(
                                             customPromptDraft = updatedText
                                             persistAndReload(settings.copy(gemmaCustomPrompt = updatedText))
                                         },
-                                        label = { Text("Custom System Prompt") },
+                                        label = { Text("Custom Prompt") },
                                         placeholder = {
                                             Text(
                                                 GemmaPromptPreset.CUSTOM.promptForProvider(
-                                                    customPromptMode,
-                                                    selectedLlm
+                                                    provider = customPromptMode,
+                                                    llmChoice = selectedLlm,
+                                                    localLlmBackend = settings.localLlmBackend
                                                 )
                                             )
                                         },
@@ -1677,9 +1742,9 @@ fun SpeechRecognitionSettingsSection(
                                     ) {
                                         Text(
                                             text = if (customPromptDraft.isBlank()) {
-                                                "Using default instruction until custom text is entered."
+                                                "Using default prompt until text is entered."
                                             } else {
-                                                "Custom Vocabulary & anti-chatter rules are applied automatically."
+                                                "Custom vocabulary & formatting guardrails apply automatically."
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1712,7 +1777,7 @@ fun SpeechRecognitionSettingsSection(
                         // 4. Instant Cleanup (No AI) — simple standalone or pre-LLM switch
                         SettingToggleRow(
                             title = "Instant Cleanup (No AI)",
-                            subtitle = "Rule-based numbers, units, dates, lists & fillers in <1 ms. Works alone or before AI.",
+                            subtitle = "Fast rule-based numbers, units, dates & fillers (<1 ms).",
                             checked = settings.formattingEngineEnabled,
                             onCheckedChange = {
                                 persistAndReload(settings.copy(formattingEngineEnabled = it))
@@ -1723,15 +1788,19 @@ fun SpeechRecognitionSettingsSection(
                         if (!isAiModeOff) {
                             HorizontalDivider()
 
-                            val advancedSummary = if (isCloudModeSelected) {
-                                "Reasoning: ${settings.openAiThinkingEffort.title} · Chunking: ${if (settings.openAiChunkingEnabled) "On" else "Off"} · Prompt"
-                            } else {
-                                val thinkSummary = if (settings.gemmaDisableThinking) {
-                                    "Off"
-                                } else {
-                                    settings.localThinkingEffort.title
+                            val advancedSummary = when {
+                                isCloudModeSelected ->
+                                    "Reasoning: ${settings.openAiThinkingEffort.title} · Chunking: ${if (settings.openAiChunkingEnabled) "On" else "Off"} · Prompt"
+                                isNanoBackendSelected ->
+                                    "Auto-chunking · Fallback: ${if (settings.geminiNanoAutoFallback) "On" else "Off"} · Prompt & Test"
+                                else -> {
+                                    val thinkSummary = if (settings.gemmaDisableThinking) {
+                                        "Off"
+                                    } else {
+                                        settings.localThinkingEffort.title
+                                    }
+                                    "Thinking: $thinkSummary · Chunking: ${if (settings.localLlmChunkingEnabled) "On" else "Off"} · Prompt & Benchmark"
                                 }
-                                "Thinking: $thinkSummary · Chunking: ${if (settings.localLlmChunkingEnabled) "On" else "Off"} · Prompt & Benchmark"
                             }
 
                             Row(
@@ -1770,7 +1839,32 @@ fun SpeechRecognitionSettingsSection(
 
                             AnimatedVisibility(visible = advancedOptionsExpanded) {
                                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    if (isLocalModeSelected) {
+                                    if (isLocalModeSelected && isNanoBackendSelected) {
+                                        val activeNanoStatus = nanoCatalog.statusOf(settings.geminiNanoVariant)
+                                        if (activeNanoStatus.supportsThinkingMode) {
+                                            SettingToggleRow(
+                                                title = "Disable Model Thinking",
+                                                subtitle = "Skip AICore reasoning for lower latency.",
+                                                checked = settings.gemmaDisableThinking,
+                                                onCheckedChange = { disableThinking ->
+                                                    persistAndReload(settings.copy(gemmaDisableThinking = disableThinking))
+                                                }
+                                            )
+                                        }
+                                        SettingToggleRow(
+                                            title = "Fallback to Gemma 4 E2B",
+                                            subtitle = "Use downloaded Gemma 4 E2B if AICore is unavailable.",
+                                            checked = settings.geminiNanoAutoFallback,
+                                            onCheckedChange = { enabled ->
+                                                persistAndReload(settings.copy(geminiNanoAutoFallback = enabled))
+                                            }
+                                        )
+                                        Text(
+                                            text = "Long transcripts auto-chunk to fit Gemini Nano's context window.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else if (isLocalModeSelected) {
                                         val activeThinkingSupported = selectedLlm.supportsThinking
                                         SettingToggleRow(
                                             title = if (activeThinkingSupported) {
@@ -1779,9 +1873,9 @@ fun SpeechRecognitionSettingsSection(
                                                 "Disable Model Thinking (Always Direct)"
                                             },
                                             subtitle = if (activeThinkingSupported) {
-                                                "Skips ${selectedLlm.title}'s reasoning step for faster direct output."
+                                                "Skip ${selectedLlm.title} reasoning for lower latency."
                                             } else {
-                                                "${selectedLlm.title} runs in direct non-thinking mode."
+                                                "${selectedLlm.title} runs directly without thinking."
                                             },
                                             checked = if (activeThinkingSupported) settings.gemmaDisableThinking else true,
                                             enabled = activeThinkingSupported,
@@ -1795,7 +1889,7 @@ fun SpeechRecognitionSettingsSection(
                                         if (activeThinkingSupported) {
                                             SettingToggleRow(
                                                 title = "Adaptive Smart Thinking",
-                                                subtitle = "Thinks only on self-corrections, lists, or complex edits; fast direct output on simple sentences.",
+                                                subtitle = "Think only on edits, corrections, or lists.",
                                                 checked = settings.gemmaAdaptiveThinking && !settings.gemmaDisableThinking,
                                                 enabled = !settings.gemmaDisableThinking,
                                                 onCheckedChange = { adaptive ->
@@ -1806,7 +1900,7 @@ fun SpeechRecognitionSettingsSection(
                                             if (!settings.gemmaDisableThinking) {
                                                 ThinkingEffortDropdown(
                                                     title = "Thinking Effort",
-                                                    subtitle = "Reasoning token budget when ${selectedLlm.title} thinking is active.",
+                                                    subtitle = "Reasoning budget when ${selectedLlm.title} thinking is on.",
                                                     options = LlmThinkingEffort.LOCAL_OPTIONS,
                                                     selected = settings.localThinkingEffort,
                                                     onSelect = { effort ->
@@ -1818,7 +1912,7 @@ fun SpeechRecognitionSettingsSection(
 
                                         SettingToggleRow(
                                             title = "Split Long Text into Chunks",
-                                            subtitle = "Splits long transcripts into sentence-bounded passes to protect local KV cache memory.",
+                                            subtitle = "Process long speech in bounded passes.",
                                             checked = settings.localLlmChunkingEnabled,
                                             onCheckedChange = { chunking ->
                                                 persistAndReload(settings.copy(localLlmChunkingEnabled = chunking))
@@ -1827,7 +1921,7 @@ fun SpeechRecognitionSettingsSection(
                                     } else {
                                         ThinkingEffortDropdown(
                                             title = "Reasoning Effort",
-                                            subtitle = "Controls reasoning_effort sent to your API endpoint. Hidden thinking blocks are stripped automatically.",
+                                            subtitle = "Sent as reasoning_effort; hidden thinking blocks are stripped.",
                                             options = LlmThinkingEffort.API_OPTIONS,
                                             selected = settings.openAiThinkingEffort,
                                             allowCustom = true,
@@ -1848,7 +1942,7 @@ fun SpeechRecognitionSettingsSection(
 
                                         SettingToggleRow(
                                             title = "Split Long Text into Chunks",
-                                            subtitle = "Off by default so cloud models format full transcripts in one pass. Enable for small local servers.",
+                                            subtitle = "Off by default for single-pass cloud formatting.",
                                             checked = settings.openAiChunkingEnabled,
                                             onCheckedChange = { chunking ->
                                                 persistAndReload(settings.copy(openAiChunkingEnabled = chunking))
@@ -1863,14 +1957,18 @@ fun SpeechRecognitionSettingsSection(
                                             LlmProviderMode.LOCAL
                                         }
                                         val activeOptimizedPrompt = settings.gemmaPromptPreset.promptForProvider(
-                                            activeModeForPrompt,
-                                            selectedLlm
+                                            provider = activeModeForPrompt,
+                                            llmChoice = selectedLlm,
+                                            localLlmBackend = settings.localLlmBackend
                                         )
                                         var instructionPreviewExpanded by rememberSaveable { mutableStateOf(false) }
-                                        val instructionHeaderTitle = if (isCloudModeSelected) {
-                                            "Active System Prompt (Cloud API · ${settings.gemmaPromptPreset.shortLabel})"
-                                        } else {
-                                            "Active System Prompt (${selectedLlm.title} · ${settings.gemmaPromptPreset.shortLabel})"
+                                        val instructionHeaderTitle = when {
+                                            isCloudModeSelected ->
+                                                "Active System Prompt (Cloud API · ${settings.gemmaPromptPreset.shortLabel})"
+                                            isNanoBackendSelected ->
+                                                "Active System Prompt (${settings.geminiNanoVariant.shortLabel} · ${settings.gemmaPromptPreset.shortLabel})"
+                                            else ->
+                                                "Active System Prompt (${selectedLlm.title} · ${settings.gemmaPromptPreset.shortLabel})"
                                         }
                                         Surface(
                                             shape = RoundedCornerShape(10.dp),
@@ -1899,7 +1997,7 @@ fun SpeechRecognitionSettingsSection(
                                                         )
                                                         if (!instructionPreviewExpanded) {
                                                             Text(
-                                                                text = "Tap to view or copy active prompt",
+                                                                text = "Tap to view or customize prompt",
                                                                 style = MaterialTheme.typography.labelSmall,
                                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                                             )
@@ -1939,7 +2037,7 @@ fun SpeechRecognitionSettingsSection(
                                                                 modifier = Modifier.size(16.dp)
                                                             )
                                                             Spacer(modifier = Modifier.width(6.dp))
-                                                            Text("Copy & Edit as Custom Prompt")
+                                                            Text("Copy as Custom Prompt")
                                                         }
                                                     }
                                                 }
@@ -1947,7 +2045,18 @@ fun SpeechRecognitionSettingsSection(
                                         }
                                     }
 
-                                    if (isLocalModeSelected && isSelectedLlmDownloaded) {
+                                    if (isLocalModeSelected && isNanoBackendSelected) {
+                                        HorizontalDivider()
+                                        GeminiNanoQuickTestButton(
+                                            selectedVariant = settings.geminiNanoVariant,
+                                            selectedStatus = nanoCatalog.statusOf(settings.geminiNanoVariant),
+                                            preset = settings.gemmaPromptPreset,
+                                            customPrompt = settings.gemmaCustomPrompt,
+                                            languageCode = settings.preferredLanguage,
+                                            customVocabulary = settings.customVocabulary,
+                                            disableThinking = settings.gemmaDisableThinking
+                                        )
+                                    } else if (isLocalModeSelected && isSelectedLlmDownloaded) {
                                         HorizontalDivider()
                                         LlmSpeedBenchmarkSection(
                                             selectedLlm = selectedLlm,
@@ -1988,35 +2097,35 @@ fun SpeechRecognitionSettingsSection(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "Hardware Acceleration (NPU / GPU / CPU)",
+                                text = "Hardware Acceleration",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                             if (isNemotronSelected && settings.isLocalLlmEnabled) {
-                                CapabilityBadge(text = "Gemma 4 E2B Only")
+                                CapabilityBadge(text = "Gemma 4 E2B")
                             } else if (!accelEnabled) {
-                                CapabilityBadge(text = "CPU-Only (Nemotron)")
+                                CapabilityBadge(text = "CPU Only")
                             }
                         }
                         if (accelEnabled) {
                             Text(
-                                text = "Active delegate: ${pipelineStatus.activeAcceleratorLabel}",
+                                text = "Active: ${pipelineStatus.activeAcceleratorLabel}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
                                 text = if (isNemotronSelected) {
-                                    "Nemotron runs CPU-only; this accelerator applies to Gemma 4 E2B formatting."
+                                    "Nemotron uses CPU; selector applies to Gemma 4 E2B."
                                 } else {
-                                    "Detected NPU / SoC: ${pipelineStatus.detectedNpuSummary}"
+                                    "Detected: ${pipelineStatus.detectedNpuSummary}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else {
                             Text(
-                                text = "Nemotron 3.5 Live Mode runs strictly on CPU via ONNX Runtime; NPU/GPU delegate selection is disabled.",
+                                text = "Nemotron 3.5 runs strictly on CPU; NPU/GPU delegate selection is disabled.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -2109,11 +2218,11 @@ fun SpeechRecognitionSettingsSection(
                 Text(
                     text = when {
                         !isNemotronSelected ->
-                            "Add domain-specific terms, proper nouns, or acronyms to bias Voz and AI post-processing."
+                            "Boosts accuracy for names, jargon, and acronyms."
                         settings.isAiPostProcessingActive ->
-                            "Passed to ${if (settings.isOpenAiApiEnabled) settings.openAiModel.trim() else settings.selectedLlmModel.shortLabel} so brand names, terms & acronyms are spelled correctly."
+                            "Passed to ${if (settings.isOpenAiApiEnabled) settings.openAiModel.trim() else if (settings.isGeminiNanoEnabled) settings.geminiNanoVariant.shortLabel else settings.selectedLlmModel.shortLabel} for exact spelling."
                         else ->
-                            "Enable Local AI or Cloud API in 'Text Formatting & AI' above to apply custom vocabulary to Nemotron transcripts."
+                            "Enable Local AI or Cloud API above to apply vocabulary with Nemotron."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2190,7 +2299,7 @@ fun SpeechRecognitionSettingsSection(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Model Storage Management",
+                    text = "Model Storage",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -2315,7 +2424,7 @@ fun SpeechRecognitionSettingsSection(
 
                 if (settings.hasAnyRemoteApiActive && unusedModelsOnDisk.isNotEmpty()) {
                     Text(
-                        text = "Cloud / Remote API active — ${formatStorageBytesLabel(reclaimableBytes)} of replaced local models can be deleted safely.",
+                        text = "Remote API active — ${formatStorageBytesLabel(reclaimableBytes)} can be removed.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -2667,7 +2776,7 @@ private fun LlmSpeedBenchmarkSection(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Test Uncached vs Cached System Prompt (tokens/sec & output)",
+                        text = "Measure prompt cache & tokens/sec",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -3106,8 +3215,7 @@ private fun BenchmarkMetricPassCard(
     }
 }
 
-// GeminiNanoStatusChip, GeminiNanoCollapsibleSection, and GeminiNanoVariantCard live in GeminiNanoSettingsComponents.kt
-// (excluded from compilation via app/build.gradle.kts while Gemini Nano is disabled).
+// GeminiNanoStatusChip, GeminiNanoLocalPickerPanel, and GeminiNanoQuickTestButton live in GeminiNanoSettingsComponents.kt
 
 private data class SnapshotRefreshBundle(
     val settings: ModelSettings,
@@ -3197,7 +3305,7 @@ internal fun NemotronChunkSizeSelector(
             }
         }
         Text(
-            text = "${displayChunk.shortLabel} · ${displayChunk.summary}. Decoder & joiner are shared; switching uncached sizes downloads only the encoder (~627 MB).",
+            text = "${displayChunk.shortLabel} · ${displayChunk.summary}. Decoder & joiner are shared (~627 MB per uncached encoder).",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
