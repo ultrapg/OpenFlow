@@ -295,6 +295,7 @@ object NpuHardwareManager {
 
         if (isMediaTekSoc || hasMediaTekLibs) {
             val arch = when {
+                norm.contains("mt6993") || norm.contains("9500") -> "APU 990 (Gen 9)"
                 norm.contains("mt6991") || norm.contains("9400") -> "APU 890 (Gen 8)"
                 norm.contains("mt6989") || norm.contains("9300") -> "APU 790 (Gen 7)"
                 norm.contains("mt6985") || norm.contains("9200") -> "APU 690 (Gen 6)"
@@ -316,6 +317,7 @@ object NpuHardwareManager {
 
         if (isGoogleTensor || hasTensorLibs) {
             val arch = when {
+                norm.contains("malibu") || norm.contains("g6") -> "Tensor G6 TPU"
                 norm.contains("laguna") || norm.contains("g5") -> "Tensor G5 TPU"
                 norm.contains("zumapro") || norm.contains("g4") -> "Tensor G4 Rio TPU"
                 norm.contains("zuma") || norm.contains("g3") -> "Tensor G3 Rio TPU"
@@ -371,6 +373,8 @@ object NpuHardwareManager {
 
     internal fun resolveQualcommHexagonArch(normSoc: String): String {
         return when {
+            normSoc.contains("sm8850") || normSoc.contains("canoe") || normSoc.contains("8 elite gen 5") ->
+                "Hexagon V81 HTP"
             normSoc.contains("sm8750") || normSoc.contains("sun") || normSoc.contains("8 elite") ->
                 "Hexagon V79 HTP"
             normSoc.contains("sm8650") || normSoc.contains("pineapple") || normSoc.contains("8 gen 3") ->

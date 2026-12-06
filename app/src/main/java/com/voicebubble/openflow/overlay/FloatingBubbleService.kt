@@ -792,6 +792,22 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                     }
                     return@launch
                 }
+                if (activeSettings.parakeetUltraModeEnabled) {
+                    val parakeetDownloaded = DesertAntModelStorage.isParakeetVariantDownloaded(
+                        this@FloatingBubbleService,
+                        activeSettings.parakeetUltraVariant
+                    )
+                    if (!parakeetDownloaded) {
+                        withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(
+                                this@FloatingBubbleService,
+                                "Please download Parakeet Ultra (${activeSettings.parakeetUltraVariant.shortLabel}) in OpenFlow Settings first.",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                    return@launch
+                }
                 val vozDownloaded = DesertAntModelStorage.isModelDownloaded(
                     this@FloatingBubbleService,
                     DesertAntModel.VOZ
@@ -1173,6 +1189,35 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                     null
                                 }
                                 serviceScope.launch {
+                                    if (activeModelSettings.parakeetUltraModeEnabled) {
+                                        val isDownloaded = withContext(Dispatchers.IO) {
+                                            DesertAntModelStorage.isParakeetVariantDownloaded(
+                                                this@FloatingBubbleService,
+                                                activeModelSettings.parakeetUltraVariant
+                                            )
+                                        }
+                                        if (!isDownloaded) {
+                                            if (recordingCycleId.get() == cycleId) {
+                                                smartPipeline.onRecordingStopped()
+                                                session?.cancel()
+                                                if (streamingSession === session) streamingSession = null
+                                                processingProgress.value = ""
+                                                processingProgressState.value = ProcessingProgress.EMPTY
+                                                bubbleState.value = OverlayBubbleState.IDLE
+                                                releaseDictationWakeLock()
+                                                syncBubbleVisibility()
+                                                syncScreenKeepAwakeState()
+                                            }
+                                            withContext(Dispatchers.Main) {
+                                                android.widget.Toast.makeText(
+                                                    this@FloatingBubbleService,
+                                                    "Please download Parakeet Ultra (${activeModelSettings.parakeetUltraVariant.shortLabel}) in OpenFlow Settings first.",
+                                                    android.widget.Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                            return@launch
+                                        }
+                                    }
                                     val started = audioController.startRecording(serviceScope)
                                     if (!started) {
                                         if (recordingCycleId.get() == cycleId) {
@@ -1254,21 +1299,32 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                     processNemotronBatchAudio(samples, batchChunkSettings, cycleId)
                                 }
                             } else {
-                                if (smartPipeline.isVozReady) {
+                                val activeSnap = smartPipeline.currentSettings()
+                                val sttReady = if (activeSnap.parakeetUltraModeEnabled) {
+                                    smartPipeline.isParakeetUltraReady
+                                } else {
+                                    activeSnap.isRemoteVozActive || smartPipeline.isVozReady
+                                }
+                                if (sttReady) {
                                     processingProgress.value = "Transcribing"
                                     processingProgressState.value = ProcessingProgress(
                                         label = "Transcribing",
                                         stage = ProcessingStageKind.TRANSCRIBING
                                     )
                                 } else {
-                                    processingProgress.value = "Loading Voz"
+                                    val loadLabel = if (activeSnap.parakeetUltraModeEnabled) {
+                                        "Loading Parakeet"
+                                    } else {
+                                        "Loading Voz"
+                                    }
+                                    processingProgress.value = loadLabel
                                     processingProgressState.value = ProcessingProgress(
-                                        label = "Loading Voz",
+                                        label = loadLabel,
                                         stage = ProcessingStageKind.LOADING_MODEL
                                     )
                                 }
                                 bubbleState.value = OverlayBubbleState.PROCESSING
-                                // Keep the screen awake throughout Voz transcription and LLM post-processing!
+                                // Keep the screen awake throughout transcription and LLM post-processing!
                                 syncScreenKeepAwakeState(forceRefreshWakeLock = true)
                                 serviceScope.launch {
                                     if (session != null) {
@@ -1600,7 +1656,11 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                 }
 
                 val modelId = buildString {
-                    append("desert-ant-voz-4.0.0")
+                    if (activeModelSettings.parakeetUltraModeEnabled) {
+                        append("parakeet-ultra-${activeModelSettings.parakeetUltraVariant.id}")
+                    } else {
+                        append("desert-ant-voz-4.0.0")
+                    }
                     if (activeModelSettings.punctEnabled && !activeModelSettings.gemmaEnabled) append("+punct")
                     if (activeModelSettings.isOpenAiApiEnabled) {
                         append("+api:${activeModelSettings.openAiModel.trim()}")

@@ -2,6 +2,22 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.29.0] - 2026-12-06
+
+### Added & Improved
+- **Parakeet Ultra 0.6B (`moondream/parakeet-ultra`) with Multi-Runtime LiteRT NPU & ONNX Support (`ParakeetUltraRecognizer`, `ParakeetUltraLiteRtRecognizer`, `ParakeetUltraOnnxRecognizer`, `NpuHardwareManager`, `ModelSettings`, `ModelDownloadManager`):**
+  - Added full offline multi-language Parakeet Ultra 0.6B transcription across **8 selectable runtimes & quantizations**:
+    - **LiteRT:** **`NPU`** (precompiled AOT NPU binaries for 8 flagship SoCs with automatic JIT NPU/GPU/CPU FP16 fallback), **`GPU/F16`** (portable OpenCL GPU / CPU FP16), and **`LRT I8`** (fast LiteRT CPU INT8).
+    - **ONNX Runtime:** **`W4A8`** (`~384 MB` 4-bit MatMulNBits smallest download), **`INT8`** (`~640 MB` CPU QUInt8), **`Q4F16`** (`~644 MB` hybrid 4-bit + FP16), **`FP16`** (`~1.19 GB`), and **`FP32`** (`~2.38 GB` reference precision).
+  - Integrated hardware-aware AOT SoC detection covering Snapdragon 8 Gen 2 (`SM8550`), Snapdragon 8 Gen 3 (`SM8650`), Snapdragon 8 Elite (`SM8750`), Snapdragon 8 Elite Gen 5 (`SM8850`), MediaTek Dimensity 9400 (`MT6991`), Dimensity 9500 (`MT6993`), Google Tensor G5 (gated safely to Android 17+ / API 37+ to avoid Android 16 compilation failures), and Google Tensor G6.
+- **Pipeline, Chunking & Bubble Integration (`SmartPipeline`, `FloatingBubbleService`, `DictationChunkingSettingsSection`):**
+  - Wired Parakeet Ultra directly into `SmartPipeline` standby/on-tap loading, low-memory recovery retries, live pause-split streaming chunking, `Punct` optional cleanup, Local `Gemma 4 E2B` / Cloud API post-processing, Custom Vocabulary biasing, and Floating Bubble readiness telemetry.
+- **Engine Dropdown, Quantization Selector & Per-Variant Model Storage (`SpeechRecognitionSettingsSection`):**
+  - Added **`Parakeet Ultra`** (`NPU + ONNX`) alongside **`Voz + Ear`** and **`Nemotron 3.5 Live`** in the top **Recognition Engine** dropdown with smart per-engine feature gating (e.g., Hardware Acceleration automatically enabled for LiteRT `NPU` / `GPU/F16` and Local LLM, disabled for CPU-only variants).
+  - Added compact 2-group segmented pill selector (**LiteRT** + **ONNX**) with green cached indicators, live SoC AOT readiness note, and per-variant switching & deletion in **Model Storage** (protecting shared LiteRT/ONNX cores and generic FP16 encoders when `LITERT_NPU` runs via fallback).
+- **Unit Tests (`ParakeetUltraTest`):**
+  - Added comprehensive tests covering all 8 variant specs & SHA-256 checksums, all 8 flagship AOT SoC detections + Android 17 Tensor G5 guard, TDT SentencePiece vocab/tokenizer parsing and 80 ms timestamp alignment, `ModelSettings` deletion guards, and per-variant storage accounting & shared-core cleanup.
+
 ## [2.28.0] - 2026-12-06
 
 ### Fixed & Improved

@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.voicebubble.openflow.settings.DictationChunkSettings
 import com.voicebubble.openflow.settings.NemotronChunkSize
+import com.voicebubble.openflow.settings.ParakeetUltraVariant
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -43,7 +44,9 @@ fun DictationChunkingSettingsSection(
     modifier: Modifier = Modifier,
     earEnabled: Boolean = true,
     isNemotronLiveMode: Boolean = false,
-    nemotronChunkSize: NemotronChunkSize = NemotronChunkSize.MS_560
+    nemotronChunkSize: NemotronChunkSize = NemotronChunkSize.MS_560,
+    isParakeetUltraMode: Boolean = false,
+    parakeetUltraVariant: ParakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU
 ) {
     val context = LocalContext.current
     var settings by remember { mutableStateOf(DictationChunkSettings.load(context)) }
@@ -82,6 +85,19 @@ fun DictationChunkingSettingsSection(
                     ) {
                         Text(
                             text = "Nemotron · ${nemotronChunkSize.shortLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                } else if (isParakeetUltraMode) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = "Parakeet · ${parakeetUltraVariant.shortLabel}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,

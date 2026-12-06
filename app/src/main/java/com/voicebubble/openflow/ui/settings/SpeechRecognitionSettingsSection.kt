@@ -122,6 +122,9 @@ import com.voicebubble.openflow.settings.LlmThinkingEffort
 import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.NemotronChunkSize
+import com.voicebubble.openflow.settings.ParakeetUltraAotSoc
+import com.voicebubble.openflow.settings.ParakeetUltraRuntime
+import com.voicebubble.openflow.settings.ParakeetUltraVariant
 import com.voicebubble.openflow.settings.supportedLanguages
 import android.content.Context
 import kotlinx.coroutines.CancellationException
@@ -161,6 +164,9 @@ fun SpeechRecognitionSettingsSection(
     var cachedNemotronChunks by remember { mutableStateOf<Set<NemotronChunkSize>>(emptySet()) }
     var nemotronChunkBytesMap by remember { mutableStateOf<Map<NemotronChunkSize, Long>>(emptyMap()) }
     var nemotronSharedCoreBytes by remember { mutableStateOf(0L) }
+    var cachedParakeetVariants by remember { mutableStateOf<Set<ParakeetUltraVariant>>(emptySet()) }
+    var parakeetVariantBytesMap by remember { mutableStateOf<Map<ParakeetUltraVariant, Long>>(emptyMap()) }
+    var parakeetSharedCoreBytes by remember { mutableStateOf(0L) }
     var isDeletingStorage by remember { mutableStateOf(false) }
     var storageActionFeedback by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(
@@ -170,15 +176,19 @@ fun SpeechRecognitionSettingsSection(
         downloadState.isRunning,
         downloadState.isCompleted,
         downloadState.pendingAutoEnableModels,
-        downloadState.activeNemotronChunkSize
+        downloadState.activeNemotronChunkSize,
+        downloadState.activeParakeetVariant
     ) {
         val bundle = withContext(Dispatchers.IO) {
             val loaded = ModelSettings.load(context)
             val diskStatus = DesertAntModel.entries.associateWith { model ->
-                if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
-                    DesertAntModelStorage.isNemotronChunkDownloaded(context, loaded.nemotronChunkSize)
-                } else {
-                    DesertAntModelStorage.isModelDownloaded(context, model)
+                when (model) {
+                    DesertAntModel.NEMOTRON_3_5_INT8 ->
+                        DesertAntModelStorage.isNemotronChunkDownloaded(context, loaded.nemotronChunkSize)
+                    DesertAntModel.PARAKEET_ULTRA ->
+                        DesertAntModelStorage.isParakeetVariantDownloaded(context, loaded.parakeetUltraVariant)
+                    else ->
+                        DesertAntModelStorage.isModelDownloaded(context, model)
                 }
             }
             val diskBytes = DesertAntModel.entries.associateWith { model ->
@@ -189,7 +199,22 @@ fun SpeechRecognitionSettingsSection(
                 DesertAntModelStorage.nemotronChunkDiskBytes(context, chunk)
             }
             val sharedCoreBytes = DesertAntModelStorage.nemotronSharedCoreBytes(context)
-            SnapshotRefreshBundle(loaded, diskStatus, diskBytes, chunks, chunkBytes, sharedCoreBytes)
+            val parakeetVariants = DesertAntModelStorage.downloadedParakeetVariants(context)
+            val parakeetVariantBytes = ParakeetUltraVariant.entries.associateWith { variant ->
+                DesertAntModelStorage.parakeetVariantDiskBytes(context, variant)
+            }
+            val parakeetSharedBytes = DesertAntModelStorage.parakeetSharedCoreBytes(context)
+            SnapshotRefreshBundle(
+                settings = loaded,
+                downloaded = diskStatus,
+                bytes = diskBytes,
+                nemotronChunks = chunks,
+                nemotronChunkBytes = chunkBytes,
+                nemotronSharedCoreBytes = sharedCoreBytes,
+                parakeetVariants = parakeetVariants,
+                parakeetVariantBytes = parakeetVariantBytes,
+                parakeetSharedCoreBytes = parakeetSharedBytes
+            )
         }
         if (bundle.settings != settings) {
             onSettingsChanged(bundle.settings)
@@ -201,6 +226,9 @@ fun SpeechRecognitionSettingsSection(
         cachedNemotronChunks = bundle.nemotronChunks
         nemotronChunkBytesMap = bundle.nemotronChunkBytes
         nemotronSharedCoreBytes = bundle.nemotronSharedCoreBytes
+        cachedParakeetVariants = bundle.parakeetVariants
+        parakeetVariantBytesMap = bundle.parakeetVariantBytes
+        parakeetSharedCoreBytes = bundle.parakeetSharedCoreBytes
         smartPipeline.refreshStatusSnapshotAsync()
     }
     val downloadedCount = downloadedStatusMap.values.count { it }
@@ -259,17 +287,24 @@ fun SpeechRecognitionSettingsSection(
                     } else {
                         settings.nemotronLiveModeEnabled
                     }
+                    val nextParakeet = if (DesertAntModel.PARAKEET_ULTRA in deletedModels) {
+                        false
+                    } else {
+                        settings.parakeetUltraModeEnabled
+                    }
                     if (nextEar != settings.earEnabled ||
                         nextPunct != settings.punctEnabled ||
                         nextGemma != settings.gemmaEnabled ||
-                        nextNemotron != settings.nemotronLiveModeEnabled
+                        nextNemotron != settings.nemotronLiveModeEnabled ||
+                        nextParakeet != settings.parakeetUltraModeEnabled
                     ) {
                         persistAndReload(
                             settings.copy(
                                 earEnabled = nextEar,
                                 punctEnabled = nextPunct,
                                 gemmaEnabled = nextGemma,
-                                nemotronLiveModeEnabled = nextNemotron
+                                nemotronLiveModeEnabled = nextNemotron,
+                                parakeetUltraModeEnabled = nextParakeet
                             )
                         )
                     } else {
@@ -362,8 +397,75 @@ fun SpeechRecognitionSettingsSection(
         }
     }
 
-    val freeAllUnusedStorageSafely: (List<DesertAntModel>, List<NemotronChunkSize>) -> Unit = { targetModels, targetChunks ->
-        if (!isDeletingStorage && (targetModels.isNotEmpty() || targetChunks.isNotEmpty())) {
+    val deleteParakeetVariantsSafely: (List<ParakeetUltraVariant>) -> Unit = { requestedVariants ->
+        if (!isDeletingStorage && requestedVariants.isNotEmpty()) {
+            scope.launch {
+                isDeletingStorage = true
+                storageActionFeedback = null
+                try {
+                    val targetSet = requestedVariants.toSet()
+                    if (downloadState.activeModel == DesertAntModel.PARAKEET_ULTRA &&
+                        (downloadState.activeParakeetVariant == null ||
+                            downloadState.activeParakeetVariant in targetSet)
+                    ) {
+                        ModelDownloadManager.cancelModelDownloadAndWait(DesertAntModel.PARAKEET_ULTRA)
+                    }
+
+                    val deletedVariants = mutableListOf<ParakeetUltraVariant>()
+                    var freedBytes = 0L
+                    var blockedByActiveDictation = false
+
+                    withContext(Dispatchers.IO) {
+                        requestedVariants.forEach { variant ->
+                            val unloaded = smartPipeline.unloadParakeetVariantForDeletion(variant)
+                            if (!unloaded) {
+                                blockedByActiveDictation = true
+                            } else {
+                                val variantFreed = DesertAntModelStorage.deleteParakeetVariantCache(context, variant)
+                                if (variantFreed > 0L) {
+                                    deletedVariants.add(variant)
+                                    freedBytes += variantFreed
+                                }
+                            }
+                        }
+                    }
+
+                    val remainingVariants = withContext(Dispatchers.IO) {
+                        DesertAntModelStorage.cachedOrPartialParakeetVariants(context)
+                    }
+                    if (remainingVariants.isEmpty() && settings.parakeetUltraModeEnabled) {
+                        persistAndReload(settings.copy(parakeetUltraModeEnabled = false))
+                    } else {
+                        smartPipeline.refreshStatusSnapshotAsync()
+                    }
+
+                    storageRefreshTick++
+                    storageActionFeedback = when {
+                        deletedVariants.isNotEmpty() -> {
+                            val freedLabel = formatStorageBytesLabel(freedBytes)
+                            if (deletedVariants.size == 1) {
+                                "Deleted Parakeet ${deletedVariants.first().shortLabel} ($freedLabel freed)."
+                            } else {
+                                "Deleted ${deletedVariants.size} Parakeet variants ($freedLabel freed)."
+                            }
+                        }
+                        blockedByActiveDictation ->
+                            "Finish active dictation before deleting the loaded Parakeet variant."
+                        else ->
+                            "Could not remove Parakeet variant files from storage."
+                    }
+                } finally {
+                    isDeletingStorage = false
+                }
+            }
+        }
+    }
+
+    val freeAllUnusedStorageSafely: (List<DesertAntModel>, List<NemotronChunkSize>, List<ParakeetUltraVariant>) -> Unit =
+        { targetModels, targetChunks, targetParakeetVariants ->
+        if (!isDeletingStorage &&
+            (targetModels.isNotEmpty() || targetChunks.isNotEmpty() || targetParakeetVariants.isNotEmpty())
+        ) {
             scope.launch {
                 isDeletingStorage = true
                 storageActionFeedback = null
@@ -377,6 +479,15 @@ fun SpeechRecognitionSettingsSection(
                             downloadState.activeNemotronChunkSize in chunkSet)
                     ) {
                         ModelDownloadManager.cancelModelDownloadAndWait(DesertAntModel.NEMOTRON_3_5_INT8)
+                    }
+                    val parakeetSet = targetParakeetVariants.toSet()
+                    if (targetParakeetVariants.isNotEmpty() &&
+                        DesertAntModel.PARAKEET_ULTRA !in targetModels &&
+                        downloadState.activeModel == DesertAntModel.PARAKEET_ULTRA &&
+                        (downloadState.activeParakeetVariant == null ||
+                            downloadState.activeParakeetVariant in parakeetSet)
+                    ) {
+                        ModelDownloadManager.cancelModelDownloadAndWait(DesertAntModel.PARAKEET_ULTRA)
                     }
 
                     var freedBytes = 0L
@@ -407,6 +518,18 @@ fun SpeechRecognitionSettingsSection(
                                 val chunkFreed = DesertAntModelStorage.deleteNemotronChunkCache(context, chunk)
                                 if (chunkFreed > 0L) {
                                     freedBytes += chunkFreed
+                                    removedCount++
+                                }
+                            }
+                        }
+                        targetParakeetVariants.forEach { variant ->
+                            val unloaded = smartPipeline.unloadParakeetVariantForDeletion(variant)
+                            if (!unloaded) {
+                                blockedByActiveDictation = true
+                            } else {
+                                val variantFreed = DesertAntModelStorage.deleteParakeetVariantCache(context, variant)
+                                if (variantFreed > 0L) {
+                                    freedBytes += variantFreed
                                     removedCount++
                                 }
                             }
@@ -442,16 +565,33 @@ fun SpeechRecognitionSettingsSection(
                     DesertAntModel.EAR -> settings.copy(earEnabled = false)
                     DesertAntModel.PUNCT -> settings.copy(punctEnabled = false)
                     DesertAntModel.NEMOTRON_3_5_INT8 -> settings.copy(nemotronLiveModeEnabled = false)
+                    DesertAntModel.PARAKEET_ULTRA -> settings.copy(parakeetUltraModeEnabled = false)
                     else -> settings
                 }
                 persistAndReload(updated)
             }
         } else if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
+            ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
             triggerNemotronChunkSelection(
                 context = context,
                 scope = scope,
                 settings = settings,
                 targetChunk = settings.nemotronChunkSize,
+                persistAndReload = persistAndReload,
+                onDownloadCompleted = {
+                    storageRefreshTick++
+                    val latest = ModelSettings.load(context)
+                    onSettingsChanged(latest)
+                    smartPipeline.reloadSettingsAsync(latest)
+                }
+            )
+        } else if (model == DesertAntModel.PARAKEET_ULTRA) {
+            ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
+            triggerParakeetVariantSelection(
+                context = context,
+                scope = scope,
+                settings = settings,
+                targetVariant = settings.parakeetUltraVariant,
                 persistAndReload = persistAndReload,
                 onDownloadCompleted = {
                     storageRefreshTick++
@@ -488,7 +628,14 @@ fun SpeechRecognitionSettingsSection(
                         val updated = when (model) {
                             DesertAntModel.EAR -> settings.copy(earEnabled = true)
                             DesertAntModel.PUNCT -> settings.copy(punctEnabled = true)
-                            DesertAntModel.NEMOTRON_3_5_INT8 -> settings.copy(nemotronLiveModeEnabled = true)
+                            DesertAntModel.NEMOTRON_3_5_INT8 -> settings.copy(
+                                nemotronLiveModeEnabled = true,
+                                parakeetUltraModeEnabled = false
+                            )
+                            DesertAntModel.PARAKEET_ULTRA -> settings.copy(
+                                parakeetUltraModeEnabled = true,
+                                nemotronLiveModeEnabled = false
+                            )
                             else -> settings
                         }
                         persistAndReload(updated)
@@ -537,6 +684,15 @@ fun SpeechRecognitionSettingsSection(
         downloadState.activeNemotronChunkSize ?: settings.nemotronChunkSize
     } else {
         settings.nemotronChunkSize
+    }
+    val isParakeetPendingDownload = DesertAntModel.PARAKEET_ULTRA in downloadState.pendingAutoEnableModels
+    val isParakeetSelected = (settings.parakeetUltraModeEnabled || isParakeetPendingDownload) && !isNemotronSelected
+    val activeParakeetVariantDisplay = if (downloadState.activeModel == DesertAntModel.PARAKEET_ULTRA &&
+        (downloadState.isRunning || downloadState.isPaused)
+    ) {
+        downloadState.activeParakeetVariant ?: settings.parakeetUltraVariant
+    } else {
+        settings.parakeetUltraVariant
     }
 
     Column(
@@ -596,27 +752,37 @@ fun SpeechRecognitionSettingsSection(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = if (isNemotronSelected) "Nemotron 3.5 Live" else "Voz + Ear",
+                                        text = when {
+                                            isNemotronSelected -> "Nemotron 3.5 Live"
+                                            isParakeetSelected -> "Parakeet Ultra"
+                                            else -> "Voz + Ear"
+                                        },
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    if (isNemotronSelected) {
-                                        CapabilityBadge(
+                                    when {
+                                        isNemotronSelected -> CapabilityBadge(
                                             text = "Beta",
                                             emphasized = true
                                         )
-                                    } else {
-                                        CapabilityBadge(text = "Standard")
+                                        isParakeetSelected -> CapabilityBadge(
+                                            text = "NPU + ONNX",
+                                            emphasized = true
+                                        )
+                                        else -> CapabilityBadge(text = "Standard")
                                     }
                                 }
                                 Text(
-                                    text = if (isNemotronSelected) {
-                                        "${activeNemotronChunkDisplay.shortLabel} INT8 · CPU · 40 locales · AI supported"
-                                    } else {
-                                        "25 languages · NPU / GPU / CPU · Ear, Punct & AI"
+                                    text = when {
+                                        isNemotronSelected ->
+                                            "${activeNemotronChunkDisplay.shortLabel} INT8 · CPU · 40 locales · AI supported"
+                                        isParakeetSelected ->
+                                            "${activeParakeetVariantDisplay.displayLabel} · 25 languages · Punct & AI"
+                                        else ->
+                                            "25 languages · NPU / GPU / CPU · Ear, Punct & AI"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -639,7 +805,7 @@ fun SpeechRecognitionSettingsSection(
                                 Column {
                                     Text(
                                         text = "Voz + Ear (Standard)",
-                                        fontWeight = if (!isNemotronSelected) FontWeight.Bold else FontWeight.Medium
+                                        fontWeight = if (!isNemotronSelected && !isParakeetSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
                                         text = "Ear, Punct, AI formatting, NPU/GPU & chunking",
@@ -651,8 +817,36 @@ fun SpeechRecognitionSettingsSection(
                             onClick = {
                                 engineDropdownExpanded = false
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
-                                if (settings.nemotronLiveModeEnabled) {
-                                    persistAndReload(settings.copy(nemotronLiveModeEnabled = false))
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
+                                if (settings.nemotronLiveModeEnabled || settings.parakeetUltraModeEnabled) {
+                                    persistAndReload(
+                                        settings.copy(
+                                            nemotronLiveModeEnabled = false,
+                                            parakeetUltraModeEnabled = false
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        text = "Parakeet Ultra (NPU + ONNX)",
+                                        fontWeight = if (isParakeetSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "${activeParakeetVariantDisplay.displayLabel} (${activeParakeetVariantDisplay.approxSizeLabel}) · Punct & AI",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            onClick = {
+                                engineDropdownExpanded = false
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
+                                if (!isParakeetSelected) {
+                                    handleOptionalToggle(DesertAntModel.PARAKEET_ULTRA, true)
                                 }
                             }
                         )
@@ -672,6 +866,7 @@ fun SpeechRecognitionSettingsSection(
                             },
                             onClick = {
                                 engineDropdownExpanded = false
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
                                 if (!isNemotronSelected) {
                                     handleOptionalToggle(DesertAntModel.NEMOTRON_3_5_INT8, true)
                                 }
@@ -867,6 +1062,142 @@ fun SpeechRecognitionSettingsSection(
                             )
                         }
                     }
+                } else if (isParakeetSelected) {
+                    val parakeetDownloadState = if (downloadState.activeModel == DesertAntModel.PARAKEET_ULTRA &&
+                        (downloadState.isRunning || downloadState.isPaused)
+                    ) {
+                        downloadState
+                    } else {
+                        null
+                    }
+                    val parakeetDownloaded = downloadedStatusMap[DesertAntModel.PARAKEET_ULTRA] == true
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ParakeetUltraVariantSelector(
+                            selectedVariant = settings.parakeetUltraVariant,
+                            cachedVariants = cachedParakeetVariants,
+                            downloadState = downloadState,
+                            onSelectVariant = { targetVariant ->
+                                triggerParakeetVariantSelection(
+                                    context = context,
+                                    scope = scope,
+                                    settings = settings,
+                                    targetVariant = targetVariant,
+                                    persistAndReload = persistAndReload,
+                                    onDownloadCompleted = {
+                                        storageRefreshTick++
+                                        val latest = ModelSettings.load(context)
+                                        onSettingsChanged(latest)
+                                        smartPipeline.reloadSettingsAsync(latest)
+                                    }
+                                )
+                            }
+                        )
+
+                        if (parakeetDownloadState != null) {
+                            ModelDownloadProgressSection(
+                                activeDownloadState = parakeetDownloadState,
+                                onPause = { ModelDownloadManager.pauseDownloads() },
+                                onResume = {
+                                    val resumeTarget = parakeetDownloadState.activeParakeetVariant
+                                        ?: settings.parakeetUltraVariant
+                                    triggerParakeetVariantSelection(
+                                        context = context,
+                                        scope = scope,
+                                        settings = settings,
+                                        targetVariant = resumeTarget,
+                                        persistAndReload = persistAndReload,
+                                        onDownloadCompleted = {
+                                            storageRefreshTick++
+                                            val latest = ModelSettings.load(context)
+                                            onSettingsChanged(latest)
+                                            smartPipeline.reloadSettingsAsync(latest)
+                                        }
+                                    )
+                                }
+                            )
+                        } else if (!parakeetDownloaded) {
+                            OutlinedButton(
+                                onClick = { handleOptionalToggle(DesertAntModel.PARAKEET_ULTRA, true) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudDownload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Download Parakeet Ultra (${settings.parakeetUltraVariant.shortLabel})")
+                            }
+                        }
+
+                        if (downloadState.errorMessage != null &&
+                            downloadState.activeModel == DesertAntModel.PARAKEET_ULTRA
+                        ) {
+                            Text(
+                                text = downloadState.errorMessage ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Button(
+                                onClick = {
+                                    val retryVariant = downloadState.activeParakeetVariant
+                                        ?: settings.parakeetUltraVariant
+                                    triggerParakeetVariantSelection(
+                                        context = context,
+                                        scope = scope,
+                                        settings = settings,
+                                        targetVariant = retryVariant,
+                                        persistAndReload = persistAndReload,
+                                        onDownloadCompleted = {
+                                            storageRefreshTick++
+                                            val latest = ModelSettings.load(context)
+                                            onSettingsChanged(latest)
+                                            smartPipeline.reloadSettingsAsync(latest)
+                                        }
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Resume Parakeet Download")
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        val parakeetPunctSubtitle = when {
+                            settings.isOpenAiApiEnabled ->
+                                "Bypassed while OpenAI API (${settings.openAiModel.trim()}) is active"
+                            settings.isLocalLlmEnabled ->
+                                "Bypassed while ${settings.selectedLlmModel.shortLabel} is active"
+                            else ->
+                                DesertAntModel.PUNCT.roleSummary
+                        }
+                        ModelToggleItem(
+                            title = "Punct (${DesertAntModel.PUNCT.sizeMb} MB)",
+                            subtitle = parakeetPunctSubtitle,
+                            loadState = pipelineStatus.modelStates[DesertAntModel.PUNCT],
+                            checked = settings.punctEnabled || DesertAntModel.PUNCT in downloadState.pendingAutoEnableModels,
+                            enabled = !(downloadState.isRunning && downloadState.activeModel == DesertAntModel.PUNCT),
+                            isLocked = false,
+                            activeDownloadState = if (downloadState.activeModel == DesertAntModel.PUNCT &&
+                                (downloadState.isRunning || downloadState.isPaused)
+                            ) {
+                                downloadState
+                            } else {
+                                null
+                            },
+                            onPause = { ModelDownloadManager.pauseDownloads() },
+                            onResume = { handleOptionalToggle(DesertAntModel.PUNCT, true) },
+                            onCheckedChange = { handleOptionalToggle(DesertAntModel.PUNCT, it) }
+                        )
+                    }
                 } else {
                     // Voz (Local or Remote API)
                     val vozTitle = if (settings.isRemoteVozActive) {
@@ -980,7 +1311,8 @@ fun SpeechRecognitionSettingsSection(
                     )
 
                     if (downloadState.errorMessage != null &&
-                        downloadState.activeModel != DesertAntModel.NEMOTRON_3_5_INT8
+                        downloadState.activeModel != DesertAntModel.NEMOTRON_3_5_INT8 &&
+                        downloadState.activeModel != DesertAntModel.PARAKEET_ULTRA
                     ) {
                         Text(
                             text = downloadState.errorMessage ?: "",
@@ -988,7 +1320,10 @@ fun SpeechRecognitionSettingsSection(
                             color = MaterialTheme.colorScheme.error
                         )
                         val targetModels = (downloadState.pendingAutoEnableModels + listOfNotNull(downloadState.activeModel))
-                            .filterNot { it == DesertAntModel.NEMOTRON_3_5_INT8 }
+                            .filterNot {
+                                it == DesertAntModel.NEMOTRON_3_5_INT8 ||
+                                    it == DesertAntModel.PARAKEET_ULTRA
+                            }
                             .distinct()
                         if (targetModels.isNotEmpty()) {
                             Button(
@@ -1088,16 +1423,20 @@ fun SpeechRecognitionSettingsSection(
                 )
 
                 // Per-model live status pills filtered strictly to the active engine
-                val visibleStatusModels = if (isNemotronSelected) {
-                    buildList {
+                val visibleStatusModels = when {
+                    isNemotronSelected -> buildList {
                         add(DesertAntModel.NEMOTRON_3_5_INT8)
                         val selectedLlmModel = settings.selectedLlmModel.desertAntModel
                         if (settings.isLocalLlmEnabled || downloadedStatusMap[selectedLlmModel] == true) {
                             add(selectedLlmModel)
                         }
                     }
-                } else {
-                    listOf(
+                    isParakeetSelected -> buildList {
+                        add(DesertAntModel.PARAKEET_ULTRA)
+                        add(DesertAntModel.PUNCT)
+                        add(settings.selectedLlmModel.desertAntModel)
+                    }
+                    else -> listOf(
                         DesertAntModel.VOZ,
                         DesertAntModel.EAR,
                         DesertAntModel.PUNCT,
@@ -1266,7 +1605,7 @@ fun SpeechRecognitionSettingsSection(
             }
         }
 
-        // 3. Language Selector (Active for Voz+Ear or Nemotron manual language; grayed out when Nemotron Auto is on)
+        // 3. Language Selector (Active for Voz+Ear, Parakeet Ultra hint, or Nemotron manual language; grayed out when Nemotron Auto is on)
         val languageSelectorEnabled = !isNemotronSelected || !settings.nemotronAutoLanguage
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -1282,7 +1621,7 @@ fun SpeechRecognitionSettingsSection(
             ) {
                 val selectorTitle = when {
                     isNemotronSelected && settings.nemotronAutoLanguage -> "Language"
-                    isNemotronSelected -> "Language Hint"
+                    isNemotronSelected || isParakeetSelected -> "Language Hint"
                     settings.earEnabled -> "Fallback Language"
                     else -> "Language"
                 }
@@ -1291,6 +1630,8 @@ fun SpeechRecognitionSettingsSection(
                         "Auto-detected across 40 locales. Turn off auto-detect above to choose manually."
                     isNemotronSelected ->
                         "Manual language hint passed to Nemotron."
+                    isParakeetSelected ->
+                        "Parakeet Ultra auto-detects 25 European languages; hint is used for formatting & fallback."
                     else ->
                         "Voz supports ${Voz.supportedLanguages.size} European languages"
                 }
@@ -1306,9 +1647,15 @@ fun SpeechRecognitionSettingsSection(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f)
                     )
-                    if (isNemotronSelected && settings.nemotronAutoLanguage) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        CapabilityBadge(text = "Auto (40 locales)")
+                    when {
+                        isNemotronSelected && settings.nemotronAutoLanguage -> {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            CapabilityBadge(text = "Auto (40 locales)")
+                        }
+                        isParakeetSelected -> {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            CapabilityBadge(text = "Auto (25 langs)")
+                        }
                     }
                 }
                 Text(
@@ -1400,8 +1747,13 @@ fun SpeechRecognitionSettingsSection(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
+                        val engineNameForAi = when {
+                            isNemotronSelected -> "Nemotron 3.5"
+                            isParakeetSelected -> "Parakeet Ultra"
+                            else -> "Voz"
+                        }
                         Text(
-                            text = "Cleans fillers, self-corrections & layout (${if (isNemotronSelected) "Nemotron 3.5" else "Voz"})",
+                            text = "Cleans fillers, self-corrections & layout ($engineNameForAi)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2067,8 +2419,12 @@ fun SpeechRecognitionSettingsSection(
             }
         }
 
-        // 5. Hardware Acceleration Selector (Auto / NPU / GPU / CPU) — CPU-Only for Nemotron (applies to Gemma 4 E2B when enabled)
-        val accelEnabled = !isNemotronSelected || settings.isLocalLlmEnabled
+        // 5. Hardware Acceleration Selector (Auto / NPU / GPU / CPU)
+        val parakeetUsesHwAccel = settings.parakeetUltraVariant == ParakeetUltraVariant.LITERT_NPU ||
+            settings.parakeetUltraVariant == ParakeetUltraVariant.LITERT_FP16
+        val accelEnabled = (!isNemotronSelected && !isParakeetSelected) ||
+            (isParakeetSelected && parakeetUsesHwAccel) ||
+            settings.isLocalLlmEnabled
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -2097,7 +2453,9 @@ fun SpeechRecognitionSettingsSection(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (isNemotronSelected && settings.isLocalLlmEnabled) {
+                            if ((isNemotronSelected || (isParakeetSelected && !parakeetUsesHwAccel)) &&
+                                settings.isLocalLlmEnabled
+                            ) {
                                 CapabilityBadge(text = "Gemma 4 E2B")
                             } else if (!accelEnabled) {
                                 CapabilityBadge(text = "CPU Only")
@@ -2110,17 +2468,24 @@ fun SpeechRecognitionSettingsSection(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = if (isNemotronSelected) {
-                                    "Nemotron uses CPU; selector applies to Gemma 4 E2B."
-                                } else {
-                                    "Detected: ${pipelineStatus.detectedNpuSummary}"
+                                text = when {
+                                    isNemotronSelected ->
+                                        "Nemotron uses CPU; selector applies to Gemma 4 E2B."
+                                    isParakeetSelected && !parakeetUsesHwAccel ->
+                                        "${settings.parakeetUltraVariant.shortLabel} uses CPU; selector applies to Gemma 4 E2B."
+                                    else ->
+                                        "Detected: ${pipelineStatus.detectedNpuSummary}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else {
                             Text(
-                                text = "Nemotron 3.5 runs strictly on CPU; NPU/GPU delegate selection is disabled.",
+                                text = if (isParakeetSelected) {
+                                    "Parakeet Ultra (${settings.parakeetUltraVariant.shortLabel}) runs strictly on CPU; NPU/GPU delegate selection is disabled."
+                                } else {
+                                    "Nemotron 3.5 runs strictly on CPU; NPU/GPU delegate selection is disabled."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -2285,18 +2650,31 @@ fun SpeechRecognitionSettingsSection(
         // 7. Storage Management Section (Always active — active engine models listed first)
         var notDownloadedExpanded by rememberSaveable { mutableStateOf(false) }
         val storageModels = buildList {
-            if (isNemotronSelected) {
-                add(DesertAntModel.NEMOTRON_3_5_INT8)
-                add(DesertAntModel.VOZ)
-                add(DesertAntModel.EAR)
-                add(DesertAntModel.PUNCT)
-                add(settings.selectedLlmModel.desertAntModel)
-            } else {
-                add(DesertAntModel.VOZ)
-                add(DesertAntModel.EAR)
-                add(DesertAntModel.PUNCT)
-                add(settings.selectedLlmModel.desertAntModel)
-                add(DesertAntModel.NEMOTRON_3_5_INT8)
+            when {
+                isNemotronSelected -> {
+                    add(DesertAntModel.NEMOTRON_3_5_INT8)
+                    add(DesertAntModel.PARAKEET_ULTRA)
+                    add(DesertAntModel.VOZ)
+                    add(DesertAntModel.EAR)
+                    add(DesertAntModel.PUNCT)
+                    add(settings.selectedLlmModel.desertAntModel)
+                }
+                isParakeetSelected -> {
+                    add(DesertAntModel.PARAKEET_ULTRA)
+                    add(DesertAntModel.PUNCT)
+                    add(settings.selectedLlmModel.desertAntModel)
+                    add(DesertAntModel.VOZ)
+                    add(DesertAntModel.EAR)
+                    add(DesertAntModel.NEMOTRON_3_5_INT8)
+                }
+                else -> {
+                    add(DesertAntModel.VOZ)
+                    add(DesertAntModel.EAR)
+                    add(DesertAntModel.PUNCT)
+                    add(settings.selectedLlmModel.desertAntModel)
+                    add(DesertAntModel.PARAKEET_ULTRA)
+                    add(DesertAntModel.NEMOTRON_3_5_INT8)
+                }
             }
             DesertAntModel.entries.forEach { candidate ->
                 val hasCache = downloadedStatusMap[candidate] == true || (diskBytesMap[candidate] ?: 0L) > 0L
@@ -2307,6 +2685,9 @@ fun SpeechRecognitionSettingsSection(
         }
         val cachedOrPartialChunks = NemotronChunkSize.entries.filter { chunk ->
             (nemotronChunkBytesMap[chunk] ?: 0L) > 0L
+        }
+        val cachedOrPartialParakeetVariants = ParakeetUltraVariant.entries.filter { variant ->
+            (parakeetVariantBytesMap[variant] ?: 0L) > 0L
         }
         val onDiskModels = storageModels.filter { model ->
             downloadedStatusMap[model] == true || (diskBytesMap[model] ?: 0L) > 0L
@@ -2322,11 +2703,19 @@ fun SpeechRecognitionSettingsSection(
         } else {
             cachedOrPartialChunks.filter { settings.canDeleteNemotronChunk(it) }
         }
+        val activeAotSoc = remember { ParakeetUltraAotSoc.detectCurrentDevice() }
+        val unusedParakeetVariantsOnDisk = if (DesertAntModel.PARAKEET_ULTRA in unusedModelsOnDisk) {
+            emptyList()
+        } else {
+            cachedOrPartialParakeetVariants.filter { settings.canDeleteParakeetVariant(it, activeAotSoc) }
+        }
         val reclaimableBytes = (
             unusedModelsOnDisk.sumOf { model ->
                 maxOf(diskBytesMap[model] ?: 0L, if (downloadedStatusMap[model] == true) model.expectedBytes else 0L)
             } + unusedNemotronChunksOnDisk.sumOf { chunk ->
                 nemotronChunkBytesMap[chunk] ?: 0L
+            } + unusedParakeetVariantsOnDisk.sumOf { variant ->
+                parakeetVariantBytesMap[variant] ?: 0L
             }
         ).coerceAtMost(totalUsedBytes)
         val activeBytes = (totalUsedBytes - reclaimableBytes).coerceAtLeast(0L)
@@ -2442,7 +2831,11 @@ fun SpeechRecognitionSettingsSection(
                     if (reclaimableBytes > 0L) {
                         Button(
                             onClick = {
-                                freeAllUnusedStorageSafely(unusedModelsOnDisk, unusedNemotronChunksOnDisk)
+                                freeAllUnusedStorageSafely(
+                                    unusedModelsOnDisk,
+                                    unusedNemotronChunksOnDisk,
+                                    unusedParakeetVariantsOnDisk
+                                )
                             },
                             enabled = !isDeletingStorage,
                             modifier = Modifier.fillMaxWidth()
@@ -2513,17 +2906,23 @@ fun SpeechRecognitionSettingsSection(
                             MaterialTheme.colorScheme.primaryContainer,
                             MaterialTheme.colorScheme.onPrimaryContainer
                         )
-                        isBypassedByAi || (settings.nemotronLiveModeEnabled && model != DesertAntModel.NEMOTRON_3_5_INT8 && !isEnabled) -> Triple(
+                        isBypassedByAi || ((settings.nemotronLiveModeEnabled || settings.parakeetUltraModeEnabled) && !isEnabled) -> Triple(
                             "Bypassed",
                             statusAmberBg(),
                             statusAmberText()
                         )
-                        isEnabled && (isDownloaded || (model == DesertAntModel.NEMOTRON_3_5_INT8 && cachedOrPartialChunks.isNotEmpty())) -> Triple(
+                        isEnabled && (
+                            isDownloaded ||
+                                (model == DesertAntModel.NEMOTRON_3_5_INT8 && cachedOrPartialChunks.isNotEmpty()) ||
+                                (model == DesertAntModel.PARAKEET_ULTRA && cachedOrPartialParakeetVariants.isNotEmpty())
+                            ) -> Triple(
                             "Active",
                             MaterialTheme.colorScheme.primaryContainer,
                             MaterialTheme.colorScheme.onPrimaryContainer
                         )
-                        !isDownloaded && model != DesertAntModel.NEMOTRON_3_5_INT8 -> Triple(
+                        !isDownloaded &&
+                            model != DesertAntModel.NEMOTRON_3_5_INT8 &&
+                            model != DesertAntModel.PARAKEET_ULTRA -> Triple(
                             "Partial",
                             MaterialTheme.colorScheme.errorContainer,
                             MaterialTheme.colorScheme.onErrorContainer
@@ -2543,12 +2942,22 @@ fun SpeechRecognitionSettingsSection(
                                 "${cachedOrPartialChunks.size} $windowWord · Core ${formatStorageBytesLabel(nemotronSharedCoreBytes)}"
                             }
                         }
+                        model == DesertAntModel.PARAKEET_ULTRA -> {
+                            val variantWord = if (cachedOrPartialParakeetVariants.size == 1) "variant" else "variants"
+                            if (!settings.parakeetUltraModeEnabled) {
+                                "Unused · ${cachedOrPartialParakeetVariants.size} $variantWord"
+                            } else {
+                                "${cachedOrPartialParakeetVariants.size} $variantWord · Core ${formatStorageBytesLabel(parakeetSharedCoreBytes)}"
+                            }
+                        }
                         model == DesertAntModel.VOZ && settings.isRemoteVozActive ->
                             "Unused — Remote Voz API active"
                         model == DesertAntModel.EAR && settings.isRemoteEarActive ->
                             "Unused — Remote Ear API active"
                         settings.nemotronLiveModeEnabled && model != DesertAntModel.NEMOTRON_3_5_INT8 && !isEnabled ->
                             "Unused while Nemotron Live is active"
+                        settings.parakeetUltraModeEnabled && model != DesertAntModel.PARAKEET_ULTRA && !isEnabled ->
+                            "Unused while Parakeet Ultra is active"
                         isBypassedByAi ->
                             "Bypassed by ${if (settings.isOpenAiApiEnabled) "OpenAI API" else settings.selectedLlmModel.shortLabel}"
                         isLocallyRequired ->
@@ -2676,6 +3085,49 @@ fun SpeechRecognitionSettingsSection(
                                         }
                                     }
                                     model == DesertAntModel.NEMOTRON_3_5_INT8 -> Unit
+                                    model == DesertAntModel.PARAKEET_ULTRA && !settings.parakeetUltraModeEnabled -> {
+                                        OutlinedButton(
+                                            enabled = !isDeletingStorage,
+                                            onClick = { deleteLocalModelsSafely(listOf(model)) },
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Delete All",
+                                                color = MaterialTheme.colorScheme.error,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    model == DesertAntModel.PARAKEET_ULTRA && unusedParakeetVariantsOnDisk.isNotEmpty() -> {
+                                        OutlinedButton(
+                                            enabled = !isDeletingStorage,
+                                            onClick = { deleteParakeetVariantsSafely(unusedParakeetVariantsOnDisk) },
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "Clean Unused",
+                                                color = MaterialTheme.colorScheme.error,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    model == DesertAntModel.PARAKEET_ULTRA -> Unit
                                     canDelete -> {
                                         OutlinedButton(
                                             enabled = !isDeletingStorage,
@@ -2833,6 +3285,146 @@ fun SpeechRecognitionSettingsSection(
                                                                 color = MaterialTheme.colorScheme.error
                                                             )
                                                         }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (model == DesertAntModel.PARAKEET_ULTRA && cachedOrPartialParakeetVariants.isNotEmpty()) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                Text(
+                                    text = "Quantizations",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    cachedOrPartialParakeetVariants.forEach { variant ->
+                                        val variantBytes = parakeetVariantBytesMap[variant] ?: 0L
+                                        val isVariantComplete = variant in cachedParakeetVariants
+                                        val isActiveVariant = settings.parakeetUltraModeEnabled &&
+                                            settings.parakeetUltraVariant == variant
+                                        val canDeleteVariant = settings.canDeleteParakeetVariant(variant, activeAotSoc)
+                                        val variantStateLabel = when {
+                                            isActiveVariant -> "Active"
+                                            !canDeleteVariant -> "Shared Core"
+                                            isVariantComplete -> "Cached"
+                                            else -> "Partial"
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 2.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.weight(1f),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = variant.shortLabel,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = if (isActiveVariant) {
+                                                        MaterialTheme.colorScheme.primaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.surfaceVariant
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        text = variantStateLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (isActiveVariant) {
+                                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = formatStorageBytesLabel(variantBytes),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (isActiveVariant) {
+                                                Icon(
+                                                    imageVector = Icons.Default.CheckCircle,
+                                                    contentDescription = "Active Parakeet quantization",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            } else {
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (settings.parakeetUltraModeEnabled && isVariantComplete) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(8.dp))
+                                                                .clickable(enabled = !isDeletingStorage) {
+                                                                    persistAndReload(
+                                                                        settings.copy(parakeetUltraVariant = variant)
+                                                                    )
+                                                                }
+                                                        ) {
+                                                            Text(
+                                                                text = "Use",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    if (canDeleteVariant) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(8.dp))
+                                                                .clickable(enabled = !isDeletingStorage) {
+                                                                    deleteParakeetVariantsSafely(listOf(variant))
+                                                                }
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Default.DeleteOutline,
+                                                                    contentDescription = "Delete ${variant.shortLabel} quantization",
+                                                                    tint = MaterialTheme.colorScheme.error,
+                                                                    modifier = Modifier.size(14.dp)
+                                                                )
+                                                                Text(
+                                                                    text = "Delete",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = MaterialTheme.colorScheme.error
+                                                                )
+                                                            }
+                                                        }
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Lock,
+                                                            contentDescription = "Shared fallback encoder",
+                                                            modifier = Modifier.size(16.dp),
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
                                                     }
                                                 }
                                             }
@@ -3667,7 +4259,10 @@ private data class SnapshotRefreshBundle(
     val bytes: Map<DesertAntModel, Long>,
     val nemotronChunks: Set<NemotronChunkSize>,
     val nemotronChunkBytes: Map<NemotronChunkSize, Long>,
-    val nemotronSharedCoreBytes: Long
+    val nemotronSharedCoreBytes: Long,
+    val parakeetVariants: Set<ParakeetUltraVariant>,
+    val parakeetVariantBytes: Map<ParakeetUltraVariant, Long>,
+    val parakeetSharedCoreBytes: Long
 )
 
 internal fun triggerNemotronChunkSelection(
@@ -3679,6 +4274,7 @@ internal fun triggerNemotronChunkSelection(
     onDownloadCompleted: () -> Unit
 ) {
     scope.launch {
+        ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
         val chunkDownloaded = withContext(Dispatchers.IO) {
             DesertAntModelStorage.isNemotronChunkDownloaded(context, targetChunk)
         }
@@ -3687,13 +4283,50 @@ internal fun triggerNemotronChunkSelection(
             persistAndReload(
                 settings.copy(
                     nemotronLiveModeEnabled = true,
-                    nemotronChunkSize = targetChunk
+                    nemotronChunkSize = targetChunk,
+                    parakeetUltraModeEnabled = false
                 )
             )
         } else {
             ModelDownloadManager.startNemotronChunkQueue(
                 context = context,
                 chunkSize = targetChunk,
+                autoEnableOnComplete = true,
+                onAllCompleted = onDownloadCompleted
+            )
+        }
+    }
+}
+
+internal fun triggerParakeetVariantSelection(
+    context: Context,
+    scope: CoroutineScope,
+    settings: ModelSettings,
+    targetVariant: ParakeetUltraVariant,
+    persistAndReload: (ModelSettings) -> Unit,
+    onDownloadCompleted: () -> Unit
+) {
+    scope.launch {
+        ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
+        val variantDownloaded = withContext(Dispatchers.IO) {
+            DesertAntModelStorage.isParakeetVariantDownloaded(context, targetVariant)
+        }
+        if (variantDownloaded) {
+            ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
+            persistAndReload(
+                settings.copy(
+                    parakeetUltraModeEnabled = true,
+                    parakeetUltraVariant = targetVariant,
+                    nemotronLiveModeEnabled = false
+                )
+            )
+        } else {
+            if (settings.parakeetUltraModeEnabled && settings.parakeetUltraVariant != targetVariant) {
+                persistAndReload(settings.copy(parakeetUltraVariant = targetVariant))
+            }
+            ModelDownloadManager.startParakeetUltraVariantQueue(
+                context = context,
+                variant = targetVariant,
                 autoEnableOnComplete = true,
                 onAllCompleted = onDownloadCompleted
             )
@@ -3817,6 +4450,175 @@ internal fun NemotronChunkSizeSelector(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+@Composable
+internal fun ParakeetUltraVariantSelector(
+    selectedVariant: ParakeetUltraVariant,
+    cachedVariants: Set<ParakeetUltraVariant>,
+    downloadState: DownloadSessionState,
+    onSelectVariant: (ParakeetUltraVariant) -> Unit
+) {
+    val activeDownloadingVariant = if (downloadState.activeModel == DesertAntModel.PARAKEET_ULTRA &&
+        (downloadState.isRunning || downloadState.isPaused)
+    ) {
+        downloadState.activeParakeetVariant
+    } else {
+        null
+    }
+    val displayVariant = activeDownloadingVariant ?: selectedVariant
+    val detectedSoc = remember { ParakeetUltraAotSoc.detectCurrentDevice() }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Quantization",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            if (cachedVariants.isNotEmpty()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(statusGreenText())
+                    )
+                    Text(
+                        text = "Cached",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "LiteRT (NPU / GPU / CPU)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            ParakeetVariantPillRow(
+                variants = ParakeetUltraVariant.litertEntries,
+                displayVariant = displayVariant,
+                cachedVariants = cachedVariants,
+                onSelectVariant = onSelectVariant
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "ONNX (CPU)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            ParakeetVariantPillRow(
+                variants = ParakeetUltraVariant.onnxEntries,
+                displayVariant = displayVariant,
+                cachedVariants = cachedVariants,
+                onSelectVariant = onSelectVariant
+            )
+        }
+
+        Text(
+            text = "${displayVariant.displayLabel} (${displayVariant.approxSizeLabel}) · ${displayVariant.summary}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (displayVariant == ParakeetUltraVariant.LITERT_NPU) {
+            Text(
+                text = if (detectedSoc != null) {
+                    "AOT NPU binary ready: ${detectedSoc.chipDisplayName}"
+                } else {
+                    "NPU AOT fallback: JIT NPU / GPU / CPU FP16"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (detectedSoc != null) statusGreenText() else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ParakeetVariantPillRow(
+    variants: List<ParakeetUltraVariant>,
+    displayVariant: ParakeetUltraVariant,
+    cachedVariants: Set<ParakeetUltraVariant>,
+    onSelectVariant: (ParakeetUltraVariant) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        variants.forEach { variant ->
+            val isSelected = displayVariant == variant
+            val isCached = variant in cachedVariants
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onSelectVariant(variant) },
+                shape = RoundedCornerShape(10.dp),
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+                border = BorderStroke(
+                    width = if (isSelected) 1.5.dp else 1.dp,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp, horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isCached) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        statusGreenText()
+                                    }
+                                )
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                    }
+                    Text(
+                        text = variant.shortLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
     }
 }
 

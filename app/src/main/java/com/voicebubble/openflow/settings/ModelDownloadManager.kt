@@ -94,7 +94,9 @@ data class DownloadSessionState(
     val modelStatuses: Map<DesertAntModel, ModelQueueStatus> = emptyMap(),
     val pendingAutoEnableModels: Set<DesertAntModel> = emptySet(),
     val activeNemotronChunkSize: NemotronChunkSize? = null,
-    val pendingNemotronChunkSize: NemotronChunkSize? = null
+    val pendingNemotronChunkSize: NemotronChunkSize? = null,
+    val activeParakeetVariant: ParakeetUltraVariant? = null,
+    val pendingParakeetVariant: ParakeetUltraVariant? = null
 ) {
     val modelProgress: Float
         get() = if (modelTotalBytes > 0L) {
@@ -214,6 +216,186 @@ object ModelDownloadManager {
         return artifactsForNemotron(chunkSize).sumOf { it.sizeBytes }
     }
 
+    private val PARAKEET_LITERT_MEL_30S = ModelFileArtifact(
+        relativePath = "parakeet_ultra_mel_30s.tflite",
+        sizeBytes = 2_896_076L,
+        sha256 = "7deaca292363096375bcf1a64904dd1891ca9409ddba2e067a88e121803f10cc",
+        downloadUrl = "https://huggingface.co/litert-community/parakeet-ultra/resolve/main/parakeet_ultra_mel_30s.tflite"
+    )
+    private val PARAKEET_LITERT_DECODER_I8 = ModelFileArtifact(
+        relativePath = "parakeet_ultra_decoder_i8.tflite",
+        sizeBytes = 17_866_768L,
+        sha256 = "0b54e2c39831519f81b3cc323c443fcd88f358d61f7c7285005f85371c18d1a0",
+        downloadUrl = "https://huggingface.co/litert-community/parakeet-ultra/resolve/main/parakeet_ultra_decoder_i8.tflite"
+    )
+    private val PARAKEET_LITERT_TOKENIZER = ModelFileArtifact(
+        relativePath = "tokenizer.json",
+        sizeBytes = 1_159_960L,
+        sha256 = "bd321b096832a3f270bd3b2a88823957920f1a5c5ada71114a26ea729d0cbe91",
+        downloadUrl = "https://huggingface.co/litert-community/parakeet-ultra/resolve/main/tokenizer.json"
+    )
+    private val PARAKEET_LITERT_ENCODER_F16 = ModelFileArtifact(
+        relativePath = "parakeet_ultra_encoder_30s_f16.tflite",
+        sizeBytes = 1_243_832_704L,
+        sha256 = "3e7b695c6f8232268add4e2479b1d81382787bb213a8249e2586f8c2b6b87b19",
+        downloadUrl = "https://huggingface.co/litert-community/parakeet-ultra/resolve/main/parakeet_ultra_encoder_30s_f16.tflite"
+    )
+    private val PARAKEET_LITERT_ENCODER_I8 = ModelFileArtifact(
+        relativePath = "parakeet_ultra_encoder_30s_i8.tflite",
+        sizeBytes = 665_458_528L,
+        sha256 = "706675fdf2a128c62072f2db02bb70dec5c4ca1c48298e808f0b58fff2a2e5cd",
+        downloadUrl = "https://huggingface.co/litert-community/parakeet-ultra/resolve/main/parakeet_ultra_encoder_30s_i8.tflite"
+    )
+
+    private val PARAKEET_ONNX_PREPROCESSOR = ModelFileArtifact(
+        relativePath = "nemo128-f32.onnx",
+        sizeBytes = 137_716L,
+        sha256 = "06ebdcef559adcd18d34aa379820cc1bd6f35a226020e201f15a878e1623880b",
+        downloadUrl = "https://huggingface.co/sandovs/parakeet-tdt-0.6b-v3-ultra-onnx-q4/resolve/main/U-q4/nemo128-f32.onnx"
+    )
+    private val PARAKEET_ONNX_VOCAB = ModelFileArtifact(
+        relativePath = "vocab.txt",
+        sizeBytes = 93_939L,
+        sha256 = "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        downloadUrl = "https://huggingface.co/Masterx/parakeet-tdt-0.6b-ultra-onnx/resolve/main/vocab.txt"
+    )
+    private val PARAKEET_ONNX_SHARED_DECODER_I8 = ModelFileArtifact(
+        relativePath = "onnx_decoder_int8.onnx",
+        sizeBytes = 18_203_490L,
+        sha256 = "667ffde2242a560923cba6bc7f69ef03d736f8a36ca9588f2e6f9fa818cf2fc1",
+        downloadUrl = "https://huggingface.co/Olicorne/parakeet-tdt-0.6b-v3-ultra-onnx/resolve/main/int8/decoder_joint-model.int8.onnx"
+    )
+    private val PARAKEET_ONNX_W4A8_ENCODER = ModelFileArtifact(
+        relativePath = "onnx_w4a8_encoder.onnx",
+        sizeBytes = 383_355_483L,
+        sha256 = "500fe613585f866a9c96bfcea11219d3694eaf1f619e99e92ade788005fb8f35",
+        downloadUrl = "https://huggingface.co/Olicorne/parakeet-tdt-0.6b-v3-ultra-onnx/resolve/main/w4a8/encoder-model.w4a8.onnx"
+    )
+    private val PARAKEET_ONNX_INT8_ENCODER = ModelFileArtifact(
+        relativePath = "onnx_int8_encoder.onnx",
+        sizeBytes = 652_183_214L,
+        sha256 = "46e78f85f1ae43b43bd359889c966da5c7ca401df60a42eeffc2e7699b357ba6",
+        downloadUrl = "https://huggingface.co/Masterx/parakeet-tdt-0.6b-ultra-onnx/resolve/main/encoder-model.int8.onnx"
+    )
+    private val PARAKEET_ONNX_Q4F16_ENCODER = ModelFileArtifact(
+        relativePath = "onnx_q4f16_encoder.onnx",
+        sizeBytes = 625_935_790L,
+        sha256 = "7e53c1b7babcac3bd52fbc305447ca7516892bac5ce6fbc2e538c7f83b6f5467",
+        downloadUrl = "https://huggingface.co/sandovs/parakeet-tdt-0.6b-v3-ultra-onnx-q4/resolve/main/U-q4f16/encoder-model.fp16.onnx"
+    )
+    private val PARAKEET_ONNX_Q4F16_DECODER = ModelFileArtifact(
+        relativePath = "onnx_q4f16_decoder.onnx",
+        sizeBytes = 49_400_246L,
+        sha256 = "14881c5fbc216e12563716932d1b2b6f4bb6db1c5303a94a6007907c6ad34f74",
+        downloadUrl = "https://huggingface.co/sandovs/parakeet-tdt-0.6b-v3-ultra-onnx-q4/resolve/main/U-q4f16/decoder_joint-model.fp16.onnx"
+    )
+    private val PARAKEET_ONNX_FP16_ENCODER = ModelFileArtifact(
+        relativePath = "onnx_fp16_encoder.onnx",
+        sizeBytes = 1_239_245_869L,
+        sha256 = "f1da16b46daeb9b5430e2fb5743efb42f49998d2e45cfd48fcf4f2965e45dd4d",
+        downloadUrl = "https://huggingface.co/Masterx/parakeet-tdt-0.6b-ultra-onnx/resolve/main/encoder-model.fp16.onnx"
+    )
+    private val PARAKEET_ONNX_FP16_DECODER = ModelFileArtifact(
+        relativePath = "onnx_fp16_decoder.onnx",
+        sizeBytes = 36_268_312L,
+        sha256 = "e2d0d174a2ca425aaf3a4161bd43c9487e4060e74c88dac2771913238876111d",
+        downloadUrl = "https://huggingface.co/Masterx/parakeet-tdt-0.6b-ultra-onnx/resolve/main/decoder_joint-model.fp16.onnx"
+    )
+    private val PARAKEET_ONNX_FP32_ENCODER_GRAPH = ModelFileArtifact(
+        relativePath = "encoder-model.onnx",
+        sizeBytes = 41_770_866L,
+        sha256 = "98a74b21b4cc0017c1e7030319a4a96f4a9506e50f0708f3a516d02a77c96bb1",
+        downloadUrl = "https://huggingface.co/Masterx/parakeet-tdt-0.6b-ultra-onnx/resolve/main/encoder-model.onnx"
+    )
+    private val PARAKEET_ONNX_FP32_ENCODER_DATA = ModelFileArtifact(
+        relativePath = "encoder-model.onnx.data",
+        sizeBytes = 2_435_420_160L,
+        sha256 = "1209bc92c87a2f596767ae080aec04702d94a2a41eaba4cee5a89f69a9c22c12",
+        downloadUrl = "https://huggingface.co/Masterx/parakeet-tdt-0.6b-ultra-onnx/resolve/main/encoder-model.onnx.data"
+    )
+    private val PARAKEET_ONNX_FP32_DECODER = ModelFileArtifact(
+        relativePath = "decoder_joint-model.onnx",
+        sizeBytes = 72_520_893L,
+        sha256 = "87cdaae0a1102f6be1cb2bb45d6a7d4d914b23b764d5fba704a82960f988f958",
+        downloadUrl = "https://huggingface.co/Masterx/parakeet-tdt-0.6b-ultra-onnx/resolve/main/decoder_joint-model.onnx"
+    )
+
+    fun artifactsForParakeetUltra(
+        variant: ParakeetUltraVariant,
+        aotSoc: ParakeetUltraAotSoc? = ParakeetUltraAotSoc.detectCurrentDevice()
+    ): List<ModelFileArtifact> {
+        return when (variant) {
+            ParakeetUltraVariant.LITERT_NPU -> {
+                val encoder = if (aotSoc != null) {
+                    ModelFileArtifact(
+                        relativePath = aotSoc.encoderFileName,
+                        sizeBytes = aotSoc.encoderSizeBytes,
+                        sha256 = aotSoc.encoderSha256,
+                        downloadUrl = aotSoc.encoderDownloadUrl
+                    )
+                } else {
+                    PARAKEET_LITERT_ENCODER_F16
+                }
+                listOf(
+                    encoder,
+                    PARAKEET_LITERT_MEL_30S,
+                    PARAKEET_LITERT_DECODER_I8,
+                    PARAKEET_LITERT_TOKENIZER
+                )
+            }
+            ParakeetUltraVariant.LITERT_FP16 -> listOf(
+                PARAKEET_LITERT_ENCODER_F16,
+                PARAKEET_LITERT_MEL_30S,
+                PARAKEET_LITERT_DECODER_I8,
+                PARAKEET_LITERT_TOKENIZER
+            )
+            ParakeetUltraVariant.LITERT_INT8 -> listOf(
+                PARAKEET_LITERT_ENCODER_I8,
+                PARAKEET_LITERT_MEL_30S,
+                PARAKEET_LITERT_DECODER_I8,
+                PARAKEET_LITERT_TOKENIZER
+            )
+            ParakeetUltraVariant.ONNX_W4A8 -> listOf(
+                PARAKEET_ONNX_W4A8_ENCODER,
+                PARAKEET_ONNX_SHARED_DECODER_I8,
+                PARAKEET_ONNX_PREPROCESSOR,
+                PARAKEET_ONNX_VOCAB
+            )
+            ParakeetUltraVariant.ONNX_INT8 -> listOf(
+                PARAKEET_ONNX_INT8_ENCODER,
+                PARAKEET_ONNX_SHARED_DECODER_I8,
+                PARAKEET_ONNX_PREPROCESSOR,
+                PARAKEET_ONNX_VOCAB
+            )
+            ParakeetUltraVariant.ONNX_Q4F16 -> listOf(
+                PARAKEET_ONNX_Q4F16_ENCODER,
+                PARAKEET_ONNX_Q4F16_DECODER,
+                PARAKEET_ONNX_PREPROCESSOR,
+                PARAKEET_ONNX_VOCAB
+            )
+            ParakeetUltraVariant.ONNX_FP16 -> listOf(
+                PARAKEET_ONNX_FP16_ENCODER,
+                PARAKEET_ONNX_FP16_DECODER,
+                PARAKEET_ONNX_PREPROCESSOR,
+                PARAKEET_ONNX_VOCAB
+            )
+            ParakeetUltraVariant.ONNX_FP32 -> listOf(
+                PARAKEET_ONNX_FP32_ENCODER_GRAPH,
+                PARAKEET_ONNX_FP32_ENCODER_DATA,
+                PARAKEET_ONNX_FP32_DECODER,
+                PARAKEET_ONNX_PREPROCESSOR,
+                PARAKEET_ONNX_VOCAB
+            )
+        }
+    }
+
+    fun parakeetUltraTotalBytes(
+        variant: ParakeetUltraVariant,
+        aotSoc: ParakeetUltraAotSoc? = ParakeetUltraAotSoc.detectCurrentDevice()
+    ): Long {
+        return artifactsForParakeetUltra(variant, aotSoc).sumOf { it.sizeBytes }
+    }
+
     val MODEL_SPECS: Map<DesertAntModel, Pair<String, List<ModelFileArtifact>>> = mapOf(
         DesertAntModel.EAR to (
             "v0.2.0" to listOf(
@@ -301,6 +483,9 @@ object ModelDownloadManager {
             ),
         DesertAntModel.NEMOTRON_3_5_INT8 to (
             "v1.0.0" to artifactsForNemotron(NemotronChunkSize.MS_560)
+            ),
+        DesertAntModel.PARAKEET_ULTRA to (
+            "v1.0.0" to artifactsForParakeetUltra(ParakeetUltraVariant.LITERT_FP16, aotSoc = null)
             )
     )
 
@@ -321,7 +506,8 @@ object ModelDownloadManager {
     private fun resolveArtifacts(
         context: Context,
         model: DesertAntModel,
-        nemotronChunkOverride: NemotronChunkSize? = null
+        nemotronChunkOverride: NemotronChunkSize? = null,
+        parakeetVariantOverride: ParakeetUltraVariant? = null
     ): Pair<String, List<ModelFileArtifact>>? {
         if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
             val chunkSize = nemotronChunkOverride
@@ -329,26 +515,44 @@ object ModelDownloadManager {
                 ?: ModelSettings.load(context).nemotronChunkSize
             return DesertAntModelStorage.modelRevision(model) to artifactsForNemotron(chunkSize)
         }
+        if (model == DesertAntModel.PARAKEET_ULTRA) {
+            val variant = parakeetVariantOverride
+                ?: synchronized(queueLock) { targetParakeetVariant }
+                ?: ModelSettings.load(context).parakeetUltraVariant
+            return DesertAntModelStorage.modelRevision(model) to artifactsForParakeetUltra(variant)
+        }
         return MODEL_SPECS[model]
     }
 
     private fun isModelVerifiedForQueue(context: Context, model: DesertAntModel): Boolean {
-        return if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
-            val chunkSize = synchronized(queueLock) { targetNemotronChunkSize }
-                ?: ModelSettings.load(context).nemotronChunkSize
-            DesertAntModelStorage.isNemotronChunkVerified(context, chunkSize)
-        } else {
-            DesertAntModelStorage.isModelVerified(context, model)
+        return when (model) {
+            DesertAntModel.NEMOTRON_3_5_INT8 -> {
+                val chunkSize = synchronized(queueLock) { targetNemotronChunkSize }
+                    ?: ModelSettings.load(context).nemotronChunkSize
+                DesertAntModelStorage.isNemotronChunkVerified(context, chunkSize)
+            }
+            DesertAntModel.PARAKEET_ULTRA -> {
+                val variant = synchronized(queueLock) { targetParakeetVariant }
+                    ?: ModelSettings.load(context).parakeetUltraVariant
+                DesertAntModelStorage.isParakeetVariantVerified(context, variant)
+            }
+            else -> DesertAntModelStorage.isModelVerified(context, model)
         }
     }
 
     private fun isModelDownloadedForQueue(context: Context, model: DesertAntModel): Boolean {
-        return if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
-            val chunkSize = synchronized(queueLock) { targetNemotronChunkSize }
-                ?: ModelSettings.load(context).nemotronChunkSize
-            DesertAntModelStorage.isNemotronChunkDownloaded(context, chunkSize)
-        } else {
-            DesertAntModelStorage.isModelDownloaded(context, model)
+        return when (model) {
+            DesertAntModel.NEMOTRON_3_5_INT8 -> {
+                val chunkSize = synchronized(queueLock) { targetNemotronChunkSize }
+                    ?: ModelSettings.load(context).nemotronChunkSize
+                DesertAntModelStorage.isNemotronChunkDownloaded(context, chunkSize)
+            }
+            DesertAntModel.PARAKEET_ULTRA -> {
+                val variant = synchronized(queueLock) { targetParakeetVariant }
+                    ?: ModelSettings.load(context).parakeetUltraVariant
+                DesertAntModelStorage.isParakeetVariantDownloaded(context, variant)
+            }
+            else -> DesertAntModelStorage.isModelDownloaded(context, model)
         }
     }
 
@@ -378,8 +582,9 @@ object ModelDownloadManager {
     private val pendingAutoEnable = mutableSetOf<DesertAntModel>()
     private val completionCallbacks = mutableListOf<() -> Unit>()
     private var targetNemotronChunkSize: NemotronChunkSize? = null
+    private var targetParakeetVariant: ParakeetUltraVariant? = null
     @Volatile
-    private var replacingNemotronChunkJob: Boolean = false
+    private var replacingSubvariantJob: Boolean = false
 
     /**
      * Cancels a pending auto-enable request for [model] if the user turns the toggle back off
@@ -390,13 +595,16 @@ object ModelDownloadManager {
             pendingAutoEnable.remove(model)
             if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
                 targetNemotronChunkSize = null
+            } else if (model == DesertAntModel.PARAKEET_ULTRA) {
+                targetParakeetVariant = null
             }
             pendingAutoEnable.toSet()
         }
         updateState {
             copy(
                 pendingAutoEnableModels = snapshotPending,
-                pendingNemotronChunkSize = if (model == DesertAntModel.NEMOTRON_3_5_INT8) null else pendingNemotronChunkSize
+                pendingNemotronChunkSize = if (model == DesertAntModel.NEMOTRON_3_5_INT8) null else pendingNemotronChunkSize,
+                pendingParakeetVariant = if (model == DesertAntModel.PARAKEET_ULTRA) null else pendingParakeetVariant
             )
         }
     }
@@ -416,10 +624,11 @@ object ModelDownloadManager {
     }
 
     private fun autoEnableModelIfRequested(context: Context, model: DesertAntModel) {
-        val (shouldEnable, nemotronChunk) = synchronized(queueLock) {
+        val (shouldEnable, nemotronChunk, parakeetVariant) = synchronized(queueLock) {
             val enable = pendingAutoEnable.remove(model)
             val chunk = if (model == DesertAntModel.NEMOTRON_3_5_INT8) targetNemotronChunkSize else null
-            enable to chunk
+            val variant = if (model == DesertAntModel.PARAKEET_ULTRA) targetParakeetVariant else null
+            Triple(enable, chunk, variant)
         }
         if (shouldEnable && isModelDownloadedForQueue(context, model)) {
             val current = ModelSettings.load(context)
@@ -428,7 +637,13 @@ object ModelDownloadManager {
                 model == DesertAntModel.PUNCT -> current.copy(punctEnabled = true)
                 model == DesertAntModel.NEMOTRON_3_5_INT8 -> current.copy(
                     nemotronLiveModeEnabled = true,
+                    parakeetUltraModeEnabled = false,
                     nemotronChunkSize = nemotronChunk ?: current.nemotronChunkSize
+                )
+                model == DesertAntModel.PARAKEET_ULTRA -> current.copy(
+                    parakeetUltraModeEnabled = true,
+                    nemotronLiveModeEnabled = false,
+                    parakeetUltraVariant = parakeetVariant ?: current.parakeetUltraVariant
                 )
                 model.isLlmModel -> {
                     val llmChoice = LlmModelChoice.fromDesertAntModel(model) ?: current.selectedLlmModel
@@ -449,20 +664,23 @@ object ModelDownloadManager {
                 ModelSettings.save(context, updated)
             }
         }
-        val (remainingPending, remainingNemotronChunk) = synchronized(queueLock) {
+        val (remainingPending, remainingNemotronChunk, remainingParakeetVariant) = synchronized(queueLock) {
             if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
                 targetNemotronChunkSize = null
+            } else if (model == DesertAntModel.PARAKEET_ULTRA) {
+                targetParakeetVariant = null
             }
-            pendingAutoEnable.toSet() to if (DesertAntModel.NEMOTRON_3_5_INT8 in pendingAutoEnable) {
-                targetNemotronChunkSize
-            } else {
-                null
-            }
+            Triple(
+                pendingAutoEnable.toSet(),
+                if (DesertAntModel.NEMOTRON_3_5_INT8 in pendingAutoEnable) targetNemotronChunkSize else null,
+                if (DesertAntModel.PARAKEET_ULTRA in pendingAutoEnable) targetParakeetVariant else null
+            )
         }
         updateState {
             copy(
                 pendingAutoEnableModels = remainingPending,
-                pendingNemotronChunkSize = remainingNemotronChunk
+                pendingNemotronChunkSize = remainingNemotronChunk,
+                pendingParakeetVariant = remainingParakeetVariant
             )
         }
     }
@@ -485,7 +703,7 @@ object ModelDownloadManager {
             previousChunk != chunkSize
         var jobToCancel: Job? = null
         if (isSwitchingActiveChunk) {
-            replacingNemotronChunkJob = true
+            replacingSubvariantJob = true
             jobToCancel = activeJob
             activeJob = null
         }
@@ -499,6 +717,41 @@ object ModelDownloadManager {
             onAllCompleted = onAllCompleted,
             replacedJob = jobToCancel,
             forcedNemotronChunk = chunkSize
+        )
+    }
+
+    /**
+     * Starts or resumes downloading a specific [variant] of Parakeet Ultra (`LiteRT` or `ONNX`),
+     * skipping already-verified shared files cleanly.
+     */
+    @Synchronized
+    fun startParakeetUltraVariantQueue(
+        context: Context,
+        variant: ParakeetUltraVariant,
+        autoEnableOnComplete: Boolean = true,
+        onAllCompleted: (() -> Unit)? = null
+    ) {
+        val previousVariant = synchronized(queueLock) { targetParakeetVariant }
+        val isSwitchingActiveVariant = (_sessionState.value.isRunning || _sessionState.value.isPaused) &&
+            _sessionState.value.activeModel == DesertAntModel.PARAKEET_ULTRA &&
+            previousVariant != null &&
+            previousVariant != variant
+        var jobToCancel: Job? = null
+        if (isSwitchingActiveVariant) {
+            replacingSubvariantJob = true
+            jobToCancel = activeJob
+            activeJob = null
+        }
+        synchronized(queueLock) {
+            targetParakeetVariant = variant
+        }
+        startQueueInternal(
+            context = context,
+            models = listOf(DesertAntModel.PARAKEET_ULTRA),
+            autoEnableOnComplete = autoEnableOnComplete,
+            onAllCompleted = onAllCompleted,
+            replacedJob = jobToCancel,
+            forcedParakeetVariant = variant
         )
     }
 
@@ -520,7 +773,8 @@ object ModelDownloadManager {
             autoEnableOnComplete = autoEnableOnComplete,
             onAllCompleted = onAllCompleted,
             replacedJob = null,
-            forcedNemotronChunk = null
+            forcedNemotronChunk = null,
+            forcedParakeetVariant = null
         )
     }
 
@@ -531,7 +785,8 @@ object ModelDownloadManager {
         autoEnableOnComplete: Boolean,
         onAllCompleted: (() -> Unit)?,
         replacedJob: Job?,
-        forcedNemotronChunk: NemotronChunkSize?
+        forcedNemotronChunk: NemotronChunkSize? = null,
+        forcedParakeetVariant: ParakeetUltraVariant? = null
     ) {
         val appContext = context.applicationContext
         val requested = models.distinct()
@@ -542,6 +797,11 @@ object ModelDownloadManager {
                 targetNemotronChunkSize = forcedNemotronChunk
             } else if (DesertAntModel.NEMOTRON_3_5_INT8 in requested && targetNemotronChunkSize == null) {
                 targetNemotronChunkSize = ModelSettings.load(appContext).nemotronChunkSize
+            }
+            if (forcedParakeetVariant != null) {
+                targetParakeetVariant = forcedParakeetVariant
+            } else if (DesertAntModel.PARAKEET_ULTRA in requested && targetParakeetVariant == null) {
+                targetParakeetVariant = ModelSettings.load(appContext).parakeetUltraVariant
             }
             if (autoEnableOnComplete) {
                 for (m in requested) {
@@ -574,6 +834,7 @@ object ModelDownloadManager {
                 val newTotalBytes = snapshotQueue.sumOf { modelTotalBytes(appContext, it) }.coerceAtLeast(1L)
                 val newDoneBytes = computeQueueDownloadedBytes(appContext, snapshotQueue)
                 val activeChunkSnap = targetNemotronChunkSize
+                val activeParakeetSnap = targetParakeetVariant
                 updateState {
                     copy(
                         totalModelsInQueue = snapshotQueue.size,
@@ -582,7 +843,9 @@ object ModelDownloadManager {
                         modelStatuses = currentStatuses.toMap(),
                         pendingAutoEnableModels = snapshotPending,
                         activeNemotronChunkSize = if (DesertAntModel.NEMOTRON_3_5_INT8 in snapshotQueue) activeChunkSnap else activeNemotronChunkSize,
-                        pendingNemotronChunkSize = if (DesertAntModel.NEMOTRON_3_5_INT8 in snapshotPending) activeChunkSnap else pendingNemotronChunkSize
+                        pendingNemotronChunkSize = if (DesertAntModel.NEMOTRON_3_5_INT8 in snapshotPending) activeChunkSnap else pendingNemotronChunkSize,
+                        activeParakeetVariant = if (DesertAntModel.PARAKEET_ULTRA in snapshotQueue) activeParakeetSnap else activeParakeetVariant,
+                        pendingParakeetVariant = if (DesertAntModel.PARAKEET_ULTRA in snapshotPending) activeParakeetSnap else pendingParakeetVariant
                     )
                 }
                 return
@@ -592,8 +855,13 @@ object ModelDownloadManager {
             activeQueue.addAll(requested)
         }
 
-        val (initialQueueSnapshot, initialPendingSnapshot, activeChunkSnapshot) = synchronized(queueLock) {
-            Triple(activeQueue.toList(), pendingAutoEnable.toSet(), targetNemotronChunkSize)
+        val (initialQueueSnapshot, initialPendingSnapshot, activeChunkSnapshot, activeParakeetSnapshot) = synchronized(queueLock) {
+            InitialQueueSnapshot(
+                queue = activeQueue.toList(),
+                pending = pendingAutoEnable.toSet(),
+                nemotronChunk = targetNemotronChunkSize,
+                parakeetVariant = targetParakeetVariant
+            )
         }
         val initialStatuses = initialQueueSnapshot.associateWith { model ->
             if (isModelVerifiedForQueue(appContext, model)) {
@@ -618,7 +886,9 @@ object ModelDownloadManager {
             modelStatuses = initialStatuses.toMap(),
             pendingAutoEnableModels = initialPendingSnapshot,
             activeNemotronChunkSize = activeChunkSnapshot.takeIf { DesertAntModel.NEMOTRON_3_5_INT8 in initialQueueSnapshot },
-            pendingNemotronChunkSize = activeChunkSnapshot.takeIf { DesertAntModel.NEMOTRON_3_5_INT8 in initialPendingSnapshot }
+            pendingNemotronChunkSize = activeChunkSnapshot.takeIf { DesertAntModel.NEMOTRON_3_5_INT8 in initialPendingSnapshot },
+            activeParakeetVariant = activeParakeetSnapshot.takeIf { DesertAntModel.PARAKEET_ULTRA in initialQueueSnapshot },
+            pendingParakeetVariant = activeParakeetSnapshot.takeIf { DesertAntModel.PARAKEET_ULTRA in initialPendingSnapshot }
         )
 
         ModelDownloadService.start(appContext)
@@ -626,7 +896,7 @@ object ModelDownloadManager {
         activeJob = scope.launch {
             if (replacedJob != null) {
                 runCatching { replacedJob.cancelAndJoin() }
-                replacingNemotronChunkJob = false
+                replacingSubvariantJob = false
             }
             val speedTracker = RollingSpeedTracker()
             try {
@@ -705,6 +975,7 @@ object ModelDownloadManager {
 
                 synchronized(queueLock) {
                     targetNemotronChunkSize = null
+                    targetParakeetVariant = null
                 }
                 updateState {
                     copy(
@@ -718,7 +989,9 @@ object ModelDownloadManager {
                         modelStatuses = initialStatuses.toMap(),
                         pendingAutoEnableModels = synchronized(queueLock) { pendingAutoEnable.toSet() },
                         activeNemotronChunkSize = null,
-                        pendingNemotronChunkSize = null
+                        pendingNemotronChunkSize = null,
+                        activeParakeetVariant = null,
+                        pendingParakeetVariant = null
                     )
                 }
                 val callbacksToRun = synchronized(queueLock) {
@@ -737,8 +1010,8 @@ object ModelDownloadManager {
             } catch (ce: CancellationException) {
                 val cancelledForDeletion = cancellingForDeletionModel
                 cancellingForDeletionModel = null
-                if (replacingNemotronChunkJob) {
-                    // Replaced by another Nemotron chunk selection; the new job owns sessionState.
+                if (replacingSubvariantJob) {
+                    // Replaced by another subvariant/chunk selection; the new job owns sessionState.
                     throw ce
                 }
                 if (cancelledForDeletion != null) {
@@ -754,7 +1027,9 @@ object ModelDownloadManager {
                             errorMessage = null,
                             modelStatuses = cleanedStatuses,
                             activeNemotronChunkSize = null,
-                            pendingNemotronChunkSize = null
+                            pendingNemotronChunkSize = null,
+                            activeParakeetVariant = null,
+                            pendingParakeetVariant = null
                         )
                     }
                 } else {
@@ -794,7 +1069,7 @@ object ModelDownloadManager {
                     )
                 }
             } finally {
-                if (!replacingNemotronChunkJob) {
+                if (!replacingSubvariantJob) {
                     ModelDownloadService.stop(appContext)
                 }
             }
@@ -822,6 +1097,8 @@ object ModelDownloadManager {
             activeQueue.remove(model)
             if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
                 targetNemotronChunkSize = null
+            } else if (model == DesertAntModel.PARAKEET_ULTRA) {
+                targetParakeetVariant = null
             }
             pendingAutoEnable.toSet() to activeQueue.size
         }
@@ -844,6 +1121,8 @@ object ModelDownloadManager {
                 pendingAutoEnableModels = updatedQueue.first,
                 activeNemotronChunkSize = if (model == DesertAntModel.NEMOTRON_3_5_INT8) null else activeNemotronChunkSize,
                 pendingNemotronChunkSize = if (model == DesertAntModel.NEMOTRON_3_5_INT8) null else pendingNemotronChunkSize,
+                activeParakeetVariant = if (model == DesertAntModel.PARAKEET_ULTRA) null else activeParakeetVariant,
+                pendingParakeetVariant = if (model == DesertAntModel.PARAKEET_ULTRA) null else pendingParakeetVariant,
                 modelStatuses = cleanedStatuses
             )
         }
@@ -1293,6 +1572,13 @@ object ModelDownloadManager {
     private fun computeQueueDownloadedBytes(context: Context, queue: List<DesertAntModel>): Long {
         return queue.sumOf { getCachedOrPartialBytes(context, it) }
     }
+
+    private data class InitialQueueSnapshot(
+        val queue: List<DesertAntModel>,
+        val pending: Set<DesertAntModel>,
+        val nemotronChunk: NemotronChunkSize?,
+        val parakeetVariant: ParakeetUltraVariant?
+    )
 
     private inline fun updateState(transform: DownloadSessionState.() -> DownloadSessionState) {
         _sessionState.value = _sessionState.value.transform()

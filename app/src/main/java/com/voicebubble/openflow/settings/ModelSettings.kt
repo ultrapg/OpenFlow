@@ -20,6 +20,8 @@ import ai.desertant.ear.Ear
 import ai.desertant.voz.Voz
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
+import com.voicebubble.openflow.core.speech.NpuHardwareManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -105,10 +107,224 @@ enum class DesertAntModel(
         isRequired = false,
         isExperimental = true,
         isLlmModel = false
+    ),
+    PARAKEET_ULTRA(
+        id = "parakeet_ultra",
+        shortLabel = "Parakeet Ultra",
+        displayName = "Parakeet Ultra 0.6B",
+        roleSummary = "Post-trained Parakeet TDT · 25 EU languages · NPU & ONNX",
+        sizeMb = 1207,
+        expectedBytes = 1_265_755_508L,
+        isRequired = false,
+        isExperimental = false,
+        isLlmModel = false
     );
 
     val sizeGbLabel: String
         get() = String.format(Locale.US, "%.2f GB", expectedBytes.toDouble() / (1024.0 * 1024.0 * 1024.0))
+}
+
+enum class ParakeetUltraRuntime {
+    LITERT,
+    ONNX
+}
+
+/**
+ * Ahead-of-time compiled float16 LiteRT encoders from `timmyboy26/parakeet-ultra-LiteRT-NPU`
+ * targeting flagship Qualcomm Snapdragon, MediaTek Dimensity, and Google Tensor NPUs.
+ */
+enum class ParakeetUltraAotSoc(
+    val socTag: String,
+    val chipDisplayName: String,
+    val encoderSizeBytes: Long,
+    val encoderSha256: String
+) {
+    QUALCOMM_SM8550(
+        socTag = "Qualcomm_SM8550",
+        chipDisplayName = "Snapdragon 8 Gen 2",
+        encoderSizeBytes = 1_246_028_096L,
+        encoderSha256 = "b5db5b4e5ff014c9d6227ec21bb742421e04733259809cb2c8a351e46c12da37"
+    ),
+    QUALCOMM_SM8650(
+        socTag = "Qualcomm_SM8650",
+        chipDisplayName = "Snapdragon 8 Gen 3",
+        encoderSizeBytes = 1_246_269_760L,
+        encoderSha256 = "d0dcbd9196bb9a677b48816ef7d29ad7bb3470c7785a3391e60b0e89416fc1be"
+    ),
+    QUALCOMM_SM8750(
+        socTag = "Qualcomm_SM8750",
+        chipDisplayName = "Snapdragon 8 Elite",
+        encoderSizeBytes = 1_246_540_096L,
+        encoderSha256 = "d78068bd6f530bf0f090fa88e24d66e8f0c1e4564ebe18bbee922a4e55f7dc87"
+    ),
+    QUALCOMM_SM8850(
+        socTag = "Qualcomm_SM8850",
+        chipDisplayName = "Snapdragon 8 Elite Gen 5",
+        encoderSizeBytes = 1_243_877_696L,
+        encoderSha256 = "0f78fbfd8471b12bb19dafb82e2320107d853067befba86e941f3908a453454c"
+    ),
+    MEDIATEK_MT6991(
+        socTag = "MediaTek_MT6991",
+        chipDisplayName = "Dimensity 9400",
+        encoderSizeBytes = 1_210_382_796L,
+        encoderSha256 = "4b822e33160aa3a2faf06cc187100760c2c2c2b6ba1a789856adc247564438e4"
+    ),
+    MEDIATEK_MT6993(
+        socTag = "MediaTek_MT6993",
+        chipDisplayName = "Dimensity 9500",
+        encoderSizeBytes = 1_211_953_168L,
+        encoderSha256 = "7acd52d8a80358cc9f58a25289d815c8c05e1e185d474f11a2fc196c141b0bdf"
+    ),
+    GOOGLE_TENSOR_G5(
+        socTag = "Google_Tensor_G5",
+        chipDisplayName = "Google Tensor G5",
+        encoderSizeBytes = 1_212_718_176L,
+        encoderSha256 = "d49e05b0b6d2f695a2ef4bd401c81c2e8e0377419569a2c79fdd5522ef1aa326"
+    ),
+    GOOGLE_TENSOR_G6(
+        socTag = "Google_Tensor_G6",
+        chipDisplayName = "Google Tensor G6",
+        encoderSizeBytes = 1_213_787_936L,
+        encoderSha256 = "2037e32893654fb29c388eb3cced3689cdcc95da3ab8241d3c19fa8919a409ea"
+    );
+
+    val encoderFileName: String
+        get() = "parakeet_ultra_encoder_30s_f16_${socTag}.tflite"
+
+    val encoderDownloadUrl: String
+        get() = "https://huggingface.co/timmyboy26/parakeet-ultra-LiteRT-NPU/resolve/main/$encoderFileName"
+
+    companion object {
+        fun detect(socSignature: String, sdkInt: Int): ParakeetUltraAotSoc? {
+            val norm = socSignature.lowercase(Locale.ROOT)
+            return when {
+                norm.contains("sm8850") || Regex("\\bcanoe\\b").containsMatchIn(norm) || norm.contains("8 elite gen 5") ->
+                    QUALCOMM_SM8850
+                norm.contains("sm8750") || Regex("\\bsun\\b").containsMatchIn(norm) || norm.contains("8 elite") ->
+                    QUALCOMM_SM8750
+                norm.contains("sm8650") || Regex("\\bpineapple\\b").containsMatchIn(norm) || norm.contains("8 gen 3") ->
+                    QUALCOMM_SM8650
+                norm.contains("sm8550") || Regex("\\bkalama\\b").containsMatchIn(norm) || norm.contains("8 gen 2") ->
+                    QUALCOMM_SM8550
+                norm.contains("mt6993") || Regex("\\b9500\\b").containsMatchIn(norm) ->
+                    MEDIATEK_MT6993
+                norm.contains("mt6991") || Regex("\\b9400\\b").containsMatchIn(norm) ->
+                    MEDIATEK_MT6991
+                Regex("\\bmalibu\\b").containsMatchIn(norm) || norm.contains("tensor g6") || Regex("\\bg6\\b").containsMatchIn(norm) ->
+                    GOOGLE_TENSOR_G6
+                Regex("\\blaguna\\b").containsMatchIn(norm) || norm.contains("tensor g5") || Regex("\\bg5\\b").containsMatchIn(norm) ->
+                    if (sdkInt >= 37) GOOGLE_TENSOR_G5 else null
+                else -> null
+            }
+        }
+
+        fun detectCurrentDevice(): ParakeetUltraAotSoc? {
+            return runCatching {
+                val profile = NpuHardwareManager.detectHardwareProfile()
+                detect(profile.socModel, Build.VERSION.SDK_INT)
+            }.getOrNull()
+        }
+    }
+}
+
+/**
+ * Selectable runtimes and quantizations for `moondream/parakeet-ultra`:
+ * - LiteRT (`NPU` AOT/JIT FP16, portable `GPU/F16`, and CPU `LRT I8`)
+ * - ONNX Runtime (`W4A8` 4-bit MatMulNBits, `INT8`, `Q4F16`, `FP16`, `FP32`)
+ */
+enum class ParakeetUltraVariant(
+    val id: String,
+    val shortLabel: String,
+    val displayLabel: String,
+    val runtime: ParakeetUltraRuntime,
+    val estimatedSizeMb: Int,
+    val approxSizeLabel: String,
+    val summary: String
+) {
+    LITERT_NPU(
+        id = "litert_npu",
+        shortLabel = "NPU",
+        displayLabel = "LiteRT NPU (FP16)",
+        runtime = ParakeetUltraRuntime.LITERT,
+        estimatedSizeMb = 1207,
+        approxSizeLabel = "~1.18 GB",
+        summary = "Fastest · AOT/JIT NPU FP16 (up to 115×)"
+    ),
+    LITERT_FP16(
+        id = "litert_fp16",
+        shortLabel = "GPU/F16",
+        displayLabel = "LiteRT FP16 (GPU/CPU)",
+        runtime = ParakeetUltraRuntime.LITERT,
+        estimatedSizeMb = 1207,
+        approxSizeLabel = "~1.18 GB",
+        summary = "Portable FP16 on GPU OpenCL or CPU"
+    ),
+    LITERT_INT8(
+        id = "litert_int8",
+        shortLabel = "LRT I8",
+        displayLabel = "LiteRT INT8 (CPU)",
+        runtime = ParakeetUltraRuntime.LITERT,
+        estimatedSizeMb = 656,
+        approxSizeLabel = "~656 MB",
+        summary = "Fast LiteRT INT8 on CPU (up to 34×)"
+    ),
+    ONNX_W4A8(
+        id = "onnx_w4a8",
+        shortLabel = "W4A8",
+        displayLabel = "ONNX W4A8 (4-bit)",
+        runtime = ParakeetUltraRuntime.ONNX,
+        estimatedSizeMb = 384,
+        approxSizeLabel = "~384 MB",
+        summary = "Smallest download · 4-bit MatMulNBits"
+    ),
+    ONNX_INT8(
+        id = "onnx_int8",
+        shortLabel = "INT8",
+        displayLabel = "ONNX INT8",
+        runtime = ParakeetUltraRuntime.ONNX,
+        estimatedSizeMb = 640,
+        approxSizeLabel = "~640 MB",
+        summary = "Balanced CPU ONNX · dynamic QUInt8"
+    ),
+    ONNX_Q4F16(
+        id = "onnx_q4f16",
+        shortLabel = "Q4F16",
+        displayLabel = "ONNX Q4F16",
+        runtime = ParakeetUltraRuntime.ONNX,
+        estimatedSizeMb = 644,
+        approxSizeLabel = "~644 MB",
+        summary = "Hybrid 4-bit + FP16 ONNX"
+    ),
+    ONNX_FP16(
+        id = "onnx_fp16",
+        shortLabel = "FP16",
+        displayLabel = "ONNX FP16",
+        runtime = ParakeetUltraRuntime.ONNX,
+        estimatedSizeMb = 1217,
+        approxSizeLabel = "~1.19 GB",
+        summary = "High accuracy FP16 weights, FP32 I/O"
+    ),
+    ONNX_FP32(
+        id = "onnx_fp32",
+        shortLabel = "FP32",
+        displayLabel = "ONNX FP32",
+        runtime = ParakeetUltraRuntime.ONNX,
+        estimatedSizeMb = 2432,
+        approxSizeLabel = "~2.38 GB",
+        summary = "Full FP32 reference precision (high RAM)"
+    );
+
+    companion object {
+        val litertEntries: List<ParakeetUltraVariant>
+            get() = entries.filter { it.runtime == ParakeetUltraRuntime.LITERT }
+
+        val onnxEntries: List<ParakeetUltraVariant>
+            get() = entries.filter { it.runtime == ParakeetUltraRuntime.ONNX }
+
+        fun fromId(id: String?): ParakeetUltraVariant {
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: LITERT_NPU
+        }
+    }
 }
 
 /**
@@ -626,7 +842,9 @@ data class ModelSettings(
     val nemotronLiveModeEnabled: Boolean = false,
     val nemotronChunkSize: NemotronChunkSize = NemotronChunkSize.MS_560,
     val nemotronAutoLanguage: Boolean = true,
-    val nemotronLivePreviewInBubble: Boolean = false
+    val nemotronLivePreviewInBubble: Boolean = false,
+    val parakeetUltraModeEnabled: Boolean = false,
+    val parakeetUltraVariant: ParakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU
 ) {
     /**
      * `Voz` is the core STT engine (on-device unless [isRemoteVozActive] is true) and cannot be disabled.
@@ -732,19 +950,25 @@ data class ModelSettings(
      * (`0 MB` extra for cloud APIs).
      */
     val activeDiskFootprintMb: Int
-        get() = if (nemotronLiveModeEnabled) {
-            DesertAntModel.NEMOTRON_3_5_INT8.sizeMb +
-                (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
-        } else {
-            (if (isRemoteVozActive) 0 else DesertAntModel.VOZ.sizeMb) +
-                (if (earEnabled && !isRemoteEarActive) DesertAntModel.EAR.sizeMb else 0) +
-                (if (punctEnabled) DesertAntModel.PUNCT.sizeMb else 0) +
-                (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
+        get() = when {
+            nemotronLiveModeEnabled ->
+                DesertAntModel.NEMOTRON_3_5_INT8.sizeMb +
+                    (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
+            parakeetUltraModeEnabled ->
+                parakeetUltraVariant.estimatedSizeMb +
+                    (if (punctEnabled) DesertAntModel.PUNCT.sizeMb else 0) +
+                    (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
+            else ->
+                (if (isRemoteVozActive) 0 else DesertAntModel.VOZ.sizeMb) +
+                    (if (earEnabled && !isRemoteEarActive) DesertAntModel.EAR.sizeMb else 0) +
+                    (if (punctEnabled) DesertAntModel.PUNCT.sizeMb else 0) +
+                    (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
         }
 
     /**
      * Estimated peak app RAM in MB based on models that can ever co-reside in RAM:
      * - Nemotron Live Mode (CPU-only ONNX INT8, solo): 850 MB (+ local LLM when co-resident/staged)
+     * - Parakeet Ultra (0.6B NPU / LiteRT / ONNX): scaled by quantization + optional `Punct` or local LLM
      * - Local `Voz` (1,187 MB weights + runtime buffers): 1,400 MB (0 MB when [isRemoteVozActive])
      * - Local `Ear` (10 MB weights + runtime buffers): +50 MB (0 MB when [isRemoteEarActive])
      * - Text cleanup stage (strictly mutually exclusive in RAM — `Punct` is never loaded alongside an active LLM):
@@ -753,44 +977,58 @@ data class ModelSettings(
      *   - `Punct` (+120 MB) when AI post-processing is disabled.
      */
     val estimatedPeakRamMb: Int
-        get() = if (nemotronLiveModeEnabled) {
-            850 + (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
-        } else {
-            (if (isRemoteVozActive) 0 else 1400) +
-                (if (earEnabled && !isRemoteEarActive) 50 else 0) +
-                when {
-                    isLocalLlmEnabled -> selectedLlmModel.estimatedIncrementalRamMb
-                    isOpenAiApiEnabled -> 0
-                    punctEnabled -> 120
-                    else -> 0
-                }
+        get() = when {
+            nemotronLiveModeEnabled ->
+                850 + (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
+            parakeetUltraModeEnabled ->
+                parakeetUltraVariant.estimatedSizeMb + 200 +
+                    when {
+                        isLocalLlmEnabled -> selectedLlmModel.estimatedIncrementalRamMb
+                        isOpenAiApiEnabled -> 0
+                        punctEnabled -> 120
+                        else -> 0
+                    }
+            else ->
+                (if (isRemoteVozActive) 0 else 1400) +
+                    (if (earEnabled && !isRemoteEarActive) 50 else 0) +
+                    when {
+                        isLocalLlmEnabled -> selectedLlmModel.estimatedIncrementalRamMb
+                        isOpenAiApiEnabled -> 0
+                        punctEnabled -> 120
+                        else -> 0
+                    }
         }
 
-    fun isModelEnabled(model: DesertAntModel): Boolean = if (nemotronLiveModeEnabled) {
-        model == DesertAntModel.NEMOTRON_3_5_INT8 ||
-            (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
-    } else {
-        when (model) {
+    fun isModelEnabled(model: DesertAntModel): Boolean = when {
+        nemotronLiveModeEnabled ->
+            model == DesertAntModel.NEMOTRON_3_5_INT8 ||
+                (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
+        parakeetUltraModeEnabled ->
+            model == DesertAntModel.PARAKEET_ULTRA ||
+                model == DesertAntModel.PUNCT && punctEnabled ||
+                (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
+        else -> when (model) {
             DesertAntModel.VOZ -> !isRemoteVozActive
             DesertAntModel.EAR -> earEnabled && !isRemoteEarActive
             DesertAntModel.PUNCT -> punctEnabled
             DesertAntModel.GEMMA_4_E2B -> isLocalLlmEnabled && model == selectedLlmModel.desertAntModel
-            DesertAntModel.NEMOTRON_3_5_INT8 -> false
+            DesertAntModel.NEMOTRON_3_5_INT8,
+            DesertAntModel.PARAKEET_ULTRA -> false
         }
     }
 
     /**
-     * `true` when [model] is currently required locally (`Voz` when Remote Voz API and Nemotron Live Mode are not active).
-     * When Remote Voz API or Nemotron Live Mode is active, local `Voz` is no longer required and can be
-     * deleted cleanly to reclaim 1.18 GB.
+     * `true` when [model] is currently required locally (`Voz` when Remote Voz API, Nemotron Live Mode,
+     * and Parakeet Ultra Mode are not active). When another STT backend is active, local `Voz` is no longer
+     * required and can be deleted cleanly to reclaim 1.18 GB.
      */
     fun isModelLocallyRequired(model: DesertAntModel): Boolean =
-        model == DesertAntModel.VOZ && !isRemoteVozActive && !nemotronLiveModeEnabled
+        model == DesertAntModel.VOZ && !isRemoteVozActive && !nemotronLiveModeEnabled && !parakeetUltraModeEnabled
 
     /**
      * `true` when any cached files for [model] can safely be deleted without breaking the active
-     * configuration (including local `Voz` when Remote Voz API or Nemotron Live Mode is active, bypassed `Punct` when AI
-     * post-processing handles formatting, or any disabled/inactive model).
+     * configuration (including local `Voz` when Remote Voz API, Nemotron Live Mode, or Parakeet Ultra is active,
+     * bypassed `Punct` when AI post-processing handles formatting, or any disabled/inactive model).
      */
     fun canDeleteModel(model: DesertAntModel): Boolean = when {
         isModelLocallyRequired(model) -> false
@@ -805,16 +1043,42 @@ data class ModelSettings(
     fun canDeleteNemotronChunk(chunkSize: NemotronChunkSize): Boolean =
         !nemotronLiveModeEnabled || nemotronChunkSize != chunkSize
 
+    /**
+     * `true` when the individual Parakeet Ultra runtime/quantization [variant] can be deleted cleanly
+     * without removing the currently active Parakeet Ultra variant (including protecting generic FP16
+     * when `LITERT_NPU` runs via JIT fallback without a precompiled AOT binary).
+     */
+    fun canDeleteParakeetVariant(
+        variant: ParakeetUltraVariant,
+        aotSoc: ParakeetUltraAotSoc? = ParakeetUltraAotSoc.detectCurrentDevice()
+    ): Boolean {
+        if (!parakeetUltraModeEnabled) return true
+        if (parakeetUltraVariant == variant) return false
+        if (aotSoc == null &&
+            setOf(variant, parakeetUltraVariant) == setOf(
+                ParakeetUltraVariant.LITERT_NPU,
+                ParakeetUltraVariant.LITERT_FP16
+            )
+        ) {
+            return false
+        }
+        return true
+    }
+
     val autoUnloadSummary: String
         get() = autoUnloadSummary(modelAutoUnloadMinutes)
 
-    fun enabledModels(): List<DesertAntModel> = if (nemotronLiveModeEnabled) {
-        buildList {
+    fun enabledModels(): List<DesertAntModel> = when {
+        nemotronLiveModeEnabled -> buildList {
             add(DesertAntModel.NEMOTRON_3_5_INT8)
             if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
         }
-    } else {
-        buildList {
+        parakeetUltraModeEnabled -> buildList {
+            add(DesertAntModel.PARAKEET_ULTRA)
+            if (punctEnabled) add(DesertAntModel.PUNCT)
+            if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
+        }
+        else -> buildList {
             if (!isRemoteVozActive) add(DesertAntModel.VOZ)
             if (earEnabled && !isRemoteEarActive) add(DesertAntModel.EAR)
             if (punctEnabled) add(DesertAntModel.PUNCT)
@@ -827,15 +1091,21 @@ data class ModelSettings(
      * before remote API URLs and keys are filled in, so API-mode selections require zero
      * downloadable local LLM weights.
      */
-    fun plannedLocalModels(): List<DesertAntModel> = if (nemotronLiveModeEnabled) {
-        buildList {
+    fun plannedLocalModels(): List<DesertAntModel> = when {
+        nemotronLiveModeEnabled -> buildList {
             add(DesertAntModel.NEMOTRON_3_5_INT8)
             if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 add(selectedLlmModel.desertAntModel)
             }
         }
-    } else {
-        buildList {
+        parakeetUltraModeEnabled -> buildList {
+            add(DesertAntModel.PARAKEET_ULTRA)
+            if (punctEnabled) add(DesertAntModel.PUNCT)
+            if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                add(selectedLlmModel.desertAntModel)
+            }
+        }
+        else -> buildList {
             if (!remoteVozEnabled) add(DesertAntModel.VOZ)
             if (earEnabled && !remoteEarEnabled) add(DesertAntModel.EAR)
             if (punctEnabled) add(DesertAntModel.PUNCT)
@@ -848,21 +1118,30 @@ data class ModelSettings(
     /**
      * Estimated peak local RAM (MB) matching [plannedLocalModels] before API credentials are entered.
      */
-    fun plannedPeakRamMb(): Int = if (nemotronLiveModeEnabled) {
-        850 + if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
-            selectedLlmModel.estimatedIncrementalRamMb
-        } else {
-            0
-        }
-    } else {
-        (if (!remoteVozEnabled) 1400 else 0) +
-            (if (earEnabled && !remoteEarEnabled) 50 else 0) +
-            when {
-                gemmaEnabled && llmProvider == LlmProviderMode.LOCAL ->
-                    selectedLlmModel.estimatedIncrementalRamMb
-                punctEnabled && !gemmaEnabled -> 120
-                else -> 0
+    fun plannedPeakRamMb(): Int = when {
+        nemotronLiveModeEnabled ->
+            850 + if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                selectedLlmModel.estimatedIncrementalRamMb
+            } else {
+                0
             }
+        parakeetUltraModeEnabled ->
+            parakeetUltraVariant.estimatedSizeMb + 200 +
+                when {
+                    gemmaEnabled && llmProvider == LlmProviderMode.LOCAL ->
+                        selectedLlmModel.estimatedIncrementalRamMb
+                    punctEnabled && !gemmaEnabled -> 120
+                    else -> 0
+                }
+        else ->
+            (if (!remoteVozEnabled) 1400 else 0) +
+                (if (earEnabled && !remoteEarEnabled) 50 else 0) +
+                when {
+                    gemmaEnabled && llmProvider == LlmProviderMode.LOCAL ->
+                        selectedLlmModel.estimatedIncrementalRamMb
+                    punctEnabled && !gemmaEnabled -> 120
+                    else -> 0
+                }
     }
 
     companion object {
@@ -905,6 +1184,8 @@ data class ModelSettings(
         const val KEY_NEMOTRON_CHUNK_SIZE = "nemotron_chunk_size"
         const val KEY_NEMOTRON_AUTO_LANGUAGE = "nemotron_auto_language"
         const val KEY_NEMOTRON_LIVE_PREVIEW_IN_BUBBLE = "nemotron_live_preview_in_bubble"
+        const val KEY_PARAKEET_ULTRA_MODE_ENABLED = "parakeet_ultra_mode_enabled"
+        const val KEY_PARAKEET_ULTRA_VARIANT = "parakeet_ultra_variant"
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 
         const val DEFAULT_MODEL_AUTO_UNLOAD_MINUTES = 5
@@ -1056,6 +1337,9 @@ data class ModelSettings(
                 prefs.getInt(KEY_MODEL_AUTO_UNLOAD_MINUTES, DEFAULT_MODEL_AUTO_UNLOAD_MINUTES)
             )
 
+            val nemotronEnabled = prefs.getBoolean(KEY_NEMOTRON_LIVE_MODE_ENABLED, false)
+            val parakeetEnabled = !nemotronEnabled && prefs.getBoolean(KEY_PARAKEET_ULTRA_MODE_ENABLED, false)
+
             return ModelSettings(
                 earEnabled = prefs.getBoolean(KEY_EAR_ENABLED, true),
                 punctEnabled = prefs.getBoolean(KEY_PUNCT_ENABLED, false),
@@ -1091,12 +1375,16 @@ data class ModelSettings(
                 customVocabulary = vocabList,
                 hardwareAccelerator = accel,
                 modelAutoUnloadMinutes = autoUnloadMinutes,
-                nemotronLiveModeEnabled = prefs.getBoolean(KEY_NEMOTRON_LIVE_MODE_ENABLED, false),
+                nemotronLiveModeEnabled = nemotronEnabled,
                 nemotronChunkSize = NemotronChunkSize.fromId(
                     prefs.getString(KEY_NEMOTRON_CHUNK_SIZE, NemotronChunkSize.MS_560.id)
                 ),
                 nemotronAutoLanguage = prefs.getBoolean(KEY_NEMOTRON_AUTO_LANGUAGE, true),
-                nemotronLivePreviewInBubble = prefs.getBoolean(KEY_NEMOTRON_LIVE_PREVIEW_IN_BUBBLE, false)
+                nemotronLivePreviewInBubble = prefs.getBoolean(KEY_NEMOTRON_LIVE_PREVIEW_IN_BUBBLE, false),
+                parakeetUltraModeEnabled = parakeetEnabled,
+                parakeetUltraVariant = ParakeetUltraVariant.fromId(
+                    prefs.getString(KEY_PARAKEET_ULTRA_VARIANT, ParakeetUltraVariant.LITERT_NPU.id)
+                )
             )
         }
 
@@ -1155,6 +1443,8 @@ data class ModelSettings(
                 .putString(KEY_NEMOTRON_CHUNK_SIZE, settings.nemotronChunkSize.id)
                 .putBoolean(KEY_NEMOTRON_AUTO_LANGUAGE, settings.nemotronAutoLanguage)
                 .putBoolean(KEY_NEMOTRON_LIVE_PREVIEW_IN_BUBBLE, settings.nemotronLivePreviewInBubble)
+                .putBoolean(KEY_PARAKEET_ULTRA_MODE_ENABLED, settings.parakeetUltraModeEnabled && !settings.nemotronLiveModeEnabled)
+                .putString(KEY_PARAKEET_ULTRA_VARIANT, settings.parakeetUltraVariant.id)
                 .apply()
         }
 
@@ -1211,7 +1501,8 @@ object DesertAntModelStorage {
         DesertAntModel.EAR to "v0.2.0",
         DesertAntModel.PUNCT to "v1.0.0",
         DesertAntModel.GEMMA_4_E2B to "v1.0.0",
-        DesertAntModel.NEMOTRON_3_5_INT8 to "v1.0.0"
+        DesertAntModel.NEMOTRON_3_5_INT8 to "v1.0.0",
+        DesertAntModel.PARAKEET_ULTRA to "v1.0.0"
     )
 
     // In-memory cache of (targetDir.absolutePath -> (lastModifiedSum, sizeSum)) for verified model directories
@@ -1582,11 +1873,71 @@ object DesertAntModelStorage {
 
     fun areAllEnabledModelsDownloaded(context: Context, settings: ModelSettings = ModelSettings.load(context)): Boolean {
         return settings.enabledModels().all { model ->
-            if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
-                isNemotronChunkDownloaded(context, settings.nemotronChunkSize)
-            } else {
-                isModelDownloaded(context, model)
+            when (model) {
+                DesertAntModel.NEMOTRON_3_5_INT8 ->
+                    isNemotronChunkDownloaded(context, settings.nemotronChunkSize)
+                DesertAntModel.PARAKEET_ULTRA ->
+                    isParakeetVariantDownloaded(context, settings.parakeetUltraVariant)
+                else ->
+                    isModelDownloaded(context, model)
             }
+        }
+    }
+
+    /**
+     * Checks whether a specific Parakeet Ultra runtime/quantization [variant] is completely present
+     * on disk inside `desert-ant-models/parakeet_ultra/v1.0.0`.
+     */
+    fun isParakeetVariantDownloaded(
+        context: Context,
+        variant: ParakeetUltraVariant,
+        aotSoc: ParakeetUltraAotSoc? = ParakeetUltraAotSoc.detectCurrentDevice()
+    ): Boolean {
+        val appContext = context.applicationContext
+        ensureBundledModelsExtracted(appContext)
+        return try {
+            val revision = modelRevision(DesertAntModel.PARAKEET_ULTRA)
+            val targetDir = File(modelCacheRoot(appContext, DesertAntModel.PARAKEET_ULTRA), revision)
+            isModelDirectoryComplete(
+                targetDir,
+                ModelDownloadManager.artifactsForParakeetUltra(variant, aotSoc)
+            )
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Checks whether a specific Parakeet Ultra [variant] is both present on disk and SHA-256 verified.
+     */
+    fun isParakeetVariantVerified(
+        context: Context,
+        variant: ParakeetUltraVariant,
+        aotSoc: ParakeetUltraAotSoc? = ParakeetUltraAotSoc.detectCurrentDevice()
+    ): Boolean {
+        val appContext = context.applicationContext
+        ensureBundledModelsExtracted(appContext)
+        return try {
+            val revision = modelRevision(DesertAntModel.PARAKEET_ULTRA)
+            val targetDir = File(modelCacheRoot(appContext, DesertAntModel.PARAKEET_ULTRA), revision)
+            areAllArtifactsVerified(
+                targetDir,
+                ModelDownloadManager.artifactsForParakeetUltra(variant, aotSoc)
+            )
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Returns all Parakeet Ultra variants completely cached on disk.
+     */
+    fun downloadedParakeetVariants(
+        context: Context,
+        aotSoc: ParakeetUltraAotSoc? = ParakeetUltraAotSoc.detectCurrentDevice()
+    ): Set<ParakeetUltraVariant> {
+        return ParakeetUltraVariant.entries.filterTo(LinkedHashSet()) { variant ->
+            isParakeetVariantDownloaded(context, variant, aotSoc)
         }
     }
 
@@ -1831,6 +2182,190 @@ object DesertAntModelStorage {
         return deleteNemotronChunkInDir(root, revisionDir, chunkSize)
     }
 
+    private val PARAKEET_LITERT_SHARED_FILES = listOf(
+        "parakeet_ultra_mel_30s.tflite",
+        "parakeet_ultra_decoder_i8.tflite",
+        "tokenizer.json"
+    )
+    private val PARAKEET_ONNX_SHARED_FILES = listOf(
+        "nemo128-f32.onnx",
+        "vocab.txt"
+    )
+    private const val PARAKEET_ONNX_SHARED_INT8_DECODER = "onnx_decoder_int8.onnx"
+
+    internal fun parakeetVariantOwnFiles(
+        variant: ParakeetUltraVariant,
+        aotSoc: ParakeetUltraAotSoc?
+    ): List<String> = when (variant) {
+        ParakeetUltraVariant.LITERT_NPU ->
+            listOf(aotSoc?.encoderFileName ?: "parakeet_ultra_encoder_30s_f16.tflite")
+        ParakeetUltraVariant.LITERT_FP16 ->
+            listOf("parakeet_ultra_encoder_30s_f16.tflite")
+        ParakeetUltraVariant.LITERT_INT8 ->
+            listOf("parakeet_ultra_encoder_30s_i8.tflite")
+        ParakeetUltraVariant.ONNX_W4A8 ->
+            listOf("onnx_w4a8_encoder.onnx")
+        ParakeetUltraVariant.ONNX_INT8 ->
+            listOf("onnx_int8_encoder.onnx")
+        ParakeetUltraVariant.ONNX_Q4F16 ->
+            listOf("onnx_q4f16_encoder.onnx", "onnx_q4f16_decoder.onnx")
+        ParakeetUltraVariant.ONNX_FP16 ->
+            listOf("onnx_fp16_encoder.onnx", "onnx_fp16_decoder.onnx")
+        ParakeetUltraVariant.ONNX_FP32 ->
+            listOf("encoder-model.onnx", "encoder-model.onnx.data", "decoder_joint-model.onnx")
+    }
+
+    internal fun parakeetVariantDiskBytesInDir(
+        revisionDir: File,
+        variant: ParakeetUltraVariant,
+        aotSoc: ParakeetUltraAotSoc? = null
+    ): Long {
+        if (!revisionDir.exists() || !revisionDir.isDirectory) return 0L
+        var bytes = 0L
+        for (name in parakeetVariantOwnFiles(variant, aotSoc)) {
+            val file = File(revisionDir, name)
+            if (file.isFile) bytes += file.length()
+            val part = File(revisionDir, "$name.part")
+            if (part.isFile) bytes += part.length()
+        }
+        return bytes
+    }
+
+    fun parakeetVariantDiskBytes(
+        context: Context,
+        variant: ParakeetUltraVariant,
+        aotSoc: ParakeetUltraAotSoc? = ParakeetUltraAotSoc.detectCurrentDevice()
+    ): Long {
+        return parakeetVariantDiskBytesInDir(
+            modelRevisionDir(context, DesertAntModel.PARAKEET_ULTRA),
+            variant,
+            aotSoc
+        )
+    }
+
+    internal fun parakeetSharedCoreBytesInDir(revisionDir: File): Long {
+        if (!revisionDir.exists() || !revisionDir.isDirectory) return 0L
+        var bytes = 0L
+        val shared = PARAKEET_LITERT_SHARED_FILES + PARAKEET_ONNX_SHARED_FILES + PARAKEET_ONNX_SHARED_INT8_DECODER
+        for (name in shared) {
+            val file = File(revisionDir, name)
+            if (file.isFile) bytes += file.length()
+            val part = File(revisionDir, "$name.part")
+            if (part.isFile) bytes += part.length()
+        }
+        return bytes
+    }
+
+    fun parakeetSharedCoreBytes(context: Context): Long {
+        return parakeetSharedCoreBytesInDir(
+            modelRevisionDir(context, DesertAntModel.PARAKEET_ULTRA)
+        )
+    }
+
+    internal fun cachedOrPartialParakeetVariantsInDir(
+        revisionDir: File,
+        aotSoc: ParakeetUltraAotSoc? = null
+    ): Set<ParakeetUltraVariant> {
+        return ParakeetUltraVariant.entries.filterTo(LinkedHashSet()) { variant ->
+            parakeetVariantDiskBytesInDir(revisionDir, variant, aotSoc) > 0L
+        }
+    }
+
+    fun cachedOrPartialParakeetVariants(
+        context: Context,
+        aotSoc: ParakeetUltraAotSoc? = ParakeetUltraAotSoc.detectCurrentDevice()
+    ): Set<ParakeetUltraVariant> {
+        return cachedOrPartialParakeetVariantsInDir(
+            modelRevisionDir(context, DesertAntModel.PARAKEET_ULTRA),
+            aotSoc
+        )
+    }
+
+    /**
+     * Deletes cached files for a single Parakeet Ultra [variant] inside [revisionDir] while keeping
+     * files still required by other cached variants (e.g. LiteRT mel/decoder/tokenizer or ONNX
+     * preprocessor/vocab/shared int8 decoder). Automatically deletes the entire [modelRootDir]
+     * when no Parakeet Ultra variants remain. Returns total freed bytes.
+     */
+    internal fun deleteParakeetVariantInDir(
+        modelRootDir: File,
+        revisionDir: File,
+        variant: ParakeetUltraVariant,
+        aotSoc: ParakeetUltraAotSoc? = null
+    ): Long {
+        val ownFiles = parakeetVariantOwnFiles(variant, aotSoc)
+        val remainingAfter = cachedOrPartialParakeetVariantsInDir(revisionDir, aotSoc).filterNot { other ->
+            other == variant || (aotSoc == null && parakeetVariantOwnFiles(other, null) == ownFiles)
+        }
+        if (remainingAfter.isEmpty()) {
+            val totalBefore = computeDirectoryBytes(modelRootDir)
+            return if (deleteModelDirectoryTree(modelRootDir)) totalBefore else 0L
+        }
+
+        val filesToDelete = ownFiles.toMutableList()
+        if (variant.runtime == ParakeetUltraRuntime.LITERT &&
+            remainingAfter.none { it.runtime == ParakeetUltraRuntime.LITERT }
+        ) {
+            filesToDelete.addAll(PARAKEET_LITERT_SHARED_FILES)
+        }
+        if (variant.runtime == ParakeetUltraRuntime.ONNX &&
+            remainingAfter.none { it.runtime == ParakeetUltraRuntime.ONNX }
+        ) {
+            filesToDelete.addAll(PARAKEET_ONNX_SHARED_FILES)
+        }
+        if (variant in setOf(ParakeetUltraVariant.ONNX_W4A8, ParakeetUltraVariant.ONNX_INT8) &&
+            remainingAfter.none { it == ParakeetUltraVariant.ONNX_W4A8 || it == ParakeetUltraVariant.ONNX_INT8 }
+        ) {
+            filesToDelete.add(PARAKEET_ONNX_SHARED_INT8_DECODER)
+        }
+
+        var freedBytes = 0L
+        for (name in filesToDelete.distinct()) {
+            val finalFile = File(revisionDir, name)
+            val partFile = File(revisionDir, "$name.part")
+            for (target in listOf(finalFile, partFile)) {
+                if (target.exists() && target.isFile) {
+                    val len = target.length()
+                    val removed = runCatching {
+                        target.setWritable(true)
+                        target.delete()
+                    }.getOrDefault(false)
+                    if (removed) freedBytes += len
+                }
+            }
+        }
+
+        val stampFile = File(revisionDir, VERIFIED_STAMP_FILE)
+        if (stampFile.exists() && stampFile.isFile) {
+            runCatching {
+                val prefixes = filesToDelete.map { "$it\t" }
+                val remainingLines = stampFile.readLines().filter { line ->
+                    line.isNotBlank() && prefixes.none { prefix -> line.startsWith(prefix) }
+                }
+                if (remainingLines.isEmpty()) {
+                    stampFile.delete()
+                } else {
+                    stampFile.writeText(remainingLines.joinToString("\n") + "\n")
+                }
+            }
+        }
+        invalidateDirectoryCache(revisionDir)
+        if (freedBytes > 0L) {
+            notifyStorageChanged()
+        }
+        return freedBytes
+    }
+
+    fun deleteParakeetVariantCache(
+        context: Context,
+        variant: ParakeetUltraVariant,
+        aotSoc: ParakeetUltraAotSoc? = ParakeetUltraAotSoc.detectCurrentDevice()
+    ): Long {
+        val root = modelCacheRoot(context, DesertAntModel.PARAKEET_ULTRA)
+        val revisionDir = modelRevisionDir(context, DesertAntModel.PARAKEET_ULTRA)
+        return deleteParakeetVariantInDir(root, revisionDir, variant, aotSoc)
+    }
+
     fun deleteAllInactiveModels(context: Context, settings: ModelSettings): Int {
         var deletedCount = 0
         for (model in DesertAntModel.entries) {
@@ -1844,6 +2379,16 @@ object DesertAntModelStorage {
         if (settings.nemotronLiveModeEnabled) {
             for (chunk in cachedOrPartialNemotronChunks(context)) {
                 if (settings.canDeleteNemotronChunk(chunk) && deleteNemotronChunkCache(context, chunk) > 0L) {
+                    deletedCount++
+                }
+            }
+        }
+        if (settings.parakeetUltraModeEnabled) {
+            val aotSoc = ParakeetUltraAotSoc.detectCurrentDevice()
+            for (variant in cachedOrPartialParakeetVariants(context, aotSoc)) {
+                if (settings.canDeleteParakeetVariant(variant, aotSoc) &&
+                    deleteParakeetVariantCache(context, variant, aotSoc) > 0L
+                ) {
                     deletedCount++
                 }
             }
