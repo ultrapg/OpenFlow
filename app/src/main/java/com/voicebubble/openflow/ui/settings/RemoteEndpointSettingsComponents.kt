@@ -86,7 +86,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun SettingToggleRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     checked: Boolean,
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
@@ -110,11 +110,13 @@ internal fun SettingToggleRow(
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         Switch(
             checked = checked,
@@ -134,7 +136,7 @@ internal fun SettingToggleRow(
 @Composable
 internal fun ThinkingEffortDropdown(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     options: List<LlmThinkingEffort>,
     selected: LlmThinkingEffort,
     onSelect: (LlmThinkingEffort) -> Unit,
@@ -178,11 +180,13 @@ internal fun ThinkingEffortDropdown(
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold
         )
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
         Box(modifier = Modifier.fillMaxWidth()) {
             Surface(
@@ -340,14 +344,14 @@ internal fun ThinkingEffortDropdown(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp),
-                label = { Text("Custom reasoning_effort Value") },
-                placeholder = { Text("e.g. xhigh, minimal, disabled, 0, budget_2048") },
+                label = { Text("Custom value") },
+                placeholder = { Text("e.g. xhigh, minimal, 0") },
                 supportingText = {
                     Text(
                         text = if (trimmedDraft.isEmpty()) {
-                            "Leave blank for server default (omits reasoning_effort)."
+                            "Blank uses server default."
                         } else {
-                            "Sends \"reasoning_effort\": \"$trimmedDraft\" (falls back automatically if rejected)."
+                            "Sends \"$trimmedDraft\"."
                         }
                     )
                 },
@@ -375,8 +379,8 @@ internal fun RemoteEndpointFieldsBlock(
     resolveEndpointPreview: (String) -> String,
     includeAudioModelsInFetch: Boolean,
     timeoutOptions: List<Int>,
-    testButtonLabel: String = "Test Connection",
-    testingButtonLabel: String = "Testing Connection...",
+    testButtonLabel: String = "Test",
+    testingButtonLabel: String = "Testing...",
     showEndpointFields: Boolean = true,
     effectiveBaseUrlForActions: String = baseUrl,
     effectiveApiKeyForActions: String = apiKey,
@@ -442,7 +446,7 @@ internal fun RemoteEndpointFieldsBlock(
         ) {
             if (showEndpointFields) {
                 Text(
-                    text = "Quick Endpoint Presets",
+                    text = "Presets",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary
@@ -487,7 +491,7 @@ internal fun RemoteEndpointFieldsBlock(
                         Text(
                             text = when {
                                 urlDraft.isBlank() -> urlSupportingDefault
-                                !ownUrlValid -> "Enter a valid http:// or https:// URL."
+                                !ownUrlValid -> "Invalid URL"
                                 else -> "Endpoint: $resolvedUrlPreview"
                             },
                             style = MaterialTheme.typography.labelSmall
@@ -504,7 +508,7 @@ internal fun RemoteEndpointFieldsBlock(
                         fetchedModels = emptyList()
                         connectionResult = null
                     },
-                    label = { Text("API Key (optional for local servers)") },
+                    label = { Text("API Key (optional)") },
                     placeholder = { Text("sk-...") },
                     visualTransformation = if (apiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -521,9 +525,9 @@ internal fun RemoteEndpointFieldsBlock(
             } else {
                 Text(
                     text = if (urlValid) {
-                        "Sharing Remote Voz endpoint: ${resolveEndpointPreview(activeUrlForActions)}"
+                        "Uses Remote Voz endpoint"
                     } else {
-                        "Configure a valid Remote Voz URL above to share its endpoint."
+                        "Set Remote Voz URL above"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = if (urlValid) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
@@ -789,12 +793,12 @@ internal fun RemoteAudioModelsCollapsibleSection(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Remote Voz & Ear (OpenAI API)",
+                    text = "Remote API",
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium
                 )
                 Text(
-                    text = "Run transcription & language ID on remote APIs",
+                    text = "Offload speech to a server",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -831,14 +835,14 @@ internal fun RemoteAudioModelsCollapsibleSection(
         AnimatedVisibility(visible = expanded) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SettingToggleRow(
-                    title = "Remote Voz (Speech-to-Text API)",
+                    title = "Remote Voz",
                     subtitle = when {
                         settings.isRemoteVozActive ->
-                            "Active · 16 kHz WAV -> '${settings.remoteVozModel.trim()}' (0 MB RAM)"
+                            settings.remoteVozModel.trim()
                         settings.remoteVozEnabled ->
-                            "Enter a valid endpoint URL & model ID below."
+                            "Set URL & model below"
                         else ->
-                            "Offload transcription to a remote /audio/transcriptions server."
+                            "Remote transcription"
                     },
                     checked = settings.remoteVozEnabled,
                     onCheckedChange = { enabled ->
@@ -856,12 +860,12 @@ internal fun RemoteAudioModelsCollapsibleSection(
                             presets = OpenAiCompatibleClient.AUDIO_PRESETS.asCompat(),
                             urlPlaceholder = "http://192.168.1.50:8000/v1",
                             modelPlaceholder = OpenAiCompatibleClient.DEFAULT_REMOTE_VOZ_MODEL,
-                            urlSupportingDefault = "Accepts base URL, host:port, or /v1/audio/transcriptions.",
+                            urlSupportingDefault = "Base URL or endpoint path",
                             resolveEndpointPreview = OpenAiCompatibleClient::resolveAudioTranscriptionsUrl,
                             includeAudioModelsInFetch = true,
                             timeoutOptions = listOf(10, 20, 30, 60),
-                            testButtonLabel = "Test Remote Voz",
-                            testingButtonLabel = "Testing Remote Voz...",
+                            testButtonLabel = "Test",
+                            testingButtonLabel = "Testing...",
                             onFieldsCommit = { url, key, model ->
                                 onPersistSettings(
                                     settings.copy(
@@ -883,7 +887,7 @@ internal fun RemoteAudioModelsCollapsibleSection(
                                     timeoutSeconds = timeout
                                 )
                             },
-                            footerTip = "Uploads 16 kHz WAV with custom vocabulary hints."
+                            footerTip = null
                         )
                     }
                 }
@@ -892,14 +896,14 @@ internal fun RemoteAudioModelsCollapsibleSection(
 
                 val remoteEarSwitchChecked = settings.remoteEarEnabled && settings.earEnabled
                 SettingToggleRow(
-                    title = "Remote Ear (Language ID API)",
+                    title = "Remote Ear",
                     subtitle = when {
                         settings.isRemoteEarActive ->
-                            "Active · '${settings.remoteEarModel.trim()}' (${if (settings.remoteEarUseSameEndpoint && settings.remoteVozEnabled) "shared" else "separate"})"
+                            settings.remoteEarModel.trim()
                         remoteEarSwitchChecked ->
-                            "Configure the Ear endpoint & model ID below."
+                            "Set endpoint below"
                         else ->
-                            "Detect language remotely via an OpenAI-compatible server."
+                            "Remote language detection"
                     },
                     checked = remoteEarSwitchChecked,
                     onCheckedChange = { enabled ->
@@ -915,8 +919,8 @@ internal fun RemoteAudioModelsCollapsibleSection(
                 if (remoteEarSwitchChecked) {
                     if (settings.remoteVozEnabled) {
                         SettingToggleRow(
-                            title = "Reuse Remote Voz URL & API key",
-                            subtitle = "On: shared endpoint. Off: separate Ear server.",
+                            title = "Use Voz endpoint",
+                            subtitle = null,
                             checked = settings.remoteEarUseSameEndpoint,
                             onCheckedChange = { same ->
                                 onPersistSettings(settings.copy(remoteEarUseSameEndpoint = same))
@@ -934,12 +938,12 @@ internal fun RemoteAudioModelsCollapsibleSection(
                             presets = OpenAiCompatibleClient.AUDIO_PRESETS.asCompat(),
                             urlPlaceholder = "http://192.168.1.51:8000/v1",
                             modelPlaceholder = OpenAiCompatibleClient.DEFAULT_REMOTE_EAR_MODEL,
-                            urlSupportingDefault = "Accepts base URL, host:port, or /v1/audio/transcriptions.",
+                            urlSupportingDefault = "Base URL or endpoint path",
                             resolveEndpointPreview = OpenAiCompatibleClient::resolveAudioTranscriptionsUrl,
                             includeAudioModelsInFetch = true,
                             timeoutOptions = listOf(10, 20, 30, 60),
-                            testButtonLabel = "Test Remote Ear",
-                            testingButtonLabel = "Testing Remote Ear...",
+                            testButtonLabel = "Test",
+                            testingButtonLabel = "Testing...",
                             showEndpointFields = !shareWithVoz,
                             effectiveBaseUrlForActions = settings.effectiveRemoteEarBaseUrl,
                             effectiveApiKeyForActions = settings.effectiveRemoteEarApiKey,
@@ -965,7 +969,7 @@ internal fun RemoteAudioModelsCollapsibleSection(
                                     timeoutSeconds = timeout
                                 )
                             },
-                            footerTip = "Uses first <=5.5s of audio; falls back to Preferred Language on error."
+                            footerTip = null
                         )
                     }
                 }

@@ -80,9 +80,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private enum class LogViewFilter(val label: String) {
-    ALL("All Logs (Crash + Debug)"),
-    CRASH_ONLY("Crash & OOM Only"),
-    DEBUG_ONLY("Debug & Memory Only")
+    ALL("All"),
+    CRASH_ONLY("Crashes"),
+    DEBUG_ONLY("Debug")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -172,18 +172,11 @@ fun DeveloperModeSection(
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Column {
-                        Text(
-                            text = "Developer Mode · Logs",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Crash traces, OOM events & RAM telemetry",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = "Developer Mode",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
 
@@ -209,7 +202,7 @@ fun DeveloperModeSection(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Live Memory & Heap Status",
+                            text = "Memory",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -220,7 +213,7 @@ fun DeveloperModeSection(
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Text(
-                            text = "Saved Log Footprint: $logSizeSummary",
+                            text = "Logs: $logSizeSummary",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
                         )
@@ -234,18 +227,12 @@ fun DeveloperModeSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = "Save Debug Telemetry",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "Writes model loads & heap snapshots to debug_log.txt",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = "Save debug logs",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp)
+                )
                 Switch(
                     checked = isLoggingEnabled,
                     onCheckedChange = { enabled ->
@@ -316,7 +303,7 @@ fun DeveloperModeSection(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Copy Logs")
+                    Text("Copy")
                 }
 
                 OutlinedButton(
@@ -354,14 +341,14 @@ fun DeveloperModeSection(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Log RAM Now")
+                    Text("Log RAM")
                 }
 
                 OutlinedButton(
                     onClick = {
                         DebugLogManager.clearLogs(context)
                         manualRefreshTick++
-                        Toast.makeText(context, "Crash & debug logs cleared", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Logs cleared", Toast.LENGTH_SHORT).show()
                     }
                 ) {
                     Icon(
@@ -370,14 +357,14 @@ fun DeveloperModeSection(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Clear Logs")
+                    Text("Clear")
                 }
 
                 OutlinedButton(
                     onClick = {
                         DebugLogManager.setUnlocked(context, false)
                         onHideDeveloperMode()
-                        Toast.makeText(context, "Developer Mode hidden", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Dev Mode hidden", Toast.LENGTH_SHORT).show()
                     }
                 ) {
                     Icon(
@@ -386,7 +373,7 @@ fun DeveloperModeSection(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Hide Dev Mode")
+                    Text("Hide")
                 }
             }
         }

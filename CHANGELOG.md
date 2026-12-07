@@ -2,6 +2,12 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.34.0] - 2026-12-07
+
+### Improved
+- **Shorter, Simpler UI Copy Across Settings, Onboarding & Overlay:**
+  - Trimmed verbose descriptions, removed redundant boxes/subtitles (including the empty-state box when AI Formatting is off and the duplicate Local AI status card below the model dropdown), and simplified section titles across **Settings**, **AI Formatting**, **Dictation Chunking**, **Storage**, **Floating Bubble**, **Remote API**, **Onboarding**, **Pipeline Status**, and **Developer Mode** while preserving upstream attributions (`S1-mini` by `Superwhisper`, `Spokenly Cleanup 1` by `Spokenly`, `Powered by Desert Ant Labs`).
+
 ## [2.33.0] - 2026-12-07
 
 ### Added & Improved

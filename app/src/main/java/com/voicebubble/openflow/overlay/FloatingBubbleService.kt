@@ -873,7 +873,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("OpenFlow Service Active")
+            .setContentTitle("OpenFlow active")
             .setSmallIcon(com.voicebubble.openflow.R.drawable.ic_notification)
             .setContentIntent(contentPendingIntent)
             .setDeleteIntent(deletePendingIntent)

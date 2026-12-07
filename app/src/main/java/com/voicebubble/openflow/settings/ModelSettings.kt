@@ -64,7 +64,7 @@ enum class DesertAntModel(
         id = "voz",
         shortLabel = "Voz",
         displayName = "Voz — Speech Recognition",
-        roleSummary = "Core offline transcription · 25 EU languages",
+        roleSummary = "Offline speech · 25 langs",
         sizeMb = 1187,
         expectedBytes = 1_244_258_225L,
         isRequired = true
@@ -73,7 +73,7 @@ enum class DesertAntModel(
         id = "ear",
         shortLabel = "Ear",
         displayName = "Ear — Language Detection",
-        roleSummary = "Auto-detects spoken language before transcription",
+        roleSummary = "Auto language detection",
         sizeMb = 10,
         expectedBytes = 10_738_698L,
         isRequired = false
@@ -82,7 +82,7 @@ enum class DesertAntModel(
         id = "punct",
         shortLabel = "Punct",
         displayName = "Punct — Punctuation & Casing",
-        roleSummary = "Fixes periods, commas & casing on NPU · zero rewriting",
+        roleSummary = "Punctuation & casing",
         sizeMb = 282,
         expectedBytes = 295_740_930L,
         isRequired = false,
@@ -92,7 +92,7 @@ enum class DesertAntModel(
         id = "minilm_v2",
         shortLabel = "MiniLM V2",
         displayName = "MiniLM V2 — Punctuation & Casing",
-        roleSummary = "Fast 35 MB multilingual punctuation & truecasing · zero rewriting",
+        roleSummary = "Compact punctuation & casing",
         sizeMb = 35,
         expectedBytes = 36_764_638L,
         isRequired = false,
@@ -102,7 +102,7 @@ enum class DesertAntModel(
         id = "s1_mini",
         shortLabel = "S1-mini",
         displayName = "S1-mini by Superwhisper",
-        roleSummary = "0.64 GB · Fast English dictation cleanup by Superwhisper",
+        roleSummary = "0.64 GB · English cleanup by Superwhisper",
         sizeMb = 656,
         expectedBytes = 688_157_792L,
         isRequired = false,
@@ -113,7 +113,7 @@ enum class DesertAntModel(
         id = "cleanup_1",
         shortLabel = "Cleanup 1",
         displayName = "Spokenly Cleanup 1 by Spokenly",
-        roleSummary = "0.60 GB · 7-language dictation cleanup by Spokenly",
+        roleSummary = "0.60 GB · 7-lang cleanup by Spokenly",
         sizeMb = 610,
         expectedBytes = 639_442_784L,
         isRequired = false,
@@ -124,7 +124,7 @@ enum class DesertAntModel(
         id = "gemma4_e2b",
         shortLabel = "Gemma 4 E2B",
         displayName = "Gemma 4 E2B",
-        roleSummary = "2.41 GB · On-device LiteRT-LM reasoning & formatting",
+        roleSummary = "2.41 GB · Multilingual AI",
         sizeMb = 2468,
         expectedBytes = 2_588_147_712L,
         isRequired = false,
@@ -135,7 +135,7 @@ enum class DesertAntModel(
         id = "nemotron3_5_int8",
         shortLabel = "Nemotron 3.5",
         displayName = "Nemotron 3.5 Live (INT8)",
-        roleSummary = "Experimental CPU streaming ASR · 40 locales · configurable chunks",
+        roleSummary = "Live streaming · 40 locales",
         sizeMb = 651,
         expectedBytes = 682_215_356L,
         isRequired = false,
@@ -146,7 +146,7 @@ enum class DesertAntModel(
         id = "parakeet_ultra",
         shortLabel = "Parakeet Ultra",
         displayName = "Parakeet Ultra 0.6B",
-        roleSummary = "Post-trained Parakeet TDT · 25 EU languages · NPU & ONNX",
+        roleSummary = "25 langs · NPU & ONNX",
         sizeMb = 1207,
         expectedBytes = 1_265_755_508L,
         isRequired = false,
@@ -174,7 +174,7 @@ enum class PunctuationModelChoice(
         desertAntModel = DesertAntModel.PUNCT,
         shortLabel = "Punct",
         title = "Punct (XLM-R · 282 MB)",
-        summary = "Full XLM-RoBERTa · periods, commas, ?, : · 282 MB",
+        summary = "XLM-R · punctuation & casing",
         estimatedIncrementalRamMb = 120
     ),
     MINILM_V2(
@@ -182,7 +182,7 @@ enum class PunctuationModelChoice(
         desertAntModel = DesertAntModel.MINILM_V2,
         shortLabel = "MiniLM V2",
         title = "MiniLM V2 (35 MB)",
-        summary = "Compact 35 MB · punctuation (.,?!) + truecasing · 13 langs",
+        summary = "13 langs · punctuation & casing",
         estimatedIncrementalRamMb = 45
     );
 
@@ -321,7 +321,7 @@ enum class ParakeetUltraVariant(
         runtime = ParakeetUltraRuntime.LITERT,
         estimatedSizeMb = 1207,
         approxSizeLabel = "~1.18 GB",
-        summary = "Fastest · AOT/JIT NPU FP16 (up to 115×)"
+        summary = "AOT / JIT NPU FP16"
     ),
     LITERT_FP16(
         id = "litert_fp16",
@@ -330,7 +330,7 @@ enum class ParakeetUltraVariant(
         runtime = ParakeetUltraRuntime.LITERT,
         estimatedSizeMb = 1207,
         approxSizeLabel = "~1.18 GB",
-        summary = "Portable FP16 on GPU OpenCL or CPU"
+        summary = "GPU or CPU FP16"
     ),
     LITERT_INT8(
         id = "litert_int8",
@@ -339,7 +339,7 @@ enum class ParakeetUltraVariant(
         runtime = ParakeetUltraRuntime.LITERT,
         estimatedSizeMb = 656,
         approxSizeLabel = "~656 MB",
-        summary = "Fast LiteRT INT8 on CPU (up to 34×)"
+        summary = "LiteRT CPU INT8"
     ),
     ONNX_W4A8(
         id = "onnx_w4a8",
@@ -348,7 +348,7 @@ enum class ParakeetUltraVariant(
         runtime = ParakeetUltraRuntime.ONNX,
         estimatedSizeMb = 384,
         approxSizeLabel = "~384 MB",
-        summary = "Smallest download · 4-bit MatMulNBits"
+        summary = "4-bit · smallest"
     ),
     ONNX_INT8(
         id = "onnx_int8",
@@ -357,7 +357,7 @@ enum class ParakeetUltraVariant(
         runtime = ParakeetUltraRuntime.ONNX,
         estimatedSizeMb = 640,
         approxSizeLabel = "~640 MB",
-        summary = "Balanced CPU ONNX · dynamic QUInt8"
+        summary = "CPU INT8"
     ),
     ONNX_Q4F16(
         id = "onnx_q4f16",
@@ -366,7 +366,7 @@ enum class ParakeetUltraVariant(
         runtime = ParakeetUltraRuntime.ONNX,
         estimatedSizeMb = 644,
         approxSizeLabel = "~644 MB",
-        summary = "Hybrid 4-bit + FP16 ONNX"
+        summary = "4-bit + FP16"
     ),
     ONNX_FP16(
         id = "onnx_fp16",
@@ -375,7 +375,7 @@ enum class ParakeetUltraVariant(
         runtime = ParakeetUltraRuntime.ONNX,
         estimatedSizeMb = 1217,
         approxSizeLabel = "~1.19 GB",
-        summary = "High accuracy FP16 weights, FP32 I/O"
+        summary = "FP16 weights"
     ),
     ONNX_FP32(
         id = "onnx_fp32",
@@ -384,7 +384,7 @@ enum class ParakeetUltraVariant(
         runtime = ParakeetUltraRuntime.ONNX,
         estimatedSizeMb = 2432,
         approxSizeLabel = "~2.38 GB",
-        summary = "Full FP32 reference precision (high RAM)"
+        summary = "FP32 reference"
     );
 
     companion object {
@@ -425,7 +425,7 @@ enum class NemotronChunkSize(
         encoderSizeBytes = 657_601_516L,
         encoderSha256 = "411e1222810f4a4cf0a3704c7609597a12def5b4ad2c7347a24ccd40d895484d",
         shortLabel = "80ms",
-        summary = "Ultra-low latency streaming"
+        summary = "Lowest latency"
     ),
     MS_160(
         id = "160ms",
@@ -436,7 +436,7 @@ enum class NemotronChunkSize(
         encoderSizeBytes = 657_601_518L,
         encoderSha256 = "e1b39e5e16bef578a54ed2fba5f031438e000cc36c3ea2ca49d55699d5baebd4",
         shortLabel = "160ms",
-        summary = "Very fast streaming"
+        summary = "Fast streaming"
     ),
     MS_320(
         id = "320ms",
@@ -447,7 +447,7 @@ enum class NemotronChunkSize(
         encoderSizeBytes = 657_601_518L,
         encoderSha256 = "f79c3fcc149f268b54b7d5754bdc2ba5c47c16b1fc70d15728a56f6efbf60ca5",
         shortLabel = "320ms",
-        summary = "Fast & accurate streaming"
+        summary = "Fast & accurate"
     ),
     MS_560(
         id = "560ms",
@@ -458,7 +458,7 @@ enum class NemotronChunkSize(
         encoderSizeBytes = 657_601_403L,
         encoderSha256 = "012e9321373af99021415e0b0eb3ec827b4be3153be6f30d9b448fe65e896e68",
         shortLabel = "560ms",
-        summary = "Balanced speed & accuracy (Default)"
+        summary = "Balanced (default)"
     ),
     MS_1120(
         id = "1120ms",
@@ -469,7 +469,7 @@ enum class NemotronChunkSize(
         encoderSizeBytes = 657_601_521L,
         encoderSha256 = "2fff2166acaa535bd969fb223c1f0783d71029f143cb298bc54c2afe85abf772",
         shortLabel = "1120ms",
-        summary = "Highest accuracy, longer lookahead"
+        summary = "Highest accuracy"
     );
 
     val encoderDownloadUrl: String
@@ -728,9 +728,9 @@ enum class GemmaPromptPreset(
 ) {
     CLEAN_AND_POLISH(
         id = "clean_polish",
-        title = "Auto-Edit (Recommended)",
+        title = "Auto-Edit",
         shortLabel = "Auto-Edit",
-        subtitle = "Fixes self-corrections, strips fillers, and formats lists, numbers & layout",
+        subtitle = "Fixes fillers, backtracks & layout",
         defaultSystemPrompt = """Edit raw spoken dictation into clean, natural, ready-to-send text in the speaker's exact voice, tone, and language:
 1. Self-corrections & backtracks: When the speaker retracts or revises words mid-thought ('wait', 'no wait', 'wait no', 'actually', 'actually sorry', 'sorry', 'I mean', 'scratch that', 'make that', 'nein warte', 'oder nein', 'ich meine', 'besser gesagt'), delete BOTH the abandoned phrase and the repair cue, keeping ONLY the final intended wording. Keep genuine contrasts ('not X, but Y').
 2. Fillers, stutters & sentence flow: Strip vocal fillers ('um', 'uh', 'er', 'ah', 'hmm', 'äh', 'ähm'), word stutters ('the the', 'I I'), false starts, and hesitation 'like' / 'you know' / 'sort of' (never remove literal uses like 'I like this' or 'looks like'). Repair false mid-sentence pause periods, capitalization, and punctuation; keep spoken questions as questions.
@@ -745,9 +745,9 @@ enum class GemmaPromptPreset(
     ),
     STRICT_CLEANUP(
         id = "strict_cleanup",
-        title = "Light Cleanup (Verbatim)",
+        title = "Light Cleanup",
         shortLabel = "Light Cleanup",
-        subtitle = "Strips fillers & stutters and fixes punctuation/numbers without rephrasing",
+        subtitle = "Fillers & punctuation only",
         defaultSystemPrompt = "Perform light, verbatim dictation cleanup: remove vocal fillers ('um', 'uh', 'äh', 'ähm', 'er', 'hm'), stutters, and obvious mid-phrase self-corrections (keeping only the intended correction), convert spoken decimals, percentages, currencies, dates, times, version numbers, measurements/units ('0 MB', '6 GB', '380 ms'), and 10+ counts into digits, capitalize standard acronyms ('NPU', 'GPU', 'RAM', 'LLM', 'KV', 'API'), and repair broken punctuation, mid-sentence pause periods, and capitalization. Never rephrase, reorder, summarize, or alter the speaker's vocabulary.",
         cloudSystemPrompt = "Perform light, faithful verbatim cleanup in the speaker's exact language and wording: remove vocal fillers ('um', 'uh', 'er', 'ah', 'hmm', 'äh', 'ähm'), stutters, and clear mid-sentence self-corrections (keeping only the intended repair), convert spoken decimals, percentages, currencies, clock times, dates, version numbers, numbers paired with units, and standalone 10+ into clean digits, format dictated emails/URLs and standard acronyms, apply explicit 'new line'/'new paragraph' breaks, and fix punctuation and capitalization without rephrasing, reordering, or summarizing."
     ),
@@ -755,31 +755,31 @@ enum class GemmaPromptPreset(
         id = "concise_direct",
         title = "Crisp & Direct",
         shortLabel = "Crisp",
-        subtitle = "Tightens rambling speech into crisp sentences while keeping every fact",
+        subtitle = "Tighter wording, same facts",
         defaultSystemPrompt = "Edit the spoken dictation into crisp, concise, scannable text. Resolve all mid-sentence backtracks and self-corrections, strip vocal fillers, hedging, and redundant phrasing, place multi-item enumerations on separate '1. ' or '- ' lines after a ':', and format spoken numbers, decimals, percentages, currencies, dates, times, versions, and units accurately as digits while preserving every fact, name, and the speaker's original language.",
         cloudSystemPrompt = "Distill the spoken dictation into crisp, high-signal written text in the speaker's exact language: resolve all self-corrections, strip vocal fillers, throat-clearing, and hedging, tighten wordy repetition into direct sentences while preserving 100% of facts, names, constraints, and intent, break distinct topics into clean paragraphs, place multi-item enumerations on separate '1. ' or '- ' lines after ':', and format numbers, times, dates, currencies, percentages, versions, units, and emails cleanly."
     ),
     PROFESSIONAL_MESSAGE(
         id = "professional_message",
-        title = "Email & Work Message",
+        title = "Email & Work",
         shortLabel = "Email / Work",
-        subtitle = "Formats greetings, sign-offs, paragraphs & action lists for messages",
+        subtitle = "Greetings, paragraphs & lists",
         defaultSystemPrompt = "Format the spoken dictation into a natural, well-structured email or work message. Resolve all mid-sentence self-corrections and remove vocal hesitations, place spoken greetings (e.g., 'Hi Sarah,') and sign-offs (e.g., 'Best,\\nAlex') on separate lines with clean paragraph breaks, place multi-step action items on separate '1. ' or '- ' lines, and convert spoken numbers, dates, times, currencies, versions, and units into clean written digits in the speaker's original language without inventing placeholders or greetings that were not spoken.",
         cloudSystemPrompt = "Format the spoken dictation into a polished, natural email or workplace message in the speaker's exact language: resolve self-corrections and strip vocal fillers while keeping a genuine human voice (never add stiff corporate clichés). Place any spoken greeting (e.g., 'Hi Sarah,') on its own line followed by a blank line, structure distinct topics into paragraphs, put multi-step action items on separate '1. ' or '- ' lines after ':', place any spoken sign-off at the end on separate lines without inventing unspoken ones, and format numbers, dates, times, currencies, versions, units, and dictated emails cleanly."
     ),
     STRUCTURED_NOTES(
         id = "structured_notes",
-        title = "Structured Lists & Notes",
+        title = "Lists & Notes",
         shortLabel = "Lists & Notes",
-        subtitle = "Turns spoken thoughts or meeting notes into bulleted or numbered lists",
+        subtitle = "Bulleted or numbered notes",
         defaultSystemPrompt = "Transform the spoken dictation into a clean, scannable set of structured notes with each point on its own '- ' bullet line (or '1. ' numbered line when sequential). Resolve mid-sentence self-corrections, remove all vocal fillers and repetitions, format spoken numbers, dates, times, versions, currencies, and units cleanly as digits, group related action items logically, and preserve the speaker's original language.",
         cloudSystemPrompt = "Organize the spoken dictation into crisp, scannable structured notes in the speaker's exact language: place any brief spoken topic heading above a list ending with ':', put each distinct point or action item on its own '- ' bullet line (or '1. ' numbered line when sequential), resolve all self-corrections and remove fillers while retaining every concrete detail, name, and caveat, and format numbers, dates, times, versions, currencies, units, and emails accurately."
     ),
     CUSTOM(
         id = "custom",
-        title = "Custom Prompt",
+        title = "Custom",
         shortLabel = "Custom",
-        subtitle = "Write your own instruction for how AI edits dictated text",
+        subtitle = "Your own instructions",
         defaultSystemPrompt = "Resolve mid-sentence self-corrections, remove vocal fillers ('um', 'uh', 'like') and stutters, convert spoken numbers, dates, versions, and units into proper digits, and format the text cleanly while keeping the original meaning.",
         cloudSystemPrompt = "Apply the user's custom instruction cleanly to the dictated speech inside <transcript>...</transcript>: resolve obvious vocal fillers and mid-sentence self-corrections unless literal output is requested, format numbers, dates, and entities cleanly, and return only the transformed text without commentary."
     );
@@ -868,27 +868,27 @@ enum class HardwareAccelerator(
 ) {
     AUTO(
         id = "auto",
-        displayName = "Auto (NPU / GPU / CPU)",
+        displayName = "Auto",
         shortLabel = "Auto",
-        description = "Auto-selects NPU, GPU, or CPU with safe fallback"
+        description = "Best available (NPU / GPU / CPU)"
     ),
     NPU(
         id = "npu",
-        displayName = "NPU / AI Accelerator",
+        displayName = "NPU",
         shortLabel = "NPU",
-        description = "Prioritizes device NPU (Hexagon, MediaTek, Tensor, Exynos, NNAPI)"
+        description = "Device AI accelerator"
     ),
     GPU(
         id = "gpu",
-        displayName = "GPU (OpenCL / GLES)",
+        displayName = "GPU",
         shortLabel = "GPU",
-        description = "Runs neural audio on mobile GPU with CPU fallback"
+        description = "OpenCL / GLES with CPU fallback"
     ),
     CPU(
         id = "cpu",
-        displayName = "CPU (XNNPACK)",
+        displayName = "CPU",
         shortLabel = "CPU",
-        description = "Multi-threaded ARM CPU · lowest RAM use and high stability"
+        description = "ARM CPU · lowest RAM"
     );
 
     companion object {
@@ -929,63 +929,63 @@ enum class LlmThinkingEffort(
     DEFAULT(
         id = "default",
         title = "Auto",
-        description = "Use endpoint default",
+        description = "Endpoint default",
         apiValue = null,
         localBudgetScale = 1.0f
     ),
     OFF(
         id = "off",
-        title = "Off (none)",
-        description = "Disable reasoning (reasoning_effort = \"none\")",
+        title = "Off",
+        description = "Disable reasoning",
         apiValue = "none",
         localBudgetScale = 0.0f
     ),
     MINIMAL(
         id = "minimal",
         title = "Minimal",
-        description = "Ultra-light check for lowest latency",
+        description = "Lightest check",
         apiValue = "minimal",
         localBudgetScale = 0.35f
     ),
     LOW(
         id = "low",
         title = "Low",
-        description = "Fast light check",
+        description = "Fast check",
         apiValue = "low",
         localBudgetScale = 0.55f
     ),
     MEDIUM(
         id = "medium",
         title = "Medium",
-        description = "Balanced accuracy and speed",
+        description = "Balanced",
         apiValue = "medium",
         localBudgetScale = 1.0f
     ),
     HIGH(
         id = "high",
         title = "High",
-        description = "Deeper pass for complex edits",
+        description = "Deeper edits",
         apiValue = "high",
         localBudgetScale = 1.6f
     ),
     XHIGH(
         id = "xhigh",
-        title = "Very High (xhigh)",
-        description = "Extended reasoning (GPT-5 / o-series)",
+        title = "Very High",
+        description = "Extended reasoning",
         apiValue = "xhigh",
         localBudgetScale = 1.85f
     ),
     MAX(
         id = "max",
         title = "Max",
-        description = "Maximum reasoning depth (slowest)",
+        description = "Maximum depth",
         apiValue = "max",
         localBudgetScale = 2.0f
     ),
     CUSTOM(
         id = "custom",
         title = "Custom…",
-        description = "Custom reasoning_effort string",
+        description = "Custom value",
         apiValue = null,
         localBudgetScale = 1.5f
     );
@@ -1454,13 +1454,13 @@ data class ModelSettings(
 
         fun autoUnloadSummary(minutes: Int): String = when (minutes) {
             AUTO_UNLOAD_IMMEDIATELY ->
-                "Unloads immediately after dictation (0 MB idle RAM)."
+                "Unloads immediately after dictation."
             AUTO_UNLOAD_NEVER ->
-                "Stays in RAM until Unload Now is tapped or Android reclaims memory."
+                "Stays in RAM until Unload is tapped."
             1 ->
-                "Unloads to 0 MB after 1 min idle; reloads when you tap the bubble."
+                "Unloads after 1 min idle."
             else ->
-                "Unloads to 0 MB after $minutes min idle; reloads when you tap the bubble."
+                "Unloads after $minutes min idle."
         }
 
         fun defaultPreferredLanguage(): String {
@@ -2705,44 +2705,44 @@ enum class LlmBenchmarkSample(
 ) {
     EXAMPLE_1_CASUAL_FILLERS(
         id = "example_1_casual",
-        label = "Example 1: Casual Message & Fillers",
+        label = "Casual & fillers",
         sampleText = "um hey sarah i was just calling to say uh i am running about fifteen minutes late see you around three thirty"
     ),
     EXAMPLE_2_NUMBERS_DATES(
         id = "example_2_numbers",
-        label = "Example 2: Numbers, Currency & Dates",
+        label = "Numbers & dates",
         sampleText = "the total invoice comes out to four thousand two hundred fifty dollars and seventy five cents due on november twenty fourth twenty twenty six at five pm"
     ),
     EXAMPLE_3_SELF_CORRECTION(
         id = "example_3_correction",
-        label = "Example 3: Spoken Self-Correction",
+        label = "Self-correction",
         sampleText = "let us schedule the design review for tuesday at ten am actually scratch that make it thursday at two thirty pm instead"
     ),
     EXAMPLE_4_EMAIL_FORMATTING(
         id = "example_4_email",
-        label = "Example 4: Work Email & Spoken Address",
+        label = "Work email",
         sampleText = "hi alex new paragraph please send the updated q three deck to marcus dot weber at acme dash corp dot com before noon tomorrow new paragraph thanks"
     ),
     EXAMPLE_5_ACTION_LIST(
         id = "example_5_list",
-        label = "Example 5: Spoken Numbered List",
+        label = "Numbered list",
         sampleText = "three quick reminders for today number one merge the android release branch number two verify the benchmark numbers number three publish version two point ten"
     ),
     COMPLEX_1_MULTI_EDIT_SPECS(
         id = "complex_1_specs",
-        label = "Complex 1: Multi-Correction, Specs, List & Email",
+        label = "Complex: specs & list",
         sampleText = "um okay team quick architecture recap new paragraph we tested three local models on eight gigabytes of ram wait no make that six gigabytes of ram and uh here is what we saw colon number one ministral three three b finished in about four hundred twenty milliseconds at thirty eight point five tokens per second number two gemma four e two b used around two point one gigabytes actually sorry one point nine gigabytes with ninety eight percent formatting accuracy number three idle memory dropped to zero megabytes after five minutes new paragraph please ping elena dot kovacs at openflow dot dev if throughput dips below twenty five percent",
         isComplex = true
     ),
     COMPLEX_2_MEETING_RECAP(
         id = "complex_2_meeting",
-        label = "Complex 2: Dense Technical Dictation & Course-Corrections",
+        label = "Complex: meeting recap",
         sampleText = "so uh for the quarterly engineering update i want to cover four things first latency dropped from one thousand four hundred twenty milliseconds down to six hundred ten milliseconds when the system prompt kv cache is warm second uh on devices with less than twelve hundred megabytes free wait scratch that fifteen hundred megabytes free we dynamically cap the context window at two thousand forty eight tokens instead of four thousand ninety six tokens third please remind david and priya that the deadline is friday october thirtieth at four forty five pm sharp not monday morning and fourth if the screen timeout is set to fifteen seconds or thirty seconds the floating dictation bubble now keeps the display awake during both voz transcription and llm cleanup",
         isComplex = true
     ),
     CUSTOM_INPUT(
         id = "custom_input",
-        label = "Custom Text Input...",
+        label = "Custom...",
         sampleText = "um type or dictate your own test text here and tap benchmark to compare cached versus uncached speed",
         isCustom = true
     );

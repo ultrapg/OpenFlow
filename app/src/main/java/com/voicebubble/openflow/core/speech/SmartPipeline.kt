@@ -70,28 +70,28 @@ import kotlin.math.roundToLong
  * Per-model runtime load status exposed to the UI.
  */
 enum class ModelLoadState(val label: String) {
-    DISABLED("Disabled"),
-    BYPASSED("Bypassed by AI"),
-    NOT_DOWNLOADED("Not Downloaded"),
-    STANDBY("Standby (Dynamic)"),
-    REMOTE("Remote API"),
+    DISABLED("Off"),
+    BYPASSED("Bypassed"),
+    NOT_DOWNLOADED("Not downloaded"),
+    STANDBY("Standby"),
+    REMOTE("Remote"),
     LOADING("Loading..."),
-    LOADED("Loaded in RAM"),
-    ACTIVE("Running Inference"),
-    ERROR("Load Error")
+    LOADED("In RAM"),
+    ACTIVE("Active"),
+    ERROR("Error")
 }
 
 /**
  * High-level lifecycle phase of [SmartPipeline].
  */
 enum class PipelinePhase(val label: String) {
-    UNINITIALIZED("Standby (0 MB in RAM)"),
-    LOADING("Loading Models..."),
-    WARMING_UP("Warming Up Accelerator..."),
-    READY("Models Loaded & Ready"),
+    UNINITIALIZED("Standby"),
+    LOADING("Loading..."),
+    WARMING_UP("Warming up..."),
+    READY("Ready"),
     TRANSCRIBING("Transcribing..."),
-    STANDBY_EVICTED("Optional Models on Standby"),
-    ERROR("Attention Needed")
+    STANDBY_EVICTED("Standby"),
+    ERROR("Error")
 }
 
 /**
@@ -242,7 +242,7 @@ data class PipelineStatus(
             else -> ModelLoadState.DISABLED
         }
     },
-    val statusMessage: String = "Standby — 0 MB in RAM (loads when bubble is tapped)",
+    val statusMessage: String = "0 MB in RAM · loads on tap",
     val lastInferenceMs: Long? = null,
     val lastAudioDurationMs: Long? = null,
     val lastWarmupMs: Long? = null,
@@ -4749,9 +4749,9 @@ class SmartPipeline(
                 false
             }
             return if (!downloaded) {
-                "Nemotron 3.5 ($chunkLabel) not downloaded yet"
+                "Nemotron $chunkLabel not downloaded"
             } else {
-                "Standby — Nemotron 3.5 ($chunkLabel, 0 MB in RAM)"
+                "0 MB in RAM · Nemotron $chunkLabel"
             }
         }
         if (activeSettings.parakeetUltraModeEnabled) {
@@ -4762,13 +4762,13 @@ class SmartPipeline(
                 false
             }
             return if (!downloaded) {
-                "Parakeet Ultra ($variantLabel) not downloaded yet"
+                "Parakeet $variantLabel not downloaded"
             } else {
-                "Standby — Parakeet Ultra ($variantLabel, 0 MB in RAM)"
+                "0 MB in RAM · Parakeet $variantLabel"
             }
         }
         if (activeSettings.isRemoteVozActive) {
-            return "Standby — Remote Voz (${activeSettings.remoteAudioSummaryLabel})"
+            return "Remote · ${activeSettings.remoteAudioSummaryLabel}"
         }
         if (activeSettings.remoteVozEnabled && !activeSettings.isRemoteVozConfigured) {
             return "Remote Voz setup needed"
@@ -4779,9 +4779,9 @@ class SmartPipeline(
             false
         }
         return if (!vozDownloaded) {
-            "Models not downloaded yet"
+            "Not downloaded"
         } else {
-            "Standby — 0 MB in RAM (loads when bubble is tapped)"
+            "0 MB in RAM · loads on tap"
         }
     }
 

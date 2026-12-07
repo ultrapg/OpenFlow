@@ -222,7 +222,7 @@ fun OnboardingScreen(
             )
 
             Text(
-                text = "Run offline on your device, connect OpenAI-compatible APIs (0 MB), or combine both.",
+                text = "Use offline models or remote APIs.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -256,7 +256,7 @@ fun OnboardingScreen(
                                     remoteEarSelected = false
                                     llmProvider = LlmProviderMode.LOCAL
                                 },
-                                label = { Text("On-Device Offline") }
+                                label = { Text("Offline") }
                             )
                             FilterChip(
                                 selected = remoteVozSelected && llmProvider == LlmProviderMode.OPENAI_API,
@@ -267,14 +267,14 @@ fun OnboardingScreen(
                                     gemmaSelected = true
                                     llmProvider = LlmProviderMode.OPENAI_API
                                 },
-                                label = { Text("Remote / Cloud APIs (0 MB)") }
+                                label = { Text("Cloud APIs (0 MB)") }
                             )
                         }
 
                         HorizontalDivider()
 
                         Text(
-                            text = "Configure Speech & AI Pipeline",
+                            text = "Models",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -282,14 +282,14 @@ fun OnboardingScreen(
                         // Voz (Always enabled; Local or Remote API)
                         OnboardingModelRow(
                             title = if (remoteVozSelected) {
-                                "Voz — Speech Recognition (Remote API · 0 MB)"
+                                "Voz (API · 0 MB)"
                             } else {
-                                "Voz — Speech Recognition (${DesertAntModel.VOZ.sizeMb} MB, Required)"
+                                "Voz (${DesertAntModel.VOZ.sizeMb} MB)"
                             },
                             subtitle = if (remoteVozSelected) {
-                                "Uses a remote OpenAI-compatible /audio/transcriptions server configured in Settings."
+                                "Remote transcription"
                             } else {
-                                DesertAntModel.VOZ.roleSummary
+                                "Speech · 25 langs"
                             },
                             checked = true,
                             enabled = false,
@@ -308,11 +308,11 @@ fun OnboardingScreen(
                         // Ear
                         OnboardingModelRow(
                             title = when {
-                                !earSelected -> "Ear — Auto Language Detection (${DesertAntModel.EAR.sizeMb} MB, Optional)"
-                                remoteEarSelected -> "Ear — Auto Language Detection (Remote API · 0 MB)"
-                                else -> "Ear — Auto Language Detection (${DesertAntModel.EAR.sizeMb} MB)"
+                                !earSelected -> "Ear (${DesertAntModel.EAR.sizeMb} MB)"
+                                remoteEarSelected -> "Ear (API · 0 MB)"
+                                else -> "Ear (${DesertAntModel.EAR.sizeMb} MB)"
                             },
-                            subtitle = DesertAntModel.EAR.roleSummary,
+                            subtitle = "Auto language detection",
                             checked = earSelected,
                             enabled = true,
                             isLocked = false,
@@ -332,11 +332,11 @@ fun OnboardingScreen(
                         // Punct / MiniLM V2 (Off by default)
                         val activeOnboardingPunctModel = selectedPunctModel.desertAntModel
                         OnboardingModelRow(
-                            title = "${selectedPunctModel.shortLabel} — Punctuation & Casing (${activeOnboardingPunctModel.sizeMb} MB, Optional)",
+                            title = "${selectedPunctModel.shortLabel} (${activeOnboardingPunctModel.sizeMb} MB)",
                             subtitle = if (gemmaSelected) {
-                                "Automatically bypassed while AI Post-Processing is enabled."
+                                "Bypassed by AI"
                             } else {
-                                activeOnboardingPunctModel.roleSummary
+                                "Punctuation & casing"
                             },
                             checked = punctSelected,
                             enabled = true,
@@ -364,19 +364,19 @@ fun OnboardingScreen(
                         val onboardingLlm = configuredSettings.selectedLlmModel
                         val onboardingLlmSubtitle = when {
                             gemmaSelected && llmProvider == LlmProviderMode.OPENAI_API ->
-                                "Uses your cloud or LAN OpenAI-compatible endpoint."
+                                "OpenAI-compatible endpoint"
                             onboardingLlm == LlmModelChoice.S1_MINI ->
-                                "S1-mini by Superwhisper · English dictation cleanup"
+                                "S1-mini by Superwhisper · English"
                             onboardingLlm == LlmModelChoice.CLEANUP_1 ->
-                                "Spokenly Cleanup 1 by Spokenly · 7-language cleanup"
+                                "Spokenly Cleanup 1 by Spokenly · 7 langs"
                             else ->
-                                onboardingLlm.description
+                                "Gemma 4 E2B · Multilingual"
                         }
                         OnboardingModelRow(
                             title = if (gemmaSelected && llmProvider == LlmProviderMode.OPENAI_API) {
-                                "AI Formatting (OpenAI API · 0 MB)"
+                                "AI Formatting (API · 0 MB)"
                             } else {
-                                "${onboardingLlm.title} — AI Formatting (${onboardingLlm.desertAntModel.sizeMb} MB, Optional)"
+                                "AI Formatting (${onboardingLlm.desertAntModel.sizeMb} MB)"
                             },
                             subtitle = onboardingLlmSubtitle,
                             checked = gemmaSelected,
@@ -442,10 +442,10 @@ fun OnboardingScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = when {
-                                    modelsToDownload.isEmpty() -> "No Local Downloads Needed (0 MB)"
+                                    modelsToDownload.isEmpty() -> "No downloads (0 MB)"
                                     hasPartialProgress ->
-                                        "Remaining Download: ${DownloadSessionState.formatBytesMb(remainingBytesToDownload)}"
-                                    else -> "Total Download: $plannedDiskMb MB"
+                                        "Remaining: ${DownloadSessionState.formatBytesMb(remainingBytesToDownload)}"
+                                    else -> "Download: $plannedDiskMb MB"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
@@ -453,20 +453,20 @@ fun OnboardingScreen(
                             )
                             if (modelsToDownload.isEmpty()) {
                                 Text(
-                                    text = "Configure your API endpoints and keys next in Settings.",
+                                    text = "Configure API keys in Settings.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                             } else {
                                 if (hasPartialProgress) {
                                     Text(
-                                        text = "${DownloadSessionState.formatBytesMb(cachedOrPartialBytes)} already saved on device (resumable)",
+                                        text = "${DownloadSessionState.formatBytesMb(cachedOrPartialBytes)} saved",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                 }
                                 Text(
-                                    text = "Est. Local Peak RAM: ~$plannedPeakRamMb MB • Runs in background",
+                                    text = "~$plannedPeakRamMb MB RAM",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
@@ -487,10 +487,10 @@ fun OnboardingScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     val label = when {
-                        modelsToDownload.isEmpty() -> "Continue to OpenFlow Settings (0 MB)"
+                        modelsToDownload.isEmpty() -> "Continue"
                         hasPartialProgress ->
-                            "Resume Model Download (${DownloadSessionState.formatBytesMb(remainingBytesToDownload)} left)"
-                        else -> "Download Selected Models ($plannedDiskMb MB)"
+                            "Resume (${DownloadSessionState.formatBytesMb(remainingBytesToDownload)})"
+                        else -> "Download ($plannedDiskMb MB)"
                     }
                     Text(label)
                 }
@@ -510,7 +510,7 @@ fun OnboardingScreen(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Skip Downloads & Use Remote APIs")
+                        Text("Use Remote APIs")
                     }
                 }
             } else {
@@ -529,9 +529,9 @@ fun OnboardingScreen(
                             sessionState.isRunning && activeModel != null -> {
                                 "Downloading ${activeModel.shortLabel} (${sessionState.currentModelIndex}/${sessionState.totalModelsInQueue})"
                             }
-                            sessionState.isPaused -> "Download Paused (Progress Saved)"
-                            sessionState.errorMessage != null -> "Connection Interrupted (Progress Saved)"
-                            else -> "Preparing Model Download..."
+                            sessionState.isPaused -> "Paused"
+                            sessionState.errorMessage != null -> "Connection lost"
+                            else -> "Preparing..."
                         }
 
                         Text(
@@ -542,7 +542,7 @@ fun OnboardingScreen(
 
                         if (sessionState.currentFileName.isNotBlank()) {
                             Text(
-                                text = "Current file: ${sessionState.currentFileName} (${sessionState.formattedModelBytes})",
+                                text = "${sessionState.currentFileName} (${sessionState.formattedModelBytes})",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -628,7 +628,7 @@ fun OnboardingScreen(
 
                         Text(
                             text = sessionState.statusNote
-                                ?: "Downloads continue in the background with a notification.",
+                                ?: "Continues in background.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -649,14 +649,14 @@ fun OnboardingScreen(
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Pause Download")
+                                    Text("Pause")
                                 }
                             } else {
                                 OutlinedButton(
                                     onClick = { step = OnboardingStep.CUSTOMIZE },
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Customize")
+                                    Text("Back")
                                 }
                                 Button(
                                     onClick = startOrResumeDownloads,
@@ -668,7 +668,7 @@ fun OnboardingScreen(
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Resume Download")
+                                    Text("Resume")
                                 }
                             }
                         }
@@ -700,13 +700,13 @@ fun OnboardingScreen(
                                         fontWeight = FontWeight.Medium
                                     )
                                     val statusLabel = when (state) {
-                                        ModelQueueStatus.DONE -> "Done (SHA-256 Verified)"
-                                        ModelQueueStatus.VERIFYING -> "Verifying SHA-256 integrity..."
+                                        ModelQueueStatus.DONE -> "Done"
+                                        ModelQueueStatus.VERIFYING -> "Verifying..."
                                         ModelQueueStatus.DOWNLOADING ->
-                                            "Downloading (${(sessionState.modelProgress * 100).roundToInt()}% • ${sessionState.formattedModelBytes})"
-                                        ModelQueueStatus.PAUSED -> "Paused (Resumable)"
+                                            "${(sessionState.modelProgress * 100).roundToInt()}% · ${sessionState.formattedModelBytes}"
+                                        ModelQueueStatus.PAUSED -> "Paused"
                                         ModelQueueStatus.QUEUED -> "Queued"
-                                        ModelQueueStatus.ERROR -> "Interrupted — tap Resume to continue"
+                                        ModelQueueStatus.ERROR -> "Failed — tap Resume"
                                     }
                                     Text(
                                         text = statusLabel,

@@ -160,7 +160,7 @@ class MainActivity : ComponentActivity() {
                             CircularProgressIndicator()
                             Spacer(modifier = Modifier.height(16.dp))
                             Text(
-                                text = "Initializing Desert Ant speech models...",
+                                text = "Loading...",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
@@ -200,15 +200,15 @@ class MainActivity : ComponentActivity() {
                             var activeToast by remember { mutableStateOf<android.widget.Toast?>(null) }
 
                             Text(
-                                "OpenFlow Settings",
+                                "OpenFlow",
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
                                 text = if (isDeveloperModeUnlocked) {
-                                    "Version $appVersionName (Developer Mode)"
+                                    "v$appVersionName · Dev"
                                 } else {
-                                    "Version $appVersionName"
+                                    "v$appVersionName"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isDeveloperModeUnlocked) {
@@ -237,13 +237,13 @@ class MainActivity : ComponentActivity() {
                                                 DebugLogManager.setUnlocked(context, true)
                                                 activeToast = android.widget.Toast.makeText(
                                                     context,
-                                                    "Developer Mode & Crash/Debug Logger activated!",
+                                                    "Dev Mode enabled",
                                                     android.widget.Toast.LENGTH_SHORT
                                                 ).also { it.show() }
                                             } else {
                                                 activeToast = android.widget.Toast.makeText(
                                                     context,
-                                                    "Developer Mode is already active below.",
+                                                    "Dev Mode already active",
                                                     android.widget.Toast.LENGTH_SHORT
                                                 ).also { it.show() }
                                             }
@@ -252,7 +252,7 @@ class MainActivity : ComponentActivity() {
                                             activeToast?.cancel()
                                             activeToast = android.widget.Toast.makeText(
                                                 context,
-                                                "Tap $remaining more time${if (remaining == 1) "" else "s"} to unlock Developer Mode",
+                                                "$remaining more tap${if (remaining == 1) "" else "s"} for Dev Mode",
                                                 android.widget.Toast.LENGTH_SHORT
                                             ).also { it.show() }
                                         }
@@ -298,11 +298,11 @@ class MainActivity : ComponentActivity() {
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Disable Battery Optimization (Important)")
+                                    Text("Unrestricted Battery")
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
                             } else {
-                                Text("✓ Battery Optimization Disabled", color = MaterialTheme.colorScheme.primary)
+                                Text("✓ Battery unrestricted", color = MaterialTheme.colorScheme.primary)
                                 Spacer(modifier = Modifier.height(8.dp))
                             }
 
@@ -311,10 +311,10 @@ class MainActivity : ComponentActivity() {
                                     onClick = { micPermissionState.launchPermissionRequest() },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Grant Microphone Permission")
+                                    Text("Allow Microphone")
                                 }
                             } else {
-                                Text("✓ Microphone Permission Granted", color = MaterialTheme.colorScheme.primary)
+                                Text("✓ Microphone", color = MaterialTheme.colorScheme.primary)
                             }
 
                             Spacer(modifier = Modifier.height(8.dp))
@@ -338,17 +338,17 @@ class MainActivity : ComponentActivity() {
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Grant Overlay Permission")
+                                    Text("Allow Overlay")
                                 }
                             } else {
-                                Text("✓ Overlay Permission Granted", color = MaterialTheme.colorScheme.primary)
+                                Text("✓ Overlay", color = MaterialTheme.colorScheme.primary)
                             }
 
                             Spacer(modifier = Modifier.height(8.dp))
 
                             if (isAccessibilityConnected) {
                                 Text(
-                                    "✓ Accessibility Service Active (Direct Text Injection Ready)",
+                                    "✓ Auto-paste",
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
@@ -371,9 +371,9 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 Text(
                                     if (isAccessibilityConnected) {
-                                        "Manage Accessibility Service (Connected)"
+                                        "Accessibility"
                                     } else {
-                                        "Enable Accessibility Service (For Auto-Paste)"
+                                        "Enable Auto-Paste"
                                     }
                                 )
                             }
@@ -464,7 +464,7 @@ class MainActivity : ComponentActivity() {
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Text(
-                                            text = "Only show when keyboard is open",
+                                            text = "Show with keyboard",
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.Medium,
                                             color = MaterialTheme.colorScheme.onSurface,
@@ -488,19 +488,20 @@ class MainActivity : ComponentActivity() {
                                     }
                                     if (showOnlyOnInputs && !isAccessibilityConnected) {
                                         Text(
-                                            text = "Tip: Enable Accessibility Service above for keyboard detection and auto-paste.",
+                                            text = "Enable Auto-Paste above to detect keyboard.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     if (showOnlyOnInputs) {
                                         val delaySecondsFormatted = if (disappearDelayMs == 0L) {
-                                            "Instant (0.0s)"
+                                            "0s"
                                         } else {
-                                            String.format(java.util.Locale.US, "%.2fs (%d ms)", disappearDelayMs / 1000.0, disappearDelayMs)
+                                            String.format(java.util.Locale.US, "%.2f", disappearDelayMs / 1000.0)
+                                                .replace(Regex("\\.?0+$"), "") + "s"
                                         }
                                         Text(
-                                            text = "Hide delay after keyboard closes: $delaySecondsFormatted",
+                                            text = "Hide delay: $delaySecondsFormatted",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
@@ -540,23 +541,15 @@ class MainActivity : ComponentActivity() {
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Column(
+                                        Text(
+                                            text = "Haptics",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .padding(end = 12.dp)
-                                        ) {
-                                            Text(
-                                                text = "Haptic feedback",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = "Vibrate when starting or stopping",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
+                                        )
                                         Switch(
                                             checked = hapticFeedback,
                                             onCheckedChange = {
@@ -582,23 +575,15 @@ class MainActivity : ComponentActivity() {
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Column(
+                                        Text(
+                                            text = "Start on boot",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .padding(end = 12.dp)
-                                        ) {
-                                            Text(
-                                                text = "Auto-start on boot",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = "Restart automatically after reboot or crash",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
+                                        )
                                         Switch(
                                             checked = autoStartBubble,
                                             onCheckedChange = {
@@ -609,7 +594,7 @@ class MainActivity : ComponentActivity() {
                                     }
 
                                     Text(
-                                        text = "Bubble Size: ${bubbleSize.toInt()} dp",
+                                        text = "Size: ${bubbleSize.toInt()} dp",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.onSurface
@@ -663,7 +648,7 @@ class MainActivity : ComponentActivity() {
                                                 containerColor = MaterialTheme.colorScheme.error
                                             )
                                         ) {
-                                            Text("Stop Bubble")
+                                            Text("Stop")
                                         }
 
                                         Button(
@@ -690,7 +675,7 @@ class MainActivity : ComponentActivity() {
                                             },
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Text(if (isBubbleServiceRunning) "Refresh Bubble" else "Start Bubble")
+                                            Text(if (isBubbleServiceRunning) "Refresh" else "Start")
                                         }
                                     }
                                 }

@@ -328,15 +328,15 @@ fun SpeechRecognitionSettingsSection(
                         deletedModels.isNotEmpty() -> {
                             val freedLabel = formatStorageBytesLabel(freedBytes)
                             if (deletedModels.size == 1) {
-                                "Deleted ${deletedModels.first().shortLabel} ($freedLabel freed)."
+                                "Deleted ${deletedModels.first().shortLabel} ($freedLabel)"
                             } else {
-                                "Deleted ${deletedModels.size} local models ($freedLabel freed)."
+                                "Deleted ${deletedModels.size} models ($freedLabel)"
                             }
                         }
                         blockedByActiveDictation ->
-                            "Finish active dictation before deleting loaded models."
+                            "Stop dictation first."
                         else ->
-                            "Could not remove cached model files from storage."
+                            "Delete failed."
                     }
                 } finally {
                     isDeletingStorage = false
@@ -392,15 +392,15 @@ fun SpeechRecognitionSettingsSection(
                         deletedChunks.isNotEmpty() -> {
                             val freedLabel = formatStorageBytesLabel(freedBytes)
                             if (deletedChunks.size == 1) {
-                                "Deleted ${deletedChunks.first().shortLabel} chunk window ($freedLabel freed)."
+                                "Deleted ${deletedChunks.first().shortLabel} ($freedLabel)"
                             } else {
-                                "Deleted ${deletedChunks.size} chunk windows ($freedLabel freed)."
+                                "Deleted ${deletedChunks.size} windows ($freedLabel)"
                             }
                         }
                         blockedByActiveDictation ->
-                            "Finish active dictation before deleting the loaded chunk window."
+                            "Stop dictation first."
                         else ->
-                            "Could not remove chunk window files from storage."
+                            "Delete failed."
                     }
                 } finally {
                     isDeletingStorage = false
@@ -456,15 +456,15 @@ fun SpeechRecognitionSettingsSection(
                         deletedVariants.isNotEmpty() -> {
                             val freedLabel = formatStorageBytesLabel(freedBytes)
                             if (deletedVariants.size == 1) {
-                                "Deleted Parakeet ${deletedVariants.first().shortLabel} ($freedLabel freed)."
+                                "Deleted ${deletedVariants.first().shortLabel} ($freedLabel)"
                             } else {
-                                "Deleted ${deletedVariants.size} Parakeet variants ($freedLabel freed)."
+                                "Deleted ${deletedVariants.size} variants ($freedLabel)"
                             }
                         }
                         blockedByActiveDictation ->
-                            "Finish active dictation before deleting the loaded Parakeet variant."
+                            "Stop dictation first."
                         else ->
-                            "Could not remove Parakeet variant files from storage."
+                            "Delete failed."
                     }
                 } finally {
                     isDeletingStorage = false
@@ -553,11 +553,11 @@ fun SpeechRecognitionSettingsSection(
                     storageRefreshTick++
                     storageActionFeedback = when {
                         removedCount > 0 ->
-                            "Freed ${formatStorageBytesLabel(freedBytes)} of unused storage."
+                            "Freed ${formatStorageBytesLabel(freedBytes)}"
                         blockedByActiveDictation ->
-                            "Finish active dictation before cleaning unused models."
+                            "Stop dictation first."
                         else ->
-                            "No unused model files could be removed."
+                            "Nothing removed."
                     }
                 } finally {
                     isDeletingStorage = false
@@ -798,11 +798,13 @@ fun SpeechRecognitionSettingsSection(
                                 Text(
                                     text = when {
                                         isNemotronSelected ->
-                                            "${activeNemotronChunkDisplay.shortLabel} INT8 · CPU · 40 locales · AI supported"
+                                            "${activeNemotronChunkDisplay.shortLabel} · Streaming"
                                         isParakeetSelected ->
-                                            "${activeParakeetVariantDisplay.displayLabel} · 25 languages · Punct / MiniLM V2 & AI"
+                                            "${activeParakeetVariantDisplay.displayLabel} · 25 langs"
+                                        settings.isRemoteVozActive ->
+                                            "Remote API"
                                         else ->
-                                            "25 languages · NPU / GPU / CPU · Ear, Punct / MiniLM V2 & AI"
+                                            "25 langs · On-device"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -824,11 +826,11 @@ fun SpeechRecognitionSettingsSection(
                             text = {
                                 Column {
                                     Text(
-                                        text = "Voz + Ear (Standard)",
+                                        text = "Voz + Ear",
                                         fontWeight = if (!isNemotronSelected && !isParakeetSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
-                                        text = "Ear, Punct / MiniLM V2, AI formatting, NPU/GPU & chunking",
+                                        text = "25 langs · Default",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -852,11 +854,11 @@ fun SpeechRecognitionSettingsSection(
                             text = {
                                 Column {
                                     Text(
-                                        text = "Parakeet Ultra (NPU + ONNX)",
+                                        text = "Parakeet Ultra",
                                         fontWeight = if (isParakeetSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
-                                        text = "${activeParakeetVariantDisplay.displayLabel} (${activeParakeetVariantDisplay.approxSizeLabel}) · Punct / MiniLM V2 & AI",
+                                        text = "25 langs · NPU & ONNX",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -880,11 +882,11 @@ fun SpeechRecognitionSettingsSection(
                             text = {
                                 Column {
                                     Text(
-                                        text = "Nemotron 3.5 Live (Beta)",
+                                        text = "Nemotron 3.5 Live",
                                         fontWeight = if (isNemotronSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
-                                        text = "${activeNemotronChunkDisplay.shortLabel} INT8 (${DesertAntModel.NEMOTRON_3_5_INT8.sizeMb} MB) · CPU · AI supported",
+                                        text = "40 locales · Live streaming",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -968,7 +970,7 @@ fun SpeechRecognitionSettingsSection(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Download Nemotron 3.5 (${settings.nemotronChunkSize.shortLabel})")
+                                Text("Download (${settings.nemotronChunkSize.shortLabel})")
                             }
                         }
 
@@ -1006,7 +1008,7 @@ fun SpeechRecognitionSettingsSection(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Resume Nemotron Download")
+                                Text("Resume")
                             }
                         }
 
@@ -1029,15 +1031,15 @@ fun SpeechRecognitionSettingsSection(
                                     .padding(end = 12.dp)
                             ) {
                                 Text(
-                                    text = "Auto-detect language",
+                                    text = "Auto language",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
                                     text = if (settings.nemotronAutoLanguage) {
-                                        "Automatic across 40 locales"
+                                        "40 locales"
                                     } else {
-                                        "Manual hint: ${ModelSettings.languageDisplayName(settings.preferredLanguage)}"
+                                        "Manual: ${ModelSettings.languageDisplayName(settings.preferredLanguage)}"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1070,12 +1072,12 @@ fun SpeechRecognitionSettingsSection(
                                     .padding(end = 12.dp)
                             ) {
                                 Text(
-                                    text = "Live transcript in bubble",
+                                    text = "Live bubble preview",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = "Stream preview in bubble while recording; full text pastes on Stop.",
+                                    text = "Show text while recording",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1171,7 +1173,7 @@ fun SpeechRecognitionSettingsSection(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Download Parakeet Ultra (${settings.parakeetUltraVariant.shortLabel} · ${settings.parakeetUltraVariant.approxSizeLabel})")
+                                Text("Download ${settings.parakeetUltraVariant.shortLabel} (${settings.parakeetUltraVariant.approxSizeLabel})")
                             }
                         }
 
@@ -1209,7 +1211,7 @@ fun SpeechRecognitionSettingsSection(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Resume Parakeet Download")
+                                Text("Resume")
                             }
                         }
 
@@ -1256,11 +1258,11 @@ fun SpeechRecognitionSettingsSection(
                     }
                     val vozSubtitle = when {
                         settings.isRemoteVozActive ->
-                            "Remote '${settings.remoteVozModel.trim()}' · 0 MB RAM"
+                            "API · ${settings.remoteVozModel.trim()}"
                         settings.remoteVozEnabled ->
-                            "Remote incomplete — set URL & model below"
+                            "Set URL & model below"
                         else ->
-                            "Required · Core speech recognition (25 languages)"
+                            "Speech · 25 langs"
                     }
                     ModelToggleItem(
                         title = vozTitle,
@@ -1300,7 +1302,7 @@ fun SpeechRecognitionSettingsSection(
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Download Local Voz (${DesertAntModel.VOZ.sizeMb} MB)")
+                            Text("Download Voz (${DesertAntModel.VOZ.sizeMb} MB)")
                         }
                     }
 
@@ -1313,14 +1315,9 @@ fun SpeechRecognitionSettingsSection(
                         "Ear (${DesertAntModel.EAR.sizeMb} MB)"
                     }
                     val earSubtitle = if (settings.isRemoteEarActive) {
-                        val endpointTag = if (settings.remoteEarUseSameEndpoint && settings.remoteVozEnabled) {
-                            "shared"
-                        } else {
-                            "separate"
-                        }
-                        "Remote '${settings.remoteEarModel.trim()}' ($endpointTag) · 0 MB RAM"
+                        "API · ${settings.remoteEarModel.trim()}"
                     } else {
-                        DesertAntModel.EAR.roleSummary
+                        "Auto language detection"
                     }
                     ModelToggleItem(
                         title = earTitle,
@@ -1409,7 +1406,7 @@ fun SpeechRecognitionSettingsSection(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Resume Download")
+                                Text("Resume")
                             }
                         }
                     }
@@ -1531,7 +1528,7 @@ fun SpeechRecognitionSettingsSection(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Last dictation: ${lastInferenceMs} ms for $audioSecFormatted audio ($speedupFormatted real-time)",
+                            text = "Last: ${lastInferenceMs} ms ($audioSecFormatted · $speedupFormatted)",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -1647,10 +1644,10 @@ fun SpeechRecognitionSettingsSection(
                         Text(
                             when {
                                 isWorking -> "Loading..."
-                                settings.enabledModels().isEmpty() && pipelineStatus.isReady -> "Refresh Remote Status"
+                                settings.enabledModels().isEmpty() && pipelineStatus.isReady -> "Refresh"
                                 pipelineStatus.loadedCount == pipelineStatus.enabledCount && pipelineStatus.isReady ->
-                                    "Re-Warm Models"
-                                else -> "Load Models Now"
+                                    "Re-warm"
+                                else -> "Load"
                             }
                         )
                     }
@@ -1659,7 +1656,7 @@ fun SpeechRecognitionSettingsSection(
                             onClick = { smartPipeline.evictAllModelsAsync(reason = "manual unload from Settings") },
                             enabled = !isWorking
                         ) {
-                            Text("Unload Now")
+                            Text("Unload")
                         }
                     }
                 }
@@ -1680,21 +1677,18 @@ fun SpeechRecognitionSettingsSection(
                     .alpha(if (languageSelectorEnabled) 1f else DISABLED_SECTION_ALPHA),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val selectorTitle = when {
-                    isNemotronSelected && settings.nemotronAutoLanguage -> "Language"
-                    isNemotronSelected || isParakeetSelected -> "Language Hint"
-                    settings.earEnabled -> "Fallback Language"
-                    else -> "Language"
+                val selectorTitle = if (!isNemotronSelected && !isParakeetSelected && settings.earEnabled) {
+                    "Fallback Language"
+                } else {
+                    "Language"
                 }
-                val selectorSubtitle = when {
+                val selectorSubtitle: String? = when {
                     isNemotronSelected && settings.nemotronAutoLanguage ->
-                        "Auto-detected across 40 locales. Turn off auto-detect above to choose manually."
-                    isNemotronSelected ->
-                        "Manual language hint passed to Nemotron."
+                        "Auto-detected (disable above to pick)"
                     isParakeetSelected ->
-                        "Parakeet Ultra auto-detects 25 European languages; hint is used for formatting & fallback."
+                        "Formatting & fallback hint"
                     else ->
-                        "Voz supports ${Voz.supportedLanguages.size} European languages"
+                        null
                 }
 
                 Row(
@@ -1711,19 +1705,21 @@ fun SpeechRecognitionSettingsSection(
                     when {
                         isNemotronSelected && settings.nemotronAutoLanguage -> {
                             Spacer(modifier = Modifier.width(8.dp))
-                            CapabilityBadge(text = "Auto (40 locales)")
+                            CapabilityBadge(text = "Auto · 40")
                         }
                         isParakeetSelected -> {
                             Spacer(modifier = Modifier.width(8.dp))
-                            CapabilityBadge(text = "Auto (25 langs)")
+                            CapabilityBadge(text = "Auto · 25")
                         }
                     }
                 }
-                Text(
-                    text = selectorSubtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (!selectorSubtitle.isNullOrBlank()) {
+                    Text(
+                        text = selectorSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 Row(
                     modifier = Modifier
@@ -1771,8 +1767,8 @@ fun SpeechRecognitionSettingsSection(
 
         val headerBadgeText = when {
             anyLlmPendingAutoEnable && localDownloadActive -> "Downloading..."
-            anyLlmPendingAutoEnable -> "Download Pending"
-            isLocalModeSelected && !isSelectedLlmDownloaded -> "Local · Not downloaded"
+            anyLlmPendingAutoEnable -> "Pending"
+            isLocalModeSelected && !isSelectedLlmDownloaded -> "Not downloaded"
             else -> settings.aiSectionSummaryLabel
         }
         val isAiActive = settings.isAiPostProcessingActive
@@ -1807,20 +1803,17 @@ fun SpeechRecognitionSettingsSection(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Text Formatting & AI",
+                            text = "AI Formatting",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
-                        val engineNameForAi = when {
-                            isNemotronSelected -> "Nemotron 3.5"
-                            isParakeetSelected -> "Parakeet Ultra"
-                            else -> "Voz"
+                        if (!aiSectionExpanded) {
+                            Text(
+                                text = "Cleans dictated text",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        Text(
-                            text = "Cleans fillers, self-corrections & layout ($engineNameForAi)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = when {
@@ -1864,7 +1857,7 @@ fun SpeechRecognitionSettingsSection(
                         ) {
                             AiFormatterModeCard(
                                 title = "Off",
-                                subtitle = "No LLM",
+                                subtitle = "None",
                                 selected = isAiModeOff,
                                 icon = Icons.Default.Close,
                                 modifier = Modifier.weight(1f),
@@ -1893,7 +1886,7 @@ fun SpeechRecognitionSettingsSection(
                             )
                             AiFormatterModeCard(
                                 title = "Cloud API",
-                                subtitle = "OpenAI API",
+                                subtitle = "API",
                                 selected = isCloudModeSelected,
                                 icon = Icons.Default.Cloud,
                                 modifier = Modifier.weight(1f),
@@ -1911,296 +1904,217 @@ fun SpeechRecognitionSettingsSection(
 
                         // 2. Active Mode Status / Local Model Picker / Endpoint Config
                         when {
-                            isAiModeOff -> {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = when {
-                                            settings.formattingEngineEnabled && settings.isPunctEffectivelyActive ->
-                                                "AI off. Instant Cleanup + ${settings.selectedPunctModel.shortLabel} handle formatting locally."
-                                            settings.formattingEngineEnabled ->
-                                                "AI off. Instant Cleanup handles numbers, lists & fillers locally (<1 ms)."
-                                            settings.isPunctEffectivelyActive ->
-                                                "AI off. ${settings.selectedPunctModel.shortLabel} handles punctuation & casing locally."
-                                            else ->
-                                                "AI off. Recognized text pastes as spoken."
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(12.dp)
-                                    )
-                                }
-                            }
+                            isAiModeOff -> Unit
                             isLocalModeSelected -> {
                                 // Local AI Model dropdown picker (S1-mini [Default] | Cleanup 1 | Gemma 4 E2B) — selection never auto-downloads
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = "Local AI Model",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Box(modifier = Modifier.fillMaxWidth()) {
-                                        val selectedLlmSubtitle = when (selectedLlm) {
-                                            LlmModelChoice.S1_MINI -> "${selectedLlm.sizeGbLabel} · Default · by Superwhisper"
-                                            LlmModelChoice.CLEANUP_1 -> "${selectedLlm.sizeGbLabel} · by Spokenly · 7 langs"
-                                            LlmModelChoice.GEMMA_4_E2B -> "${selectedLlm.sizeGbLabel} · Multilingual"
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    val activeGemmaBackend = pipelineStatus.activeGemmaBackendLabel
+                                    val selectedLlmTitle = when (selectedLlm) {
+                                        LlmModelChoice.CLEANUP_1 -> "Spokenly Cleanup 1"
+                                        else -> selectedLlm.title
+                                    }
+                                    val selectedLlmSubtitle = buildString {
+                                        append(selectedLlm.sizeGbLabel)
+                                        when (selectedLlm) {
+                                            LlmModelChoice.S1_MINI -> append(" · by Superwhisper")
+                                            LlmModelChoice.CLEANUP_1 -> append(" · by Spokenly")
+                                            LlmModelChoice.GEMMA_4_E2B -> append(" · Multilingual")
                                         }
-                                        Surface(
+                                        if (!activeGemmaBackend.isNullOrBlank()) {
+                                            append(" · $activeGemmaBackend")
+                                        }
+                                    }
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { llmModelDropdownExpanded = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                    ) {
+                                        Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable { llmModelDropdownExpanded = true },
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = MaterialTheme.colorScheme.surface,
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
                                             ) {
-                                                Column(
-                                                    modifier = Modifier.weight(1f),
-                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = selectedLlm.title,
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        CapabilityBadge(
-                                                            text = selectedLlm.badgeLabel,
-                                                            emphasized = true
-                                                        )
-                                                    }
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                    ) {
-                                                        if (isSelectedLlmDownloaded) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.CheckCircle,
-                                                                contentDescription = "Downloaded",
-                                                                tint = statusGreenText(),
-                                                                modifier = Modifier.size(13.dp)
-                                                            )
-                                                        }
-                                                        Text(
-                                                            text = selectedLlmSubtitle,
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
+                                                    Text(
+                                                        text = selectedLlmTitle,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    CapabilityBadge(
+                                                        text = selectedLlm.badgeLabel,
+                                                        emphasized = true
+                                                    )
                                                 }
-                                                Icon(
-                                                    imageVector = Icons.Default.ArrowDropDown,
-                                                    contentDescription = "Choose local AI model",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    if (isSelectedLlmDownloaded) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.CheckCircle,
+                                                            contentDescription = "Downloaded",
+                                                            tint = statusGreenText(),
+                                                            modifier = Modifier.size(13.dp)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = selectedLlmSubtitle,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
+                                            Icon(
+                                                imageVector = Icons.Default.ArrowDropDown,
+                                                contentDescription = "Choose local AI model",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
+                                    }
 
-                                        DropdownMenu(
-                                            expanded = llmModelDropdownExpanded,
-                                            onDismissRequest = { llmModelDropdownExpanded = false },
-                                            modifier = Modifier.fillMaxWidth(0.86f)
-                                        ) {
-                                            LlmModelChoice.entries.forEach { choice ->
-                                                val isChoiceSelected = selectedLlm == choice
-                                                val isChoiceCached = downloadedStatusMap[choice.desertAntModel] == true
-                                                val choiceSubtitle = when (choice) {
-                                                    LlmModelChoice.S1_MINI -> "${choice.sizeGbLabel} · Default · English (Superwhisper)"
-                                                    LlmModelChoice.CLEANUP_1 -> "${choice.sizeGbLabel} · 7 langs · by Spokenly"
-                                                    LlmModelChoice.GEMMA_4_E2B -> "${choice.sizeGbLabel} · 140+ langs · LiteRT-LM"
-                                                }
-                                                DropdownMenuItem(
-                                                    text = {
-                                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                            Row(
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                            ) {
-                                                                Text(
-                                                                    text = choice.title,
-                                                                    style = MaterialTheme.typography.bodyMedium,
-                                                                    fontWeight = if (isChoiceSelected) FontWeight.Bold else FontWeight.Medium
-                                                                )
-                                                                CapabilityBadge(
-                                                                    text = choice.badgeLabel,
-                                                                    emphasized = isChoiceSelected
-                                                                )
-                                                            }
-                                                            Row(
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                            ) {
-                                                                if (isChoiceCached) {
-                                                                    Icon(
-                                                                        imageVector = Icons.Default.CheckCircle,
-                                                                        contentDescription = "Downloaded",
-                                                                        tint = statusGreenText(),
-                                                                        modifier = Modifier.size(12.dp)
-                                                                    )
-                                                                }
-                                                                Text(
-                                                                    text = choiceSubtitle,
-                                                                    style = MaterialTheme.typography.bodySmall,
-                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                                )
-                                                            }
-                                                        }
-                                                    },
-                                                    trailingIcon = {
-                                                        if (isChoiceSelected) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.CheckCircle,
-                                                                contentDescription = "Selected",
-                                                                tint = MaterialTheme.colorScheme.primary,
-                                                                modifier = Modifier.size(18.dp)
+                                    DropdownMenu(
+                                        expanded = llmModelDropdownExpanded,
+                                        onDismissRequest = { llmModelDropdownExpanded = false },
+                                        modifier = Modifier.fillMaxWidth(0.86f)
+                                    ) {
+                                        LlmModelChoice.entries.forEach { choice ->
+                                            val isChoiceSelected = selectedLlm == choice
+                                            val isChoiceCached = downloadedStatusMap[choice.desertAntModel] == true
+                                            val choiceSubtitle = when (choice) {
+                                                LlmModelChoice.S1_MINI -> "${choice.sizeGbLabel} · English · by Superwhisper"
+                                                LlmModelChoice.CLEANUP_1 -> "${choice.sizeGbLabel} · 7 langs · by Spokenly"
+                                                LlmModelChoice.GEMMA_4_E2B -> "${choice.sizeGbLabel} · Multilingual"
+                                            }
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = choice.title,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                fontWeight = if (isChoiceSelected) FontWeight.Bold else FontWeight.Medium
+                                                            )
+                                                            CapabilityBadge(
+                                                                text = choice.badgeLabel,
+                                                                emphasized = isChoiceSelected
                                                             )
                                                         }
-                                                    },
-                                                    onClick = {
-                                                        llmModelDropdownExpanded = false
-                                                        ModelDownloadManager.cancelAllLlmAutoEnables()
-                                                        if (settings.selectedLlmModel != choice ||
-                                                            !settings.gemmaEnabled ||
-                                                            settings.llmProvider != LlmProviderMode.LOCAL
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                                                         ) {
-                                                            val nextDisableThinking = if (choice != settings.selectedLlmModel) {
-                                                                choice.defaultDisableThinking
-                                                            } else {
-                                                                settings.gemmaDisableThinking
-                                                            }
-                                                            persistAndReload(
-                                                                settings.copy(
-                                                                    gemmaEnabled = true,
-                                                                    llmProvider = LlmProviderMode.LOCAL,
-                                                                    selectedLlmModel = choice,
-                                                                    gemmaDisableThinking = nextDisableThinking
+                                                            if (isChoiceCached) {
+                                                                Icon(
+                                                                    imageVector = Icons.Default.CheckCircle,
+                                                                    contentDescription = "Downloaded",
+                                                                    tint = statusGreenText(),
+                                                                    modifier = Modifier.size(12.dp)
                                                                 )
+                                                            }
+                                                            Text(
+                                                                text = choiceSubtitle,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                                             )
                                                         }
                                                     }
-                                                )
-                                            }
+                                                },
+                                                trailingIcon = {
+                                                    if (isChoiceSelected) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.CheckCircle,
+                                                            contentDescription = "Selected",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                },
+                                                onClick = {
+                                                    llmModelDropdownExpanded = false
+                                                    ModelDownloadManager.cancelAllLlmAutoEnables()
+                                                    if (settings.selectedLlmModel != choice ||
+                                                        !settings.gemmaEnabled ||
+                                                        settings.llmProvider != LlmProviderMode.LOCAL
+                                                    ) {
+                                                        val nextDisableThinking = if (choice != settings.selectedLlmModel) {
+                                                            choice.defaultDisableThinking
+                                                        } else {
+                                                            settings.gemmaDisableThinking
+                                                        }
+                                                        persistAndReload(
+                                                            settings.copy(
+                                                                gemmaEnabled = true,
+                                                                llmProvider = LlmProviderMode.LOCAL,
+                                                                selectedLlmModel = choice,
+                                                                gemmaDisableThinking = nextDisableThinking
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            )
                                         }
                                     }
                                 }
 
-                                val gemmaLoadState = pipelineStatus.modelStates[selectedDesertModel]
-                                val activeGemmaBackend = pipelineStatus.activeGemmaBackendLabel
-                                val activeModelHeader = when (selectedLlm) {
-                                    LlmModelChoice.S1_MINI -> "${selectedLlm.title} by Superwhisper (${selectedLlm.sizeGbLabel})"
-                                    LlmModelChoice.CLEANUP_1 -> "Spokenly Cleanup 1 by Spokenly (${selectedLlm.sizeGbLabel})"
-                                    LlmModelChoice.GEMMA_4_E2B -> "${selectedLlm.title} (${selectedLlm.sizeGbLabel})"
-                                }
-                                val activeModelMeta = when {
-                                    selectedLlm == LlmModelChoice.S1_MINI && !activeGemmaBackend.isNullOrBlank() ->
-                                        "English · LiteRT-LM · $activeGemmaBackend"
-                                    selectedLlm == LlmModelChoice.S1_MINI ->
-                                        "English · LiteRT-LM · Auto-unloads when idle"
-                                    selectedLlm == LlmModelChoice.CLEANUP_1 && !activeGemmaBackend.isNullOrBlank() ->
-                                        "7 langs · llama.cpp · $activeGemmaBackend"
-                                    selectedLlm == LlmModelChoice.CLEANUP_1 ->
-                                        "EN/ES/FR/DE/PT/IT/NL · llama.cpp CPU · Auto-unloads when idle"
-                                    !activeGemmaBackend.isNullOrBlank() ->
-                                        "LiteRT-LM · $activeGemmaBackend"
-                                    else ->
-                                        "LiteRT-LM · Auto-unloads when idle"
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                if (localDownloadActive) {
+                                    ModelDownloadProgressSection(
+                                        activeDownloadState = downloadState,
+                                        onPause = { ModelDownloadManager.pauseDownloads() },
+                                        onResume = { handleOptionalToggle(selectedDesertModel, true) }
+                                    )
+                                } else if (!isSelectedLlmDownloaded) {
+                                    OutlinedButton(
+                                        onClick = { handleOptionalToggle(selectedDesertModel, true) },
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = activeModelHeader,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                                Text(
-                                                    text = activeModelMeta,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            val stateLabel = when {
-                                                localDownloadActive -> "Downloading"
-                                                gemmaLoadState == ModelLoadState.LOADED || gemmaLoadState == ModelLoadState.ACTIVE -> "In RAM"
-                                                isSelectedLlmDownloaded -> "Ready"
-                                                else -> "Not Downloaded"
-                                            }
-                                            CapabilityBadge(
-                                                text = stateLabel,
-                                                emphasized = isSelectedLlmDownloaded || localDownloadActive
-                                            )
-                                        }
-                                        if (localDownloadActive) {
-                                            ModelDownloadProgressSection(
-                                                activeDownloadState = downloadState,
-                                                onPause = { ModelDownloadManager.pauseDownloads() },
-                                                onResume = { handleOptionalToggle(selectedDesertModel, true) }
-                                            )
-                                        } else if (!isSelectedLlmDownloaded) {
-                                            OutlinedButton(
-                                                onClick = { handleOptionalToggle(selectedDesertModel, true) },
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.CloudDownload,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Download ${selectedLlm.title} (${selectedLlm.sizeGbLabel})")
-                                            }
-                                        }
-                                        if (downloadState.errorMessage != null &&
-                                            downloadState.activeModel == selectedDesertModel
-                                        ) {
-                                            Text(
-                                                text = downloadState.errorMessage ?: "",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.error
-                                            )
-                                            Button(
-                                                onClick = { handleOptionalToggle(selectedDesertModel, true) },
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.PlayArrow,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Resume Download")
-                                            }
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Default.CloudDownload,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Download ${selectedLlm.title} (${selectedLlm.sizeGbLabel})")
+                                    }
+                                }
+                                if (downloadState.errorMessage != null &&
+                                    downloadState.activeModel == selectedDesertModel
+                                ) {
+                                    Text(
+                                        text = downloadState.errorMessage ?: "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    Button(
+                                        onClick = { handleOptionalToggle(selectedDesertModel, true) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Resume")
                                     }
                                 }
                             }
@@ -2214,11 +2128,11 @@ fun SpeechRecognitionSettingsSection(
                                         presets = OpenAiCompatibleClient.PRESETS.asCompat(),
                                         urlPlaceholder = "https://api.openai.com/v1",
                                         modelPlaceholder = "gpt-4o-mini",
-                                        urlSupportingDefault = "Base URL, host:port (Ollama/LM Studio), or /chat/completions.",
+                                        urlSupportingDefault = "Base URL or /chat/completions",
                                         resolveEndpointPreview = OpenAiCompatibleClient::resolveChatCompletionsUrl,
                                         includeAudioModelsInFetch = false,
                                         timeoutOptions = listOf(10, 20, 30, 45),
-                                        testButtonLabel = "Test Connection",
+                                        testButtonLabel = "Test",
                                         testingButtonLabel = "Testing...",
                                         onFieldsCommit = { url, key, model ->
                                             persistAndReload(
@@ -2249,7 +2163,7 @@ fun SpeechRecognitionSettingsSection(
                                                 customReasoningEffort = settings.openAiCustomReasoningEffort
                                             )
                                         },
-                                        footerTip = "Audio is transcribed locally first; only transcript text is sent."
+                                        footerTip = "Audio stays local; only text is sent."
                                     )
                                 }
                             }
@@ -2291,11 +2205,13 @@ fun SpeechRecognitionSettingsSection(
                                         }
                                     }
                                 )
-                                Text(
-                                    text = "S1-mini by Superwhisper cleans English speech using these control tags (Auto switches to Email in mail apps).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                if (settings.s1MiniContextMode == S1MiniContextMode.AUTO) {
+                                    Text(
+                                        text = "Auto uses Email in mail apps.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         } else if (isCleanup1LocalSelected) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2310,16 +2226,18 @@ fun SpeechRecognitionSettingsSection(
                                         }
                                     }
                                 )
-                                Text(
-                                    text = "Spokenly Cleanup 1 by Spokenly formats EN, ES, FR, DE, PT, IT & NL dictation (Auto matches text before your cursor).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                if (settings.cleanup1Tone == Cleanup1Tone.AUTO) {
+                                    Text(
+                                        text = "Auto matches text before cursor.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         } else if (!isAiModeOff) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "Formatting Style",
+                                    text = "Style",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -2441,16 +2359,16 @@ fun SpeechRecognitionSettingsSection(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = if (customPromptDraft.isBlank()) {
-                                                "Using default prompt until text is entered."
-                                            } else {
-                                                "Custom vocabulary & formatting guardrails apply automatically."
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                        if (customPromptDraft.isBlank()) {
+                                            Text(
+                                                text = "Blank uses default.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        } else {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
                                         if (customPromptDraft.isNotBlank()) {
                                             Spacer(modifier = Modifier.width(8.dp))
                                             OutlinedButton(
@@ -2477,8 +2395,8 @@ fun SpeechRecognitionSettingsSection(
 
                         // 4. Instant Cleanup (No AI) — simple standalone or pre-LLM switch
                         SettingToggleRow(
-                            title = "Instant Cleanup (No AI)",
-                            subtitle = "Fast rule-based numbers, units, dates & fillers (<1 ms).",
+                            title = "Instant Cleanup",
+                            subtitle = "Numbers, lists & fillers (no AI)",
                             checked = settings.formattingEngineEnabled,
                             onCheckedChange = {
                                 persistAndReload(settings.copy(formattingEngineEnabled = it))
@@ -2491,16 +2409,16 @@ fun SpeechRecognitionSettingsSection(
 
                             val advancedSummary = when {
                                 isCloudModeSelected ->
-                                    "Reasoning: ${settings.openAiThinkingEffort.title} · Chunking: ${if (settings.openAiChunkingEnabled) "On" else "Off"} · Prompt"
+                                    "Reasoning: ${settings.openAiThinkingEffort.title} · Chunks: ${if (settings.openAiChunkingEnabled) "On" else "Off"}"
                                 isS1MiniLocalSelected || isCleanup1LocalSelected ->
-                                    "Direct · Chunking: ${if (settings.localLlmChunkingEnabled) "On" else "Off"} · Prompt & Benchmark"
+                                    "Chunks: ${if (settings.localLlmChunkingEnabled) "On" else "Off"} · Prompt · Benchmark"
                                 else -> {
                                     val thinkSummary = if (settings.gemmaDisableThinking) {
                                         "Off"
                                     } else {
                                         settings.localThinkingEffort.title
                                     }
-                                    "Thinking: $thinkSummary · Chunking: ${if (settings.localLlmChunkingEnabled) "On" else "Off"} · Prompt & Benchmark"
+                                    "Think: $thinkSummary · Chunks: ${if (settings.localLlmChunkingEnabled) "On" else "Off"}"
                                 }
                             }
 
@@ -2519,7 +2437,7 @@ fun SpeechRecognitionSettingsSection(
                                         .padding(end = 8.dp)
                                 ) {
                                     Text(
-                                        text = "Advanced AI Options",
+                                        text = "Advanced",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -2544,16 +2462,8 @@ fun SpeechRecognitionSettingsSection(
                                         if (!isS1MiniLocalSelected && !isCleanup1LocalSelected) {
                                             val activeThinkingSupported = selectedLlm.supportsThinking
                                             SettingToggleRow(
-                                                title = if (activeThinkingSupported) {
-                                                    "Disable Model Thinking"
-                                                } else {
-                                                    "Disable Model Thinking (Always Direct)"
-                                                },
-                                                subtitle = if (activeThinkingSupported) {
-                                                    "Skip ${selectedLlm.title} reasoning for lower latency."
-                                                } else {
-                                                    "${selectedLlm.title} runs directly without thinking."
-                                                },
+                                                title = "Disable thinking",
+                                                subtitle = "Faster, skips reasoning",
                                                 checked = if (activeThinkingSupported) settings.gemmaDisableThinking else true,
                                                 enabled = activeThinkingSupported,
                                                 onCheckedChange = { disableThinking ->
@@ -2565,8 +2475,8 @@ fun SpeechRecognitionSettingsSection(
 
                                             if (activeThinkingSupported) {
                                                 SettingToggleRow(
-                                                    title = "Adaptive Smart Thinking",
-                                                    subtitle = "Think only on edits, corrections, or lists.",
+                                                    title = "Adaptive thinking",
+                                                    subtitle = "Only on complex edits",
                                                     checked = settings.gemmaAdaptiveThinking && !settings.gemmaDisableThinking,
                                                     enabled = !settings.gemmaDisableThinking,
                                                     onCheckedChange = { adaptive ->
@@ -2576,8 +2486,8 @@ fun SpeechRecognitionSettingsSection(
 
                                                 if (!settings.gemmaDisableThinking) {
                                                     ThinkingEffortDropdown(
-                                                        title = "Thinking Effort",
-                                                        subtitle = "Reasoning budget when ${selectedLlm.title} thinking is on.",
+                                                        title = "Thinking effort",
+                                                        subtitle = null,
                                                         options = LlmThinkingEffort.LOCAL_OPTIONS,
                                                         selected = settings.localThinkingEffort,
                                                         onSelect = { effort ->
@@ -2589,8 +2499,8 @@ fun SpeechRecognitionSettingsSection(
                                         }
 
                                         SettingToggleRow(
-                                            title = "Split Long Text into Chunks",
-                                            subtitle = "Process long speech in bounded passes.",
+                                            title = "Chunk long text",
+                                            subtitle = null,
                                             checked = settings.localLlmChunkingEnabled,
                                             onCheckedChange = { chunking ->
                                                 persistAndReload(settings.copy(localLlmChunkingEnabled = chunking))
@@ -2598,8 +2508,8 @@ fun SpeechRecognitionSettingsSection(
                                         )
                                     } else {
                                         ThinkingEffortDropdown(
-                                            title = "Reasoning Effort",
-                                            subtitle = "Sent as reasoning_effort; hidden thinking blocks are stripped.",
+                                            title = "Reasoning effort",
+                                            subtitle = null,
                                             options = LlmThinkingEffort.API_OPTIONS,
                                             selected = settings.openAiThinkingEffort,
                                             allowCustom = true,
@@ -2619,8 +2529,8 @@ fun SpeechRecognitionSettingsSection(
                                         )
 
                                         SettingToggleRow(
-                                            title = "Split Long Text into Chunks",
-                                            subtitle = "Off by default for single-pass cloud formatting.",
+                                            title = "Chunk long text",
+                                            subtitle = null,
                                             checked = settings.openAiChunkingEnabled,
                                             onCheckedChange = { chunking ->
                                                 persistAndReload(settings.copy(openAiChunkingEnabled = chunking))
@@ -2655,7 +2565,7 @@ fun SpeechRecognitionSettingsSection(
                                                             .padding(end = 8.dp)
                                                     ) {
                                                         Text(
-                                                            text = "Active Control Line & Prompt (S1-mini)",
+                                                            text = "Prompt (S1-mini)",
                                                             style = MaterialTheme.typography.labelMedium,
                                                             fontWeight = FontWeight.SemiBold,
                                                             color = MaterialTheme.colorScheme.primary
@@ -2682,13 +2592,13 @@ fun SpeechRecognitionSettingsSection(
                                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                                     ) {
                                                         Text(
-                                                            text = "Control header: $activeS1ControlLine",
+                                                            text = activeS1ControlLine,
                                                             style = MaterialTheme.typography.labelSmall,
                                                             fontWeight = FontWeight.SemiBold,
                                                             color = MaterialTheme.colorScheme.onSurface
                                                         )
                                                         Text(
-                                                            text = "System prompt: ${GemmaTextProcessor.S1_MINI_SYSTEM_PROMPT}",
+                                                            text = GemmaTextProcessor.S1_MINI_SYSTEM_PROMPT,
                                                             style = MaterialTheme.typography.bodySmall,
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                                         )
@@ -2725,7 +2635,7 @@ fun SpeechRecognitionSettingsSection(
                                                             .padding(end = 8.dp)
                                                     ) {
                                                         Text(
-                                                            text = "Active Prompt Format (Cleanup 1 · Tone: ${settings.cleanup1Tone.label})",
+                                                            text = "Prompt (Cleanup 1)",
                                                             style = MaterialTheme.typography.labelMedium,
                                                             fontWeight = FontWeight.SemiBold,
                                                             color = MaterialTheme.colorScheme.primary
@@ -2772,11 +2682,7 @@ fun SpeechRecognitionSettingsSection(
                                             llmChoice = selectedLlm
                                         )
                                         var instructionPreviewExpanded by rememberSaveable { mutableStateOf(false) }
-                                        val instructionHeaderTitle = if (isCloudModeSelected) {
-                                            "Active System Prompt (Cloud API · ${settings.gemmaPromptPreset.shortLabel})"
-                                        } else {
-                                            "Active System Prompt (${selectedLlm.title} · ${settings.gemmaPromptPreset.shortLabel})"
-                                        }
+                                        val instructionHeaderTitle = "Prompt (${settings.gemmaPromptPreset.shortLabel})"
                                         Surface(
                                             shape = RoundedCornerShape(10.dp),
                                             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
@@ -2804,7 +2710,7 @@ fun SpeechRecognitionSettingsSection(
                                                         )
                                                         if (!instructionPreviewExpanded) {
                                                             Text(
-                                                                text = "Tap to view or customize prompt",
+                                                                text = "Tap to view",
                                                                 style = MaterialTheme.typography.labelSmall,
                                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                                             )
@@ -2844,7 +2750,7 @@ fun SpeechRecognitionSettingsSection(
                                                                 modifier = Modifier.size(16.dp)
                                                             )
                                                             Spacer(modifier = Modifier.width(6.dp))
-                                                            Text("Copy as Custom Prompt")
+                                                            Text("Edit as Custom")
                                                         }
                                                     }
                                                 }
@@ -2899,7 +2805,7 @@ fun SpeechRecognitionSettingsSection(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "Hardware Acceleration",
+                                text = "Acceleration",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f, fill = false)
@@ -2919,33 +2825,17 @@ fun SpeechRecognitionSettingsSection(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = when {
-                                    isNemotronSelected ->
-                                        "Nemotron uses CPU; selector applies to ${settings.selectedLlmModel.shortLabel}."
-                                    isParakeetSelected && !parakeetUsesHwAccel ->
-                                        "${settings.parakeetUltraVariant.shortLabel} uses CPU; selector applies to ${settings.selectedLlmModel.shortLabel}."
-                                    else ->
-                                        "Detected: ${pipelineStatus.detectedNpuSummary}"
+                                text = if (isNemotronSelected || (isParakeetSelected && !parakeetUsesHwAccel)) {
+                                    "Applies to ${settings.selectedLlmModel.shortLabel}"
+                                } else {
+                                    pipelineStatus.detectedNpuSummary
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else {
-                            val cpuOnlyReason = buildString {
-                                append(
-                                    if (isParakeetSelected) {
-                                        "Parakeet Ultra (${settings.parakeetUltraVariant.shortLabel}) runs strictly on CPU"
-                                    } else {
-                                        "Nemotron 3.5 runs strictly on CPU"
-                                    }
-                                )
-                                if (settings.isLocalLlmEnabled && !localLlmUsesLitertDelegate) {
-                                    append(" and ${settings.selectedLlmModel.shortLabel} runs on llama.cpp CPU")
-                                }
-                                append("; NPU/GPU delegate selection is disabled.")
-                            }
                             Text(
-                                text = cpuOnlyReason,
+                                text = "Active models run on CPU only.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -3023,7 +2913,7 @@ fun SpeechRecognitionSettingsSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Custom Vocabulary",
+                        text = "Vocabulary",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f)
@@ -3031,18 +2921,18 @@ fun SpeechRecognitionSettingsSection(
                     if (isNemotronSelected) {
                         Spacer(modifier = Modifier.width(8.dp))
                         CapabilityBadge(
-                            text = if (settings.isAiPostProcessingActive) "Used by AI" else "Needs AI Formatter"
+                            text = if (settings.isAiPostProcessingActive) "AI" else "Needs AI"
                         )
                     }
                 }
                 Text(
                     text = when {
                         !isNemotronSelected ->
-                            "Boosts accuracy for names, jargon, and acronyms."
+                            "Names, jargon & acronyms"
                         settings.isAiPostProcessingActive ->
-                            "Passed to ${if (settings.isOpenAiApiEnabled) settings.openAiModel.trim() else settings.selectedLlmModel.shortLabel} for exact spelling."
+                            "Applied via ${if (settings.isOpenAiApiEnabled) settings.openAiModel.trim() else settings.selectedLlmModel.shortLabel}"
                         else ->
-                            "Enable Local AI or Cloud API above to apply vocabulary with Nemotron."
+                            "Requires AI Formatting"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -3056,7 +2946,7 @@ fun SpeechRecognitionSettingsSection(
                     OutlinedTextField(
                         value = newVocabInput,
                         onValueChange = { newVocabInput = it },
-                        label = { Text("Add word or phrase") },
+                        label = { Text("Add word") },
                         singleLine = true,
                         enabled = vocabEnabled,
                         modifier = Modifier.weight(1f)
@@ -3211,18 +3101,12 @@ fun SpeechRecognitionSettingsSection(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Model Storage",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "On-device weights & caches",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = "Storage",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer
@@ -3323,7 +3207,7 @@ fun SpeechRecognitionSettingsSection(
                                     color = MaterialTheme.colorScheme.onPrimary
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Cleaning unused storage...")
+                                Text("Cleaning...")
                             } else {
                                 Icon(
                                     imageVector = Icons.Default.DeleteOutline,
@@ -3331,15 +3215,9 @@ fun SpeechRecognitionSettingsSection(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Free ${formatStorageBytesLabel(reclaimableBytes)} Unused")
+                                Text("Free ${formatStorageBytesLabel(reclaimableBytes)}")
                             }
                         }
-                    } else {
-                        Text(
-                            text = "All cached model files are currently active.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 } else {
                     Surface(
@@ -3348,7 +3226,7 @@ fun SpeechRecognitionSettingsSection(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "No offline models stored on device (0 MB).",
+                            text = "No local models (0 MB)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(12.dp)
@@ -3409,42 +3287,34 @@ fun SpeechRecognitionSettingsSection(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    val detailText = when {
+                    val detailText: String? = when {
                         model == DesertAntModel.NEMOTRON_3_5_INT8 -> {
                             val windowWord = if (cachedOrPartialChunks.size == 1) "window" else "windows"
-                            if (!settings.nemotronLiveModeEnabled) {
-                                "Unused · ${cachedOrPartialChunks.size} $windowWord"
-                            } else {
-                                "${cachedOrPartialChunks.size} $windowWord · Core ${formatStorageBytesLabel(nemotronSharedCoreBytes)}"
-                            }
+                            "${cachedOrPartialChunks.size} $windowWord"
                         }
                         model == DesertAntModel.PARAKEET_ULTRA -> {
                             val variantWord = if (cachedOrPartialParakeetVariants.size == 1) "variant" else "variants"
-                            if (!settings.parakeetUltraModeEnabled) {
-                                "Unused · ${cachedOrPartialParakeetVariants.size} $variantWord"
-                            } else {
-                                "${cachedOrPartialParakeetVariants.size} $variantWord · Core ${formatStorageBytesLabel(parakeetSharedCoreBytes)}"
-                            }
+                            "${cachedOrPartialParakeetVariants.size} $variantWord"
                         }
                         model == DesertAntModel.VOZ && settings.isRemoteVozActive ->
-                            "Unused — Remote Voz API active"
+                            "Using Remote API"
                         model == DesertAntModel.EAR && settings.isRemoteEarActive ->
-                            "Unused — Remote Ear API active"
-                        settings.nemotronLiveModeEnabled && model != DesertAntModel.NEMOTRON_3_5_INT8 && !isEnabled ->
-                            "Unused while Nemotron Live is active"
-                        settings.parakeetUltraModeEnabled && model != DesertAntModel.PARAKEET_ULTRA && !isEnabled ->
-                            "Unused while Parakeet Ultra is active"
+                            "Using Remote API"
                         isBypassedByAi ->
-                            "Bypassed by ${if (settings.isOpenAiApiEnabled) "OpenAI API" else settings.selectedLlmModel.shortLabel}"
-                        isLocallyRequired ->
-                            "Required for local Voz transcription"
+                            "Bypassed by ${if (settings.isOpenAiApiEnabled) "Cloud API" else settings.selectedLlmModel.shortLabel}"
                         !isDownloaded ->
-                            "Incomplete download cache"
-                        isEnabled ->
-                            "Optional · Tap Remove to disable & free space"
+                            "Incomplete"
                         else ->
-                            "Inactive on disk"
+                            null
                     }
+                    val hasActionButton = !isLocallyRequired && !(
+                        (model == DesertAntModel.NEMOTRON_3_5_INT8 &&
+                            settings.nemotronLiveModeEnabled &&
+                            unusedNemotronChunksOnDisk.isEmpty()) ||
+                            (model == DesertAntModel.PARAKEET_ULTRA &&
+                                settings.parakeetUltraModeEnabled &&
+                                unusedParakeetVariantsOnDisk.isEmpty())
+                        )
 
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -3486,6 +3356,14 @@ fun SpeechRecognitionSettingsSection(
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
+                                    if (isLocallyRequired) {
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = "Required",
+                                            modifier = Modifier.size(15.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
@@ -3496,148 +3374,147 @@ fun SpeechRecognitionSettingsSection(
                                 )
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = detailText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(end = 8.dp)
-                                )
-                                when {
-                                    isLocallyRequired -> {
-                                        Icon(
-                                            imageVector = Icons.Default.Lock,
-                                            contentDescription = "Required",
-                                            modifier = Modifier.size(18.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            if (!detailText.isNullOrBlank() || hasActionButton) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (!detailText.isNullOrBlank()) {
+                                        Text(
+                                            text = detailText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 8.dp)
                                         )
+                                    } else {
+                                        Spacer(modifier = Modifier.weight(1f))
                                     }
-                                    model == DesertAntModel.NEMOTRON_3_5_INT8 && !settings.nemotronLiveModeEnabled -> {
-                                        OutlinedButton(
-                                            enabled = !isDeletingStorage,
-                                            onClick = { deleteLocalModelsSafely(listOf(model)) },
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = "Delete All",
-                                                color = MaterialTheme.colorScheme.error,
-                                                maxLines = 1
-                                            )
+                                    when {
+                                        isLocallyRequired -> Unit
+                                        model == DesertAntModel.NEMOTRON_3_5_INT8 && !settings.nemotronLiveModeEnabled -> {
+                                            OutlinedButton(
+                                                enabled = !isDeletingStorage,
+                                                onClick = { deleteLocalModelsSafely(listOf(model)) },
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Delete All",
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
-                                    }
-                                    model == DesertAntModel.NEMOTRON_3_5_INT8 && unusedNemotronChunksOnDisk.isNotEmpty() -> {
-                                        OutlinedButton(
-                                            enabled = !isDeletingStorage,
-                                            onClick = { deleteNemotronChunksSafely(unusedNemotronChunksOnDisk) },
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = "Clean Unused",
-                                                color = MaterialTheme.colorScheme.error,
-                                                maxLines = 1
-                                            )
+                                        model == DesertAntModel.NEMOTRON_3_5_INT8 && unusedNemotronChunksOnDisk.isNotEmpty() -> {
+                                            OutlinedButton(
+                                                enabled = !isDeletingStorage,
+                                                onClick = { deleteNemotronChunksSafely(unusedNemotronChunksOnDisk) },
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Clean Unused",
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
-                                    }
-                                    model == DesertAntModel.NEMOTRON_3_5_INT8 -> Unit
-                                    model == DesertAntModel.PARAKEET_ULTRA && !settings.parakeetUltraModeEnabled -> {
-                                        OutlinedButton(
-                                            enabled = !isDeletingStorage,
-                                            onClick = { deleteLocalModelsSafely(listOf(model)) },
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = "Delete All",
-                                                color = MaterialTheme.colorScheme.error,
-                                                maxLines = 1
-                                            )
+                                        model == DesertAntModel.NEMOTRON_3_5_INT8 -> Unit
+                                        model == DesertAntModel.PARAKEET_ULTRA && !settings.parakeetUltraModeEnabled -> {
+                                            OutlinedButton(
+                                                enabled = !isDeletingStorage,
+                                                onClick = { deleteLocalModelsSafely(listOf(model)) },
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Delete All",
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
-                                    }
-                                    model == DesertAntModel.PARAKEET_ULTRA && unusedParakeetVariantsOnDisk.isNotEmpty() -> {
-                                        OutlinedButton(
-                                            enabled = !isDeletingStorage,
-                                            onClick = { deleteParakeetVariantsSafely(unusedParakeetVariantsOnDisk) },
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = "Clean Unused",
-                                                color = MaterialTheme.colorScheme.error,
-                                                maxLines = 1
-                                            )
+                                        model == DesertAntModel.PARAKEET_ULTRA && unusedParakeetVariantsOnDisk.isNotEmpty() -> {
+                                            OutlinedButton(
+                                                enabled = !isDeletingStorage,
+                                                onClick = { deleteParakeetVariantsSafely(unusedParakeetVariantsOnDisk) },
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Clean Unused",
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
-                                    }
-                                    model == DesertAntModel.PARAKEET_ULTRA -> Unit
-                                    canDelete -> {
-                                        OutlinedButton(
-                                            enabled = !isDeletingStorage,
-                                            onClick = { deleteLocalModelsSafely(listOf(model)) },
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = "Delete",
-                                                color = MaterialTheme.colorScheme.error,
-                                                maxLines = 1
-                                            )
+                                        model == DesertAntModel.PARAKEET_ULTRA -> Unit
+                                        canDelete -> {
+                                            OutlinedButton(
+                                                enabled = !isDeletingStorage,
+                                                onClick = { deleteLocalModelsSafely(listOf(model)) },
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Delete",
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
-                                    }
-                                    else -> {
-                                        OutlinedButton(
-                                            enabled = !isDeletingStorage,
-                                            onClick = { deleteLocalModelsSafely(listOf(model)) },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Remove", maxLines = 1)
+                                        else -> {
+                                            OutlinedButton(
+                                                enabled = !isDeletingStorage,
+                                                onClick = { deleteLocalModelsSafely(listOf(model)) },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Remove", maxLines = 1)
+                                            }
                                         }
                                     }
                                 }
@@ -3646,7 +3523,7 @@ fun SpeechRecognitionSettingsSection(
                             if (model == DesertAntModel.NEMOTRON_3_5_INT8 && cachedOrPartialChunks.isNotEmpty()) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                                 Text(
-                                    text = "Streaming Chunk Windows",
+                                    text = "Chunk Windows",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -4104,7 +3981,10 @@ private fun ModelToggleItem(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (loadState != null) {
+                if (loadState != null &&
+                    loadState != ModelLoadState.DISABLED &&
+                    (checked || loadState != ModelLoadState.STANDBY)
+                ) {
                     val statusColor = when (loadState) {
                         ModelLoadState.LOADED -> statusGreenText()
                         ModelLoadState.ACTIVE -> MaterialTheme.colorScheme.primary
@@ -4113,7 +3993,7 @@ private fun ModelToggleItem(
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Text(
-                        text = "Status: ${loadState.label}",
+                        text = loadState.label,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = statusColor
@@ -4285,12 +4165,12 @@ private fun LlmSpeedBenchmarkSection(
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
                     Text(
-                        text = "Speed Benchmark (${selectedLlm.title})",
+                        text = "Benchmark",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Measure prompt cache & tokens/sec",
+                        text = "Measure speed (tok/s)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -4332,7 +4212,7 @@ private fun LlmSpeedBenchmarkSection(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Benchmark Input",
+                                    text = "Sample",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -4503,7 +4383,7 @@ private fun LlmSpeedBenchmarkSection(
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Benchmarking...")
+                            Text("Running...")
                         } else {
                             Icon(
                                 imageVector = Icons.Default.Bolt,
@@ -4511,7 +4391,7 @@ private fun LlmSpeedBenchmarkSection(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Benchmark ${selectedLlm.shortLabel}")
+                            Text("Run Benchmark")
                         }
                     }
 
@@ -4577,7 +4457,7 @@ private fun LlmSpeedBenchmarkSection(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 BenchmarkMetricPassCard(
-                                    title = "Prompt Uncached",
+                                    title = "Uncached",
                                     metrics = result.uncached,
                                     highlighted = false,
                                     extraNote = "Prefill: ${result.uncached.prefillTokens} tok (${String.format(Locale.US, "%.0f", result.uncached.prefillTokensPerSec)} tok/s)",
@@ -4585,7 +4465,7 @@ private fun LlmSpeedBenchmarkSection(
                                 )
                                 if (result.cached != null) {
                                     BenchmarkMetricPassCard(
-                                        title = "Prompt Cached",
+                                        title = "Cached",
                                         metrics = result.cached,
                                         highlighted = true,
                                         extraNote = if (result.cachedSystemPromptTokens > 0) {
@@ -4644,7 +4524,7 @@ private fun LlmSpeedBenchmarkSection(
                             HorizontalDivider()
 
                             Text(
-                                text = "Model Output:",
+                                text = "Output",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
@@ -4931,7 +4811,7 @@ internal fun NemotronChunkSizeSelector(
             }
         }
         Text(
-            text = "${displayChunk.shortLabel} · ${displayChunk.summary} (~627 MB uncached)",
+            text = "${displayChunk.summary} · ~627 MB",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -4981,7 +4861,7 @@ internal fun ParakeetUltraVariantSelector(
 
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = "LiteRT (NPU / GPU / CPU)",
+                text = "LiteRT",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -4995,7 +4875,7 @@ internal fun ParakeetUltraVariantSelector(
 
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = "ONNX (CPU)",
+                text = "ONNX",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -5008,16 +4888,16 @@ internal fun ParakeetUltraVariantSelector(
         }
 
         Text(
-            text = "${displayVariant.displayLabel} (${displayVariant.approxSizeLabel}) · ${displayVariant.summary}",
+            text = "${displayVariant.approxSizeLabel} · ${displayVariant.summary}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         if (displayVariant == ParakeetUltraVariant.LITERT_NPU) {
             Text(
                 text = if (detectedSoc != null) {
-                    "AOT NPU binary ready: ${detectedSoc.chipDisplayName}"
+                    "NPU ready: ${detectedSoc.chipDisplayName}"
                 } else {
-                    "NPU AOT fallback: JIT NPU / GPU / CPU FP16"
+                    "Fallback: JIT NPU / GPU / CPU"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = if (detectedSoc != null) statusGreenText() else MaterialTheme.colorScheme.onSurfaceVariant
@@ -5157,13 +5037,13 @@ private fun PunctuationFormatterPickerSection(
         )
     }
 
-    val subtitleText = when {
+    val subtitleText: String? = when {
         !settings.punctEnabled && !isPendingDownload ->
-            "Off · Uses raw speech engine punctuation."
+            null
         isAiBypassed && settings.isOpenAiApiEnabled ->
-            "Bypassed while OpenAI API (${settings.openAiModel.trim()}) is active"
+            "Bypassed by Cloud API"
         isAiBypassed ->
-            "Bypassed while ${settings.selectedLlmModel.shortLabel} is active"
+            "Bypassed by ${settings.selectedLlmModel.shortLabel}"
         else ->
             selectedChoice.summary
     }
@@ -5178,7 +5058,7 @@ private fun PunctuationFormatterPickerSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Punctuation & Casing",
+                text = "Punctuation",
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
@@ -5201,11 +5081,13 @@ private fun PunctuationFormatterPickerSection(
             }
         }
 
-        Text(
-            text = subtitleText,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        if (!subtitleText.isNullOrBlank()) {
+            Text(
+                text = subtitleText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -5213,7 +5095,7 @@ private fun PunctuationFormatterPickerSection(
         ) {
             SelectableModelOptionChip(
                 title = "Off",
-                subtitle = "None",
+                subtitle = "Raw",
                 selected = !settings.punctEnabled && !isPendingDownload,
                 isCached = false,
                 modifier = Modifier.weight(1f),
@@ -5272,7 +5154,7 @@ private fun PunctuationFormatterPickerSection(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Resume ${selectedChoice.shortLabel} Download")
+                    Text("Resume")
                 }
             }
         }

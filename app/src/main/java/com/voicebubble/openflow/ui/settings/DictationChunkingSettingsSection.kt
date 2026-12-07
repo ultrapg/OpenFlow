@@ -109,9 +109,9 @@ fun DictationChunkingSettingsSection(
 
             Text(
                 text = if (isNemotronLiveMode) {
-                    "Controls live vs batch decoding. Change window size in Recognition Engine above."
+                    "Live vs batch decoding"
                 } else {
-                    "Splits long dictation at pauses for seamless live transcription."
+                    "Splits long speech at pauses"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -121,11 +121,11 @@ fun DictationChunkingSettingsSection(
 
             if (isNemotronLiveMode) {
                 ChunkSwitchRow(
-                    title = "Transcribe while recording",
+                    title = "Live transcription",
                     subtitle = if (settings.liveTranscriptionEnabled) {
-                        "Streams in ${nemotronChunkSize.shortLabel} chunks and pastes full text on Stop."
+                        "Streams ${nemotronChunkSize.shortLabel} chunks"
                     } else {
-                        "Records full audio first and decodes on Stop."
+                        "Decodes on Stop"
                     },
                     checked = settings.liveTranscriptionEnabled,
                     onCheckedChange = { apply(settings.copy(liveTranscriptionEnabled = it), persist = true) }
@@ -133,14 +133,14 @@ fun DictationChunkingSettingsSection(
 
                 if (!settings.liveTranscriptionEnabled) {
                     ChunkSwitchRow(
-                        title = "Split long recordings at pauses",
+                        title = "Split at pauses",
                         subtitle = null,
                         checked = settings.chunkingEnabled,
                         onCheckedChange = { apply(settings.copy(chunkingEnabled = it), persist = true) }
                     )
                     if (settings.chunkingEnabled) {
                         ChunkSlider(
-                            label = String.format(Locale.US, "Maximum chunk length: %.0fs", settings.maxChunkSeconds),
+                            label = String.format(Locale.US, "Max chunk: %.0fs", settings.maxChunkSeconds),
                             value = settings.maxChunkSeconds,
                             range = DictationChunkSettings.MIN_MAX_CHUNK_SECONDS..DictationChunkSettings.MAX_MAX_CHUNK_SECONDS,
                             steps = 21,
@@ -149,7 +149,7 @@ fun DictationChunkingSettingsSection(
                             onFinished = { apply(settings, persist = true) }
                         )
                         ChunkSlider(
-                            label = String.format(Locale.US, "Silence threshold: %.3f (lower = quieter pauses only)", settings.silenceThreshold),
+                            label = String.format(Locale.US, "Silence threshold: %.3f", settings.silenceThreshold),
                             value = settings.silenceThreshold,
                             range = DictationChunkSettings.MIN_SILENCE_THRESHOLD..DictationChunkSettings.MAX_SILENCE_THRESHOLD,
                             steps = 0,
@@ -161,9 +161,9 @@ fun DictationChunkingSettingsSection(
                 }
             } else {
                 ChunkSwitchRow(
-                    title = "Enable audio chunking",
+                    title = "Audio chunking",
                     subtitle = if (!settings.chunkingEnabled) {
-                        "Processes in one pass; auto-splits only past 60s or low RAM."
+                        "Single pass (auto-splits >60s)"
                     } else {
                         null
                     },
@@ -173,7 +173,7 @@ fun DictationChunkingSettingsSection(
 
                 if (settings.chunkingEnabled) {
                     ChunkSwitchRow(
-                        title = "Transcribe while recording",
+                        title = "Live transcription",
                         subtitle = null,
                         checked = settings.liveTranscriptionEnabled,
                         onCheckedChange = { apply(settings.copy(liveTranscriptionEnabled = it), persist = true) }
@@ -182,7 +182,7 @@ fun DictationChunkingSettingsSection(
 
                 if (settings.liveActive) {
                     ChunkSlider(
-                        label = String.format(Locale.US, "Pause that ends a chunk: %.2fs", settings.pauseMs / 1000.0),
+                        label = String.format(Locale.US, "Pause split: %.2fs", settings.pauseMs / 1000.0),
                         value = settings.pauseMs.toFloat(),
                         range = DictationChunkSettings.MIN_PAUSE_MS.toFloat()..DictationChunkSettings.MAX_PAUSE_MS.toFloat(),
                         steps = 34,
@@ -191,7 +191,7 @@ fun DictationChunkingSettingsSection(
                         onFinished = { apply(settings, persist = true) }
                     )
                     ChunkSlider(
-                        label = String.format(Locale.US, "Minimum live chunk length: %.0fs", settings.minLiveChunkSeconds),
+                        label = String.format(Locale.US, "Min chunk: %.0fs", settings.minLiveChunkSeconds),
                         value = settings.minLiveChunkSeconds,
                         range = DictationChunkSettings.MIN_LIVE_CHUNK_SECONDS_LOWER..DictationChunkSettings.MIN_LIVE_CHUNK_SECONDS_UPPER,
                         steps = 12,
@@ -201,14 +201,14 @@ fun DictationChunkingSettingsSection(
                     )
                     ChunkSwitchRow(
                         title = "Smart pause",
-                        subtitle = "Accept shorter pauses in long stretches",
+                        subtitle = "Shorter pauses in long speech",
                         checked = settings.adaptivePause,
                         onCheckedChange = { apply(settings.copy(adaptivePause = it), persist = true) }
                     )
                     if (earEnabled) {
                         ChunkSwitchRow(
-                            title = "Reuse detected language",
-                            subtitle = "Detect language once per dictation (faster)",
+                            title = "Reuse language",
+                            subtitle = "Detect once per dictation",
                             checked = settings.reuseLanguage,
                             onCheckedChange = { apply(settings.copy(reuseLanguage = it), persist = true) }
                         )
@@ -217,7 +217,7 @@ fun DictationChunkingSettingsSection(
 
                 if (settings.chunkingEnabled) {
                     ChunkSlider(
-                        label = String.format(Locale.US, "Maximum chunk length: %.0fs", settings.maxChunkSeconds),
+                        label = String.format(Locale.US, "Max chunk: %.0fs", settings.maxChunkSeconds),
                         value = settings.maxChunkSeconds,
                         range = DictationChunkSettings.MIN_MAX_CHUNK_SECONDS..DictationChunkSettings.MAX_MAX_CHUNK_SECONDS,
                         steps = 21,
@@ -226,7 +226,7 @@ fun DictationChunkingSettingsSection(
                         onFinished = { apply(settings, persist = true) }
                     )
                     ChunkSlider(
-                        label = String.format(Locale.US, "Silence threshold: %.3f (lower = quieter pauses only)", settings.silenceThreshold),
+                        label = String.format(Locale.US, "Silence threshold: %.3f", settings.silenceThreshold),
                         value = settings.silenceThreshold,
                         range = DictationChunkSettings.MIN_SILENCE_THRESHOLD..DictationChunkSettings.MAX_SILENCE_THRESHOLD,
                         steps = 0,
@@ -242,7 +242,7 @@ fun DictationChunkingSettingsSection(
                 onClick = { apply(DictationChunkSettings(), persist = true) },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Reset defaults")
+                Text("Reset")
             }
         }
     }
