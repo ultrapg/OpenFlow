@@ -1791,7 +1791,7 @@ fun SpeechRecognitionSettingsSection(
                     Icon(
                         imageVector = Icons.Default.AutoAwesome,
                         contentDescription = null,
-                        tint = if (isAiActive || settings.formattingEngineEnabled) {
+                        tint = if (isAiActive) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -1818,7 +1818,7 @@ fun SpeechRecognitionSettingsSection(
                             shape = RoundedCornerShape(10.dp),
                             color = when {
                                 isAiActive || anyLlmPendingAutoEnable -> MaterialTheme.colorScheme.primaryContainer
-                                settings.formattingEngineEnabled || isCloudModeSelected || isLocalModeSelected -> MaterialTheme.colorScheme.secondaryContainer
+                                isCloudModeSelected || isLocalModeSelected -> MaterialTheme.colorScheme.secondaryContainer
                                 else -> MaterialTheme.colorScheme.surface
                             },
                             modifier = Modifier.padding(top = 2.dp)
@@ -1829,7 +1829,7 @@ fun SpeechRecognitionSettingsSection(
                                 fontWeight = FontWeight.Bold,
                                 color = when {
                                     isAiActive || anyLlmPendingAutoEnable -> MaterialTheme.colorScheme.onPrimaryContainer
-                                    settings.formattingEngineEnabled || isCloudModeSelected || isLocalModeSelected -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    isCloudModeSelected || isLocalModeSelected -> MaterialTheme.colorScheme.onSecondaryContainer
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 1,
@@ -2391,19 +2391,7 @@ fun SpeechRecognitionSettingsSection(
                             }
                         }
 
-                        HorizontalDivider()
-
-                        // 4. Instant Cleanup (No AI) — simple standalone or pre-LLM switch
-                        SettingToggleRow(
-                            title = "Instant Cleanup",
-                            subtitle = "Numbers, lists & fillers (no AI)",
-                            checked = settings.formattingEngineEnabled,
-                            onCheckedChange = {
-                                persistAndReload(settings.copy(formattingEngineEnabled = it))
-                            }
-                        )
-
-                        // 5. Collapsible Advanced AI Options Drawer (keeps primary view clean & scannable)
+                        // 4. Collapsible Advanced AI Options Drawer (keeps primary view clean & scannable)
                         if (!isAiModeOff) {
                             HorizontalDivider()
 

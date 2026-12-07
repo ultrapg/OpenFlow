@@ -1208,8 +1208,7 @@ class GemmaTextProcessor(
             styling: S1MiniStyling,
             structure: S1MiniStructure,
             contextMode: S1MiniContextMode,
-            fieldContext: FlowFieldContext,
-            engineResolved: Boolean = false
+            fieldContext: FlowFieldContext
         ): Boolean {
             if (styling != S1MiniStyling.SEMI_FORMAL || structure != S1MiniStructure.PROSE) {
                 return false
@@ -1220,8 +1219,7 @@ class GemmaTextProcessor(
             return canBypassLlmFastPath(
                 text = trimmedInput,
                 preset = GemmaPromptPreset.CLEAN_AND_POLISH,
-                fieldContext = fieldContext,
-                engineResolved = engineResolved
+                fieldContext = fieldContext
             )
         }
 
@@ -1334,8 +1332,7 @@ class GemmaTextProcessor(
         internal fun canBypassCleanup1FastPath(
             trimmedInput: String,
             tone: Cleanup1Tone,
-            fieldContext: FlowFieldContext,
-            engineResolved: Boolean = false
+            fieldContext: FlowFieldContext
         ): Boolean {
             if (tone == Cleanup1Tone.CASUAL || tone == Cleanup1Tone.VERY_CASUAL) {
                 return false
@@ -1346,8 +1343,7 @@ class GemmaTextProcessor(
             return canBypassLlmFastPath(
                 text = trimmedInput,
                 preset = GemmaPromptPreset.CLEAN_AND_POLISH,
-                fieldContext = fieldContext,
-                engineResolved = engineResolved
+                fieldContext = fieldContext
             )
         }
 
@@ -2069,8 +2065,7 @@ class GemmaTextProcessor(
         fun canBypassLlmFastPath(
             text: String,
             preset: GemmaPromptPreset,
-            fieldContext: FlowFieldContext = FlowFieldContext.NONE,
-            engineResolved: Boolean = false
+            fieldContext: FlowFieldContext = FlowFieldContext.NONE
         ): Boolean {
             if (preset != GemmaPromptPreset.CLEAN_AND_POLISH && preset != GemmaPromptPreset.STRICT_CLEANUP) {
                 return false
@@ -2110,13 +2105,6 @@ class GemmaTextProcessor(
                 return false
             }
 
-            if (engineResolved) {
-                // The deterministic FormattingEngine already handled numbers, lists, stutters,
-                // spoken layout and self-corrections; only contextual fillers and broken pause
-                // periods still warrant an LLM.
-                return !FAST_PATH_DISFLUENCY_REGEX.containsMatchIn(trimmed) &&
-                    !BROKEN_PAUSE_PERIOD_REGEX.containsMatchIn(trimmed)
-            }
             return !hasTranscriptEditTriggers(trimmed)
         }
 

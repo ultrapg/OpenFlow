@@ -1034,8 +1034,6 @@ data class ModelSettings(
     val punctEnabled: Boolean = false,
     val selectedPunctModel: PunctuationModelChoice = PunctuationModelChoice.PUNCT,
     val gemmaEnabled: Boolean = false,
-    /** Deterministic non-AI formatting engine (numbers, lists, fillers, corrections). Works with or without an LLM. */
-    val formattingEngineEnabled: Boolean = false,
     val selectedLlmModel: LlmModelChoice = LlmModelChoice.S1_MINI,
     val s1MiniStyling: S1MiniStyling = S1MiniStyling.SEMI_FORMAL,
     val s1MiniStructure: S1MiniStructure = S1MiniStructure.PROSE,
@@ -1158,7 +1156,6 @@ data class ModelSettings(
             isOpenAiApiEnabled -> "API · ${openAiModel.trim()}"
             isLocalLlmEnabled -> "Local · ${selectedLlmModel.title}"
             gemmaEnabled && llmProvider == LlmProviderMode.OPENAI_API -> "API · Setup needed"
-            formattingEngineEnabled -> "Instant Engine"
             else -> "Off"
         }
 
@@ -1384,7 +1381,6 @@ data class ModelSettings(
         const val KEY_PUNCT_ENABLED = "punct_enabled"
         const val KEY_SELECTED_PUNCT_MODEL = "selected_punct_model"
         const val KEY_GEMMA_ENABLED = "gemma_enabled"
-        const val KEY_FORMATTING_ENGINE_ENABLED = "formatting_engine_enabled_v2"
         const val KEY_SELECTED_LLM_MODEL = "selected_llm_model"
         const val KEY_S1_MINI_STYLING = "s1_mini_styling"
         const val KEY_S1_MINI_STRUCTURE = "s1_mini_structure"
@@ -1626,7 +1622,6 @@ data class ModelSettings(
                     prefs.getString(KEY_SELECTED_PUNCT_MODEL, PunctuationModelChoice.PUNCT.id)
                 ),
                 gemmaEnabled = gemmaEnabled,
-                formattingEngineEnabled = prefs.getBoolean(KEY_FORMATTING_ENGINE_ENABLED, false),
                 selectedLlmModel = selectedLlm,
                 s1MiniStyling = s1MiniStyling,
                 s1MiniStructure = s1MiniStructure,
@@ -1695,7 +1690,6 @@ data class ModelSettings(
                 .putBoolean(KEY_PUNCT_ENABLED, settings.punctEnabled)
                 .putString(KEY_SELECTED_PUNCT_MODEL, settings.selectedPunctModel.id)
                 .putBoolean(KEY_GEMMA_ENABLED, settings.gemmaEnabled)
-                .putBoolean(KEY_FORMATTING_ENGINE_ENABLED, settings.formattingEngineEnabled)
                 .putString(KEY_SELECTED_LLM_MODEL, settings.selectedLlmModel.id)
                 .putString(KEY_S1_MINI_STYLING, settings.s1MiniStyling.id)
                 .putString(KEY_S1_MINI_STRUCTURE, settings.s1MiniStructure.id)

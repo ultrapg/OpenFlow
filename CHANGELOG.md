@@ -2,6 +2,16 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.35.0] - 2026-12-07
+
+### Added & Changed
+- **Floating Bubble Styles, `28–80 dp` Sizing & Collapsible Interactive Preview (`BubbleStyle`, `BubbleOverlayComponent`, `FloatingBubbleService`, `MainActivity`):**
+  - Lowered minimum floating bubble size from `36 dp` down to **`28 dp`** (`28–80 dp` slider + drag/edge-clamping + proportional scaling for compact recording bars, live preview, processing ring/spinner, and completion icon).
+  - Added **5 selectable visual styles** (`Squircle` [default], `Circle`, `Glass`, `Minimal`, `Neon`) persisted under `"bubble_style"` and updated live on the overlay and in Settings.
+  - Added a **collapsible interactive `Preview`** drawer (**collapsed by default**) inside Floating Bubble settings showing live animated transitions across **`Idle`**, **`Recording`**, **`Live`**, **`Processing`**, and **`Done`** states at the selected size and style.
+- **Removed `"Instant Cleanup"` (`FormattingEngine`):**
+  - Removed the rule-based **Instant Cleanup** toggle, `formattingEngineEnabled` setting, `core/format` passes, and `FormattingEngineTest` across Settings, `SmartPipeline`, `FloatingBubbleService`, and `ModelSettings`.
+
 ## [2.34.0] - 2026-12-07
 
 ### Improved

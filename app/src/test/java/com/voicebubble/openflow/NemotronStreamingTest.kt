@@ -283,7 +283,6 @@ class NemotronStreamingTest {
             earEnabled = true,
             punctEnabled = true,
             gemmaEnabled = true,
-            formattingEngineEnabled = true,
             llmProvider = LlmProviderMode.LOCAL
         )
         val s1Mini = DesertAntModel.S1_MINI
@@ -331,18 +330,8 @@ class NemotronStreamingTest {
         assertTrue(nemotronWithApi.canDeleteModel(s1Mini))
         assertTrue(nemotronWithApi.canDeleteModel(gemma))
 
-        // Nemotron with Instant Formatting Engine only or all formatting off
-        val nemotronInstantOnly = defaults.copy(
-            nemotronLiveModeEnabled = true,
-            formattingEngineEnabled = true,
-            gemmaEnabled = false
-        )
-        assertEquals("Instant Engine", nemotronInstantOnly.aiSectionSummaryLabel)
-        assertEquals(listOf(model), nemotronInstantOnly.enabledModels())
-
         val nemotronPlain = defaults.copy(
             nemotronLiveModeEnabled = true,
-            formattingEngineEnabled = false,
             gemmaEnabled = false
         )
         assertEquals("Off", nemotronPlain.aiSectionSummaryLabel)

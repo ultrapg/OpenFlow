@@ -16,9 +16,6 @@
 
 package com.voicebubble.openflow.core.speech
 
-import com.voicebubble.openflow.core.format.FormatContext
-import com.voicebubble.openflow.core.format.FormattingEngine
-
 import ai.desertant.ear.Ear
 import ai.desertant.voz.Transcription
 import ai.desertant.voz.Voz
@@ -2635,11 +2632,10 @@ class SmartPipeline(
     ): String = withContext(Dispatchers.Default) {
         if (text.isBlank()) return@withContext text
         val snapSettings = settings
-        val needsEngine = snapSettings.formattingEngineEnabled
         val needsPunct = isActivePunctDownloaded(snapSettings)
         val needsLocalLlm = isActiveLlmReadyOnDisk(snapSettings)
         val needsRemoteLlm = isActiveRemoteLlmConfigured(snapSettings)
-        if (!needsEngine && !needsPunct && !needsLocalLlm && !needsRemoteLlm) return@withContext text
+        if (!needsPunct && !needsLocalLlm && !needsRemoteLlm) return@withContext text
 
         pendingInferenceRequests.incrementAndGet()
         try {
@@ -4013,17 +4009,8 @@ class SmartPipeline(
             if (punctRestorer != null) {
                 closePunctLocked()
             }
-            var engineResolved = false
-            if (activeSettings.formattingEngineEnabled) {
-                val fr = FormattingEngine.format(current, FormatContext(languageCode = resolvedLanguage))
-                if (fr.text.isNotBlank()) {
-                    current = fr.text
-                    engineResolved = !fr.needsLlm
-                }
-            }
             val (llmResult, llmSucceeded) = when {
                 activeRemoteLlm -> runRemoteOpenAiLlmLocked(
-                    engineResolved = engineResolved,
                     text = current,
                     language = resolvedLanguage,
                     activeSettings = activeSettings,
@@ -4033,7 +4020,6 @@ class SmartPipeline(
                     applyLeadingCursorContinuation = applyLeadingCursorContinuation
                 )
                 else -> runGemmaLocked(
-                    engineResolved = engineResolved,
                     text = current,
                     language = resolvedLanguage,
                     activeSettings = activeSettings,
@@ -4065,13 +4051,6 @@ class SmartPipeline(
             return current
         }
 
-        // Deterministic formatting engine on the raw text (numbers, lists, fillers, corrections)
-        // so the punctuation model receives already-normalized words. Runs in < 1 ms with no model.
-        if (activeSettings.formattingEngineEnabled) {
-            val fr = FormattingEngine.format(current, FormatContext(languageCode = resolvedLanguage))
-            if (fr.text.isNotBlank()) current = fr.text
-        }
-
         // Stage 4: Neural Punctuation & Casing Restoration (`Punct` or `MiniLM V2` when no AI LLM is active)
         if (isActivePunctDownloaded(activeSettings)) {
             current = runPunctLocked(
@@ -4090,7 +4069,6 @@ class SmartPipeline(
     }
 
     private suspend fun runRemoteOpenAiLlmLocked(
-        engineResolved: Boolean,
         text: String,
         language: String,
         activeSettings: ModelSettings,
@@ -4117,7 +4095,7 @@ class SmartPipeline(
         } else {
             rootFieldCtx
         }
-        if (GemmaTextProcessor.canBypassLlmFastPath(trimmed, activeSettings.gemmaPromptPreset, fastPathFieldCtx, engineResolved)) {
+        if (GemmaTextProcessor.canBypassLlmFastPath(trimmed, activeSettings.gemmaPromptPreset, fastPathFieldCtx)) {
             val bypassed = GemmaTextProcessor.applyDeterministicFastPathCleanup(
                 text = trimmed,
                 preset = activeSettings.gemmaPromptPreset,
@@ -4154,7 +4132,6 @@ class SmartPipeline(
             customVocabulary = activeSettings.customVocabulary,
             fieldContext = rootFieldCtx,
             timeoutSeconds = activeSettings.openAiTimeoutSeconds,
-            engineResolved = engineResolved,
             thinkingEffort = activeSettings.openAiThinkingEffort,
             customReasoningEffort = activeSettings.openAiCustomReasoningEffort,
             chunkingEnabled = activeSettings.openAiChunkingEnabled
@@ -4237,7 +4214,6 @@ class SmartPipeline(
     }
 
     private suspend fun runGemmaLocked(
-        engineResolved: Boolean = false,
         text: String,
         language: String,
         activeSettings: ModelSettings,
@@ -4284,20 +4260,17 @@ class SmartPipeline(
                 styling = activeSettings.s1MiniStyling,
                 structure = activeSettings.s1MiniStructure,
                 contextMode = activeSettings.s1MiniContextMode,
-                fieldContext = fastPathFieldCtx,
-                engineResolved = engineResolved
+                fieldContext = fastPathFieldCtx
             )
             LlmModelChoice.CLEANUP_1 -> GemmaTextProcessor.canBypassCleanup1FastPath(
                 trimmedInput = trimmed,
                 tone = activeSettings.cleanup1Tone,
-                fieldContext = fastPathFieldCtx,
-                engineResolved = engineResolved
+                fieldContext = fastPathFieldCtx
             )
             LlmModelChoice.GEMMA_4_E2B -> GemmaTextProcessor.canBypassLlmFastPath(
                 trimmed,
                 activeSettings.gemmaPromptPreset,
-                fastPathFieldCtx,
-                engineResolved
+                fastPathFieldCtx
             )
         }
         if (canFastBypass) {
@@ -4506,8 +4479,6 @@ class SmartPipeline(
                     "Nemotron 3.5 ($chunkLabel) + API (${activeSettings.openAiModel.trim()}) ready"
                 activeSettings.isLocalLlmEnabled ->
                     "Nemotron 3.5 ($chunkLabel) + ${activeSettings.selectedLlmModel.title} ($loadedCount/$enabledCount ready)"
-                activeSettings.formattingEngineEnabled ->
-                    "Nemotron 3.5 ($chunkLabel, CPU) + Instant Formatting ready"
                 else ->
                     "Nemotron 3.5 Live ready ($chunkLabel • CPU)"
             }

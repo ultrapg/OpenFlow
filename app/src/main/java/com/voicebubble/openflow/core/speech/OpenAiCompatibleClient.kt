@@ -651,7 +651,6 @@ object OpenAiCompatibleClient {
         customVocabulary: List<String>,
         fieldContext: FlowFieldContext = FlowFieldContext.NONE,
         timeoutSeconds: Int = DEFAULT_TIMEOUT_SECONDS,
-        engineResolved: Boolean = false,
         thinkingEffort: LlmThinkingEffort = LlmThinkingEffort.DEFAULT,
         customReasoningEffort: String = "",
         chunkingEnabled: Boolean = false
@@ -661,7 +660,7 @@ object OpenAiCompatibleClient {
             return@withContext OpenAiCompletionOutcome(text, succeeded = true, latencyMs = 0L)
         }
 
-        if (GemmaTextProcessor.canBypassLlmFastPath(trimmed, preset, fieldContext, engineResolved)) {
+        if (GemmaTextProcessor.canBypassLlmFastPath(trimmed, preset, fieldContext)) {
             val fast = GemmaTextProcessor.applyDeterministicFastPathCleanup(
                 text = trimmed,
                 preset = preset,

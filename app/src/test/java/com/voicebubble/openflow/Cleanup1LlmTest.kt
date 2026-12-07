@@ -196,8 +196,7 @@ class Cleanup1LlmTest {
             GemmaTextProcessor.canBypassCleanup1FastPath(
                 trimmedInput = cleanText,
                 tone = Cleanup1Tone.CASUAL,
-                fieldContext = FlowFieldContext.NONE,
-                engineResolved = false
+                fieldContext = FlowFieldContext.NONE
             )
         )
         assertFalse(
@@ -205,8 +204,7 @@ class Cleanup1LlmTest {
             GemmaTextProcessor.canBypassCleanup1FastPath(
                 trimmedInput = cleanText,
                 tone = Cleanup1Tone.VERY_CASUAL,
-                fieldContext = FlowFieldContext.NONE,
-                engineResolved = false
+                fieldContext = FlowFieldContext.NONE
             )
         )
         assertTrue(
@@ -214,8 +212,7 @@ class Cleanup1LlmTest {
             GemmaTextProcessor.canBypassCleanup1FastPath(
                 trimmedInput = cleanText,
                 tone = Cleanup1Tone.AUTO,
-                fieldContext = FlowFieldContext.NONE,
-                engineResolved = false
+                fieldContext = FlowFieldContext.NONE
             )
         )
 

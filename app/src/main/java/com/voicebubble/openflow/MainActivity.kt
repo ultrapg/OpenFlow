@@ -28,6 +28,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -35,8 +36,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,7 +52,8 @@ import com.google.accompanist.permissions.*
 import com.voicebubble.openflow.core.accessibility.TextInjectionAccessibilityService
 import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.core.speech.SmartPipeline
-import com.voicebubble.openflow.overlay.BubbleSizePreview
+import com.voicebubble.openflow.overlay.BubbleInteractivePreview
+import com.voicebubble.openflow.overlay.BubbleStyle
 import com.voicebubble.openflow.overlay.FloatingBubbleService
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.ModelSettings
@@ -56,9 +62,10 @@ import com.voicebubble.openflow.ui.settings.DeveloperModeSection
 import com.voicebubble.openflow.ui.settings.DictationChunkingSettingsSection
 import com.voicebubble.openflow.ui.settings.SpeechRecognitionSettingsSection
 import com.voicebubble.openflow.ui.theme.OpenFlowTheme
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
-    @OptIn(ExperimentalPermissionsApi::class)
+    @OptIn(ExperimentalPermissionsApi::class, ExperimentalLayoutApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -119,7 +126,27 @@ class MainActivity : ComponentActivity() {
             var autoStartBubble by remember {
                 mutableStateOf(FloatingBubbleService.isAutoStartEnabled(context))
             }
-            var bubbleSize by remember { mutableFloatStateOf(prefs.getFloat("bubble_size", 52f)) }
+            var bubbleSize by remember {
+                mutableFloatStateOf(
+                    FloatingBubbleService.sanitizeBubbleSize(
+                        prefs.getFloat(
+                            FloatingBubbleService.KEY_BUBBLE_SIZE,
+                            FloatingBubbleService.DEFAULT_BUBBLE_SIZE_DP
+                        )
+                    )
+                )
+            }
+            var bubbleStyle by remember {
+                mutableStateOf(
+                    BubbleStyle.fromId(
+                        prefs.getString(
+                            FloatingBubbleService.KEY_BUBBLE_STYLE,
+                            BubbleStyle.DEFAULT.id
+                        )
+                    )
+                )
+            }
+            var bubblePreviewExpanded by rememberSaveable { mutableStateOf(false) }
 
             val startOrRefreshBubbleService = {
                 FloatingBubbleService.setBubbleEnabledByUser(context, true)
@@ -594,35 +621,101 @@ class MainActivity : ComponentActivity() {
                                     }
 
                                     Text(
-                                        text = "Size: ${bubbleSize.toInt()} dp",
+                                        text = "Size: ${bubbleSize.roundToInt()} dp",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
 
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                                    ) {
-                                        Slider(
-                                            value = bubbleSize,
-                                            onValueChange = { bubbleSize = it },
-                                            onValueChangeFinished = {
-                                                prefs.edit().putFloat("bubble_size", bubbleSize).apply()
-                                                if (isBubbleServiceRunning) {
-                                                    startOrRefreshBubbleService()
-                                                }
-                                            },
-                                            valueRange = 36f..80f,
-                                            steps = 10,
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                    Slider(
+                                        value = bubbleSize,
+                                        onValueChange = { bubbleSize = it.roundToInt().toFloat() },
+                                        onValueChangeFinished = {
+                                            prefs.edit()
+                                                .putFloat(FloatingBubbleService.KEY_BUBBLE_SIZE, bubbleSize)
+                                                .apply()
+                                            if (isBubbleServiceRunning) {
+                                                startOrRefreshBubbleService()
+                                            }
+                                        },
+                                        valueRange = FloatingBubbleService.MIN_BUBBLE_SIZE_DP..FloatingBubbleService.MAX_BUBBLE_SIZE_DP,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
 
-                                        Box(
-                                            modifier = Modifier.size(80.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            BubbleSizePreview(bubbleSize = bubbleSize)
+                                    Text(
+                                        text = "Style",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                                    ) {
+                                        BubbleStyle.entries.forEach { style ->
+                                            FilterChip(
+                                                selected = bubbleStyle == style,
+                                                onClick = {
+                                                    bubbleStyle = style
+                                                    prefs.edit()
+                                                        .putString(FloatingBubbleService.KEY_BUBBLE_STYLE, style.id)
+                                                        .apply()
+                                                    if (isBubbleServiceRunning) {
+                                                        startOrRefreshBubbleService()
+                                                    }
+                                                },
+                                                label = { Text(style.label) }
+                                            )
+                                        }
+                                    }
+
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+                                    ) {
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { bubblePreviewExpanded = !bubblePreviewExpanded }
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "Preview",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Icon(
+                                                    imageVector = if (bubblePreviewExpanded) {
+                                                        Icons.Default.ExpandLess
+                                                    } else {
+                                                        Icons.Default.ExpandMore
+                                                    },
+                                                    contentDescription = if (bubblePreviewExpanded) {
+                                                        "Collapse preview"
+                                                    } else {
+                                                        "Expand preview"
+                                                    },
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            AnimatedVisibility(visible = bubblePreviewExpanded) {
+                                                BubbleInteractivePreview(
+                                                    bubbleSize = bubbleSize,
+                                                    bubbleStyle = bubbleStyle,
+                                                    modifier = Modifier.padding(
+                                                        start = 12.dp,
+                                                        end = 12.dp,
+                                                        bottom = 12.dp
+                                                    )
+                                                )
+                                            }
                                         }
                                     }
 

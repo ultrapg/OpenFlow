@@ -3546,9 +3546,6 @@ class SmartPipelineTest {
         assertEquals(com.voicebubble.openflow.settings.LlmProviderMode.LOCAL, defaults.llmProvider)
         assertEquals("Off", defaults.aiSectionSummaryLabel)
 
-        val engineOnly = defaults.copy(formattingEngineEnabled = true)
-        assertEquals("Instant Engine", engineOnly.aiSectionSummaryLabel)
-
         // OpenAI API disabled by default even if provider is switched to OPENAI_API
         val apiProviderDisabled = defaults.copy(llmProvider = com.voicebubble.openflow.settings.LlmProviderMode.OPENAI_API)
         assertFalse(apiProviderDisabled.isOpenAiApiEnabled)

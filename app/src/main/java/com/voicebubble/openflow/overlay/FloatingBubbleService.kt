@@ -114,6 +114,14 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         const val DEFAULT_BUBBLE_DISAPPEAR_DELAY_MS = 500L
         const val KEY_BUBBLE_ENABLED_BY_USER = "bubble_enabled_by_user"
         const val KEY_AUTO_START_BUBBLE = "auto_start_bubble"
+        const val KEY_BUBBLE_SIZE = "bubble_size"
+        const val KEY_BUBBLE_STYLE = "bubble_style"
+        const val MIN_BUBBLE_SIZE_DP = 28f
+        const val MAX_BUBBLE_SIZE_DP = 80f
+        const val DEFAULT_BUBBLE_SIZE_DP = 52f
+
+        fun sanitizeBubbleSize(raw: Float): Float =
+            if (raw.isFinite()) raw.coerceIn(MIN_BUBBLE_SIZE_DP, MAX_BUBBLE_SIZE_DP) else DEFAULT_BUBBLE_SIZE_DP
 
         private const val LEGACY_CHANNEL_ID = "bubble_service_channel"
         private const val CHANNEL_ID = "bubble_service_channel_min"
@@ -321,7 +329,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
     private val showLiveTranscriptInBubbleFlow = MutableStateFlow(false)
     private val isScreenInteractive = MutableStateFlow(true)
     private val isBubbleVisibleFlow = MutableStateFlow(false)
-    private val bubbleSizeFlow = MutableStateFlow(52f)
+    private val bubbleSizeFlow = MutableStateFlow(DEFAULT_BUBBLE_SIZE_DP)
+    private val bubbleStyleFlow = MutableStateFlow(BubbleStyle.DEFAULT)
     private var hideDelayJob: Job? = null
     private var screenWakeRefreshJob: Job? = null
 
@@ -355,9 +364,12 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
     private val settingsPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
         if (prefs == null || key == null) return@OnSharedPreferenceChangeListener
         when (key) {
-            "bubble_size" -> {
-                bubbleSizeFlow.value = prefs.getFloat("bubble_size", 52f).coerceIn(36f, 80f)
+            KEY_BUBBLE_SIZE -> {
+                bubbleSizeFlow.value = sanitizeBubbleSize(prefs.getFloat(KEY_BUBBLE_SIZE, DEFAULT_BUBBLE_SIZE_DP))
                 clampBubblePositionToScreen()
+            }
+            KEY_BUBBLE_STYLE -> {
+                bubbleStyleFlow.value = BubbleStyle.fromId(prefs.getString(KEY_BUBBLE_STYLE, BubbleStyle.DEFAULT.id))
             }
             KEY_SHOW_ONLY_ON_INPUTS, KEY_BUBBLE_DISAPPEAR_DELAY_MS -> {
                 syncBubbleVisibility()
@@ -382,7 +394,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         smartPipeline.onScreenInteractiveChanged(interactive)
 
         val settingsPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        bubbleSizeFlow.value = settingsPrefs.getFloat("bubble_size", 52f).coerceIn(36f, 80f)
+        bubbleSizeFlow.value = sanitizeBubbleSize(settingsPrefs.getFloat(KEY_BUBBLE_SIZE, DEFAULT_BUBBLE_SIZE_DP))
+        bubbleStyleFlow.value = BubbleStyle.fromId(settingsPrefs.getString(KEY_BUBBLE_STYLE, BubbleStyle.DEFAULT.id))
         settingsPrefs.registerOnSharedPreferenceChangeListener(settingsPrefsListener)
 
         // Start foreground immediately in onCreate to satisfy Android 8-15 strict FGS timeout
@@ -496,6 +509,9 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         syncBubbleVisibility()
 
         if (action == ACTION_REFRESH_SETTINGS) {
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            bubbleSizeFlow.value = sanitizeBubbleSize(prefs.getFloat(KEY_BUBBLE_SIZE, DEFAULT_BUBBLE_SIZE_DP))
+            bubbleStyleFlow.value = BubbleStyle.fromId(prefs.getString(KEY_BUBBLE_STYLE, BubbleStyle.DEFAULT.id))
             clampBubblePositionToScreen()
             syncBubbleVisibility()
         } else if (action == ACTION_RESTORE_NOTIFICATION) {
@@ -736,9 +752,9 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         if (!isOverlayAttached || !::layoutParams.isInitialized || !::composeView.isInitialized) return
         try {
             val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val bubbleSizeDp = prefs.getFloat("bubble_size", 52f).coerceIn(36f, 80f)
+            val bubbleSizeDp = sanitizeBubbleSize(prefs.getFloat(KEY_BUBBLE_SIZE, DEFAULT_BUBBLE_SIZE_DP))
             val dm = resources.displayMetrics
-            val bubblePx = (bubbleSizeDp * dm.density).roundToInt().coerceAtLeast(96)
+            val bubblePx = (bubbleSizeDp * dm.density).roundToInt().coerceAtLeast(28)
             val maxX = (dm.widthPixels - bubblePx).coerceAtLeast(0)
             val maxY = (dm.heightPixels - bubblePx).coerceAtLeast(0)
             layoutParams.x = layoutParams.x.coerceIn(0, maxX)
@@ -948,7 +964,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         val metrics = resources.displayMetrics
         val savedX = prefs.getInt("bubble_x", 80).coerceIn(0, (metrics.widthPixels - 140).coerceAtLeast(0))
         val savedY = prefs.getInt("bubble_y", 400).coerceIn(0, (metrics.heightPixels - 180).coerceAtLeast(0))
-        bubbleSizeFlow.value = prefs.getFloat("bubble_size", 52f).coerceIn(36f, 80f)
+        bubbleSizeFlow.value = sanitizeBubbleSize(prefs.getFloat(KEY_BUBBLE_SIZE, DEFAULT_BUBBLE_SIZE_DP))
+        bubbleStyleFlow.value = BubbleStyle.fromId(prefs.getString(KEY_BUBBLE_STYLE, BubbleStyle.DEFAULT.id))
         val interactive = checkScreenInteractive()
         isScreenInteractive.value = interactive
         TextInjectionAccessibilityService.isScreenInteractive.value = interactive
@@ -989,6 +1006,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                     val currentState by bubbleState.collectAsState()
                     val isBubbleVisible by isBubbleVisibleFlow.collectAsState()
                     val bubbleSize by bubbleSizeFlow.collectAsState()
+                    val bubbleStyle by bubbleStyleFlow.collectAsState()
                     val pipelineStatus by smartPipeline.pipelineStatus.collectAsState()
                     val progressText by processingProgress.collectAsState()
                     val progressState by processingProgressState.collectAsState()
@@ -1005,6 +1023,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                         processingProgress = progressText,
                         processingState = progressState,
                         bubbleSize = bubbleSize,
+                        bubbleStyle = bubbleStyle,
                         pipelinePhase = pipelineStatus.phase,
                         isModelLoaded = pipelineStatus.isReady,
                         liveTranscriptText = liveTranscript,
@@ -1012,7 +1031,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                         onDragDelta = { dx, dy ->
                             if (dx.isNaN() || dy.isNaN()) return@BubbleOverlayComponent
                             val dm = resources.displayMetrics
-                            val bubblePx = (bubbleSize * dm.density).roundToInt().coerceAtLeast(96)
+                            val bubblePx = (bubbleSize * dm.density).roundToInt().coerceAtLeast(28)
                             val maxX = (dm.widthPixels - bubblePx).coerceAtLeast(0)
                             val maxY = (dm.heightPixels - bubblePx).coerceAtLeast(0)
 
@@ -1713,8 +1732,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         serviceScope.launch {
             try {
                 val activeSettings = smartPipeline.currentSettings()
-                val needsFormatting = activeSettings.formattingEngineEnabled ||
-                    activeSettings.isAiPostProcessingActive
+                val needsFormatting = activeSettings.isAiPostProcessingActive
                 val rawText = session.finish(
                     tailSamples = tailDetail.samples,
                     deferImmediateUnload = needsFormatting
@@ -1743,7 +1761,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
 
     /**
      * Batch-transcribes recorded audio via Nemotron 3.5 (with optional pause-split chunking when
-     * live streaming is turned off), runs optional AI / Instant formatting, and injects the result.
+     * live streaming is turned off), runs optional AI formatting, and injects the result.
      */
     private fun processNemotronBatchAudio(
         samples: FloatArray,
@@ -1754,8 +1772,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         serviceScope.launch {
             try {
                 val activeSettings = smartPipeline.currentSettings()
-                val needsFormatting = activeSettings.formattingEngineEnabled ||
-                    activeSettings.isAiPostProcessingActive
+                val needsFormatting = activeSettings.isAiPostProcessingActive
                 val rawText = smartPipeline.transcribeWithNemotronBatch(
                     samples = samples,
                     chunkConfig = chunkConfig,
@@ -1835,9 +1852,6 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
 
         val modelId = buildString {
             append("nemotron-3.5-int8-${activeModelSettings.nemotronChunkSize.ms}ms-cpu")
-            if (activeModelSettings.formattingEngineEnabled && !activeModelSettings.isAiPostProcessingActive) {
-                append("+fmt")
-            }
             if (activeModelSettings.isOpenAiApiEnabled) {
                 append("+api:${activeModelSettings.openAiModel.trim()}")
             } else if (activeModelSettings.isLocalLlmEnabled) {
