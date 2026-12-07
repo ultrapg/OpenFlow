@@ -36,7 +36,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,7 +56,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -99,159 +97,12 @@ import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.sin
 
-private data class BubbleStyleTokens(
-    val containerColor: Color,
-    val contentColor: Color,
-    val borderColor: Color,
-    val borderWidth: Dp,
-    val tonalElevation: Dp,
-    val idleShadowElevation: Dp,
-    val idleCornerRatio: Float
-)
+private const val IDLE_CORNER_RADIUS_RATIO = 0.34f
+private val BUBBLE_TONAL_ELEVATION = 3.dp
+private val BUBBLE_IDLE_SHADOW_ELEVATION = 4.dp
 
-private fun resolveBubbleStyleTokens(
-    style: BubbleStyle,
-    state: OverlayBubbleState,
-    colorScheme: ColorScheme,
-    isDark: Boolean
-): BubbleStyleTokens {
-    val successGreen = Color(0xFF00C853)
-    return when (style) {
-        BubbleStyle.SQUIRCLE -> {
-            val container = when (state) {
-                OverlayBubbleState.IDLE -> colorScheme.primaryContainer
-                OverlayBubbleState.RECORDING -> colorScheme.errorContainer
-                OverlayBubbleState.PROCESSING -> colorScheme.secondaryContainer
-                OverlayBubbleState.SUCCESS -> successGreen
-            }
-            val content = when (state) {
-                OverlayBubbleState.IDLE -> colorScheme.onPrimaryContainer
-                OverlayBubbleState.RECORDING -> colorScheme.onErrorContainer
-                OverlayBubbleState.PROCESSING -> colorScheme.onSecondaryContainer
-                OverlayBubbleState.SUCCESS -> Color.White
-            }
-            BubbleStyleTokens(
-                containerColor = container,
-                contentColor = content,
-                borderColor = content.copy(alpha = 0.14f),
-                borderWidth = 1.dp,
-                tonalElevation = 3.dp,
-                idleShadowElevation = 4.dp,
-                idleCornerRatio = 0.34f
-            )
-        }
-
-        BubbleStyle.CIRCLE -> {
-            val container = when (state) {
-                OverlayBubbleState.IDLE -> colorScheme.primary
-                OverlayBubbleState.RECORDING -> colorScheme.error
-                OverlayBubbleState.PROCESSING -> colorScheme.tertiary
-                OverlayBubbleState.SUCCESS -> successGreen
-            }
-            val content = when (state) {
-                OverlayBubbleState.IDLE -> colorScheme.onPrimary
-                OverlayBubbleState.RECORDING -> colorScheme.onError
-                OverlayBubbleState.PROCESSING -> colorScheme.onTertiary
-                OverlayBubbleState.SUCCESS -> Color.White
-            }
-            BubbleStyleTokens(
-                containerColor = container,
-                contentColor = content,
-                borderColor = Color.White.copy(alpha = 0.22f),
-                borderWidth = 1.dp,
-                tonalElevation = 0.dp,
-                idleShadowElevation = 6.dp,
-                idleCornerRatio = 0.50f
-            )
-        }
-
-        BubbleStyle.GLASS -> {
-            val (container, content, border) = when (state) {
-                OverlayBubbleState.IDLE -> Triple(
-                    colorScheme.surfaceContainerHigh.copy(alpha = if (isDark) 0.72f else 0.80f),
-                    colorScheme.onSurface,
-                    if (isDark) Color.White.copy(alpha = 0.34f) else colorScheme.outline.copy(alpha = 0.38f)
-                )
-                OverlayBubbleState.RECORDING -> {
-                    val accent = if (isDark) Color(0xFFFF6B7A) else Color(0xFFD32F2F)
-                    val bg = if (isDark) Color(0xFF3E1218) else Color(0xFFFFE5E8)
-                    Triple(bg.copy(alpha = 0.82f), accent, accent.copy(alpha = 0.48f))
-                }
-                OverlayBubbleState.PROCESSING -> Triple(
-                    colorScheme.surfaceContainerHigh.copy(alpha = if (isDark) 0.76f else 0.84f),
-                    colorScheme.primary,
-                    colorScheme.primary.copy(alpha = 0.42f)
-                )
-                OverlayBubbleState.SUCCESS -> Triple(
-                    successGreen.copy(alpha = 0.84f),
-                    Color.White,
-                    Color.White.copy(alpha = 0.42f)
-                )
-            }
-            BubbleStyleTokens(
-                containerColor = container,
-                contentColor = content,
-                borderColor = border,
-                borderWidth = 1.25.dp,
-                tonalElevation = 0.dp,
-                idleShadowElevation = 2.dp,
-                idleCornerRatio = 0.42f
-            )
-        }
-
-        BubbleStyle.MINIMAL -> {
-            val (container, content, border) = when (state) {
-                OverlayBubbleState.IDLE -> Triple(
-                    colorScheme.surface.copy(alpha = 0.95f),
-                    colorScheme.onSurface,
-                    colorScheme.outline.copy(alpha = 0.55f)
-                )
-                OverlayBubbleState.RECORDING -> Triple(
-                    colorScheme.surface.copy(alpha = 0.96f),
-                    colorScheme.error,
-                    colorScheme.error.copy(alpha = 0.82f)
-                )
-                OverlayBubbleState.PROCESSING -> Triple(
-                    colorScheme.surface.copy(alpha = 0.96f),
-                    colorScheme.onSurface,
-                    colorScheme.outline.copy(alpha = 0.65f)
-                )
-                OverlayBubbleState.SUCCESS -> Triple(
-                    colorScheme.surface.copy(alpha = 0.96f),
-                    successGreen,
-                    successGreen.copy(alpha = 0.85f)
-                )
-            }
-            BubbleStyleTokens(
-                containerColor = container,
-                contentColor = content,
-                borderColor = border,
-                borderWidth = 1.5.dp,
-                tonalElevation = 0.dp,
-                idleShadowElevation = 1.dp,
-                idleCornerRatio = 0.28f
-            )
-        }
-
-        BubbleStyle.NEON -> {
-            val (container, accent) = when (state) {
-                OverlayBubbleState.IDLE -> Color(0xFF10131C) to Color(0xFF38BDF8)
-                OverlayBubbleState.RECORDING -> Color(0xFF1A0D14) to Color(0xFFFF3B6B)
-                OverlayBubbleState.PROCESSING -> Color(0xFF131124) to Color(0xFFA78BFA)
-                OverlayBubbleState.SUCCESS -> Color(0xFF0A1D14) to Color(0xFF34D399)
-            }
-            BubbleStyleTokens(
-                containerColor = container,
-                contentColor = accent,
-                borderColor = accent.copy(alpha = 0.88f),
-                borderWidth = 1.5.dp,
-                tonalElevation = 0.dp,
-                idleShadowElevation = 6.dp,
-                idleCornerRatio = 0.50f
-            )
-        }
-    }
-}
+private fun bubbleBorder(contentColor: Color): BorderStroke =
+    BorderStroke(1.dp, contentColor.copy(alpha = 0.14f))
 
 @Composable
 fun BubbleOverlayComponent(
@@ -261,7 +112,6 @@ fun BubbleOverlayComponent(
     processingProgress: String,
     processingState: ProcessingProgress = ProcessingProgress.EMPTY,
     bubbleSize: Float = FloatingBubbleService.DEFAULT_BUBBLE_SIZE_DP,
-    bubbleStyle: BubbleStyle = BubbleStyle.DEFAULT,
     pipelinePhase: PipelinePhase = PipelinePhase.READY,
     isModelLoaded: Boolean = true,
     liveTranscriptText: String = "",
@@ -283,7 +133,6 @@ fun BubbleOverlayComponent(
         processingProgress = processingProgress,
         processingState = processingState,
         bubbleSize = bubbleSize,
-        bubbleStyle = bubbleStyle,
         isLoadingModels = pipelinePhase == PipelinePhase.LOADING || pipelinePhase == PipelinePhase.WARMING_UP,
         liveTranscriptText = liveTranscriptText,
         isLiveStreamingMode = isLiveStreamingMode,
@@ -306,7 +155,6 @@ private fun BubbleVisualSurface(
     processingProgress: String,
     processingState: ProcessingProgress,
     bubbleSize: Float,
-    bubbleStyle: BubbleStyle,
     isLoadingModels: Boolean,
     liveTranscriptText: String,
     isLiveStreamingMode: Boolean,
@@ -334,13 +182,6 @@ private fun BubbleVisualSurface(
     )
 
     val colorScheme = MaterialTheme.colorScheme
-    val isDark = isSystemInDarkTheme()
-    val styleTokens = resolveBubbleStyleTokens(
-        style = bubbleStyle,
-        state = bubbleState,
-        colorScheme = colorScheme,
-        isDark = isDark
-    )
 
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -502,7 +343,7 @@ private fun BubbleVisualSurface(
 
     val cornerRadius by animateDpAsState(
         targetValue = when (bubbleState) {
-            OverlayBubbleState.IDLE -> (safeSize * styleTokens.idleCornerRatio).dp
+            OverlayBubbleState.IDLE -> (safeSize * IDLE_CORNER_RADIUS_RATIO).dp
             else -> (safeSize * 0.50f).dp
         },
         animationSpec = spring(
@@ -531,29 +372,33 @@ private fun BubbleVisualSurface(
             !isVisible -> 0.dp
             isDragging -> 10.dp
             isPressed -> 2.dp
-            bubbleState == OverlayBubbleState.PROCESSING -> (styleTokens.idleShadowElevation + 2.dp)
-            else -> styleTokens.idleShadowElevation
+            bubbleState == OverlayBubbleState.PROCESSING -> 6.dp
+            else -> BUBBLE_IDLE_SHADOW_ELEVATION
         },
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "m3BubbleElevation"
     )
 
     val containerColor by animateColorAsState(
-        targetValue = styleTokens.containerColor,
+        targetValue = when (bubbleState) {
+            OverlayBubbleState.IDLE -> colorScheme.primaryContainer
+            OverlayBubbleState.RECORDING -> colorScheme.errorContainer
+            OverlayBubbleState.PROCESSING -> colorScheme.secondaryContainer
+            OverlayBubbleState.SUCCESS -> Color(0xFF00C853)
+        },
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "m3ContainerColor"
     )
 
     val contentColor by animateColorAsState(
-        targetValue = styleTokens.contentColor,
+        targetValue = when (bubbleState) {
+            OverlayBubbleState.IDLE -> colorScheme.onPrimaryContainer
+            OverlayBubbleState.RECORDING -> colorScheme.onErrorContainer
+            OverlayBubbleState.PROCESSING -> colorScheme.onSecondaryContainer
+            OverlayBubbleState.SUCCESS -> Color.White
+        },
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "m3ContentColor"
-    )
-
-    val borderColor by animateColorAsState(
-        targetValue = styleTokens.borderColor,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        label = "m3BorderColor"
     )
 
     val targetFraction = effectiveState.chunkFraction ?: 0f
@@ -616,9 +461,9 @@ private fun BubbleVisualSurface(
             shape = bubbleShape,
             color = containerColor,
             contentColor = contentColor,
-            tonalElevation = styleTokens.tonalElevation,
+            tonalElevation = BUBBLE_TONAL_ELEVATION,
             shadowElevation = shadowElevation,
-            border = BorderStroke(styleTokens.borderWidth, borderColor)
+            border = bubbleBorder(contentColor)
         ) {
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -964,7 +809,6 @@ private enum class BubblePreviewMode(val label: String) {
 @Composable
 fun BubbleInteractivePreview(
     bubbleSize: Float,
-    bubbleStyle: BubbleStyle,
     modifier: Modifier = Modifier
 ) {
     var previewMode by remember { mutableStateOf(BubblePreviewMode.RECORDING) }
@@ -1049,7 +893,6 @@ fun BubbleInteractivePreview(
                     processingProgress = sampleProgress.label,
                     processingState = sampleProgress,
                     bubbleSize = bubbleSize,
-                    bubbleStyle = bubbleStyle,
                     isLoadingModels = false,
                     liveTranscriptText = sampleLiveText,
                     isLiveStreamingMode = previewMode == BubblePreviewMode.LIVE,

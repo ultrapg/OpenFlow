@@ -53,7 +53,6 @@ import com.voicebubble.openflow.core.accessibility.TextInjectionAccessibilitySer
 import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.core.speech.SmartPipeline
 import com.voicebubble.openflow.overlay.BubbleInteractivePreview
-import com.voicebubble.openflow.overlay.BubbleStyle
 import com.voicebubble.openflow.overlay.FloatingBubbleService
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.ModelSettings
@@ -65,7 +64,7 @@ import com.voicebubble.openflow.ui.theme.OpenFlowTheme
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
-    @OptIn(ExperimentalPermissionsApi::class, ExperimentalLayoutApi::class)
+    @OptIn(ExperimentalPermissionsApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -132,16 +131,6 @@ class MainActivity : ComponentActivity() {
                         prefs.getFloat(
                             FloatingBubbleService.KEY_BUBBLE_SIZE,
                             FloatingBubbleService.DEFAULT_BUBBLE_SIZE_DP
-                        )
-                    )
-                )
-            }
-            var bubbleStyle by remember {
-                mutableStateOf(
-                    BubbleStyle.fromId(
-                        prefs.getString(
-                            FloatingBubbleService.KEY_BUBBLE_STYLE,
-                            BubbleStyle.DEFAULT.id
                         )
                     )
                 )
@@ -642,35 +631,6 @@ class MainActivity : ComponentActivity() {
                                         modifier = Modifier.fillMaxWidth()
                                     )
 
-                                    Text(
-                                        text = "Style",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-
-                                    FlowRow(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(0.dp)
-                                    ) {
-                                        BubbleStyle.entries.forEach { style ->
-                                            FilterChip(
-                                                selected = bubbleStyle == style,
-                                                onClick = {
-                                                    bubbleStyle = style
-                                                    prefs.edit()
-                                                        .putString(FloatingBubbleService.KEY_BUBBLE_STYLE, style.id)
-                                                        .apply()
-                                                    if (isBubbleServiceRunning) {
-                                                        startOrRefreshBubbleService()
-                                                    }
-                                                },
-                                                label = { Text(style.label) }
-                                            )
-                                        }
-                                    }
-
                                     Surface(
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(12.dp),
@@ -708,7 +668,6 @@ class MainActivity : ComponentActivity() {
                                             AnimatedVisibility(visible = bubblePreviewExpanded) {
                                                 BubbleInteractivePreview(
                                                     bubbleSize = bubbleSize,
-                                                    bubbleStyle = bubbleStyle,
                                                     modifier = Modifier.padding(
                                                         start = 12.dp,
                                                         end = 12.dp,

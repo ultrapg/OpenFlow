@@ -2,6 +2,11 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.36.0] - 2026-12-07
+
+### Removed & Kept
+- **Removed Floating Bubble Style Presets:** Removed the 5 selectable bubble style presets (`BubbleStyle` / `"bubble_style"` picker) to keep the default Material 3 tonal squircle overlay simple and consistent, while retaining **`28–80 dp`** sizing and the **collapsible interactive `Preview`** drawer (`Idle`, `Recording`, `Live`, `Processing`, `Done`).
+
 ## [2.35.0] - 2026-12-07
 
 ### Added & Changed

@@ -16,34 +16,12 @@
 
 package com.voicebubble.openflow
 
-import com.voicebubble.openflow.overlay.BubbleStyle
 import com.voicebubble.openflow.overlay.FloatingBubbleService
 import com.voicebubble.openflow.settings.ModelSettings
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BubbleSettingsTest {
-
-    @Test
-    fun `BubbleStyle parses known IDs and falls back to SQUIRCLE`() {
-        assertEquals(BubbleStyle.SQUIRCLE, BubbleStyle.DEFAULT)
-        assertEquals(5, BubbleStyle.entries.size)
-        assertEquals(BubbleStyle.entries.size, BubbleStyle.entries.map { it.id }.distinct().size)
-
-        BubbleStyle.entries.forEach { style ->
-            assertTrue(style.id.isNotBlank())
-            assertTrue(style.label.isNotBlank())
-            assertEquals(style, BubbleStyle.fromId(style.id))
-            assertEquals(style, BubbleStyle.fromId(style.id.uppercase()))
-            assertEquals(style, BubbleStyle.fromId("  ${style.id}  "))
-        }
-
-        assertEquals(BubbleStyle.SQUIRCLE, BubbleStyle.fromId(null))
-        assertEquals(BubbleStyle.SQUIRCLE, BubbleStyle.fromId(""))
-        assertEquals(BubbleStyle.SQUIRCLE, BubbleStyle.fromId("   "))
-        assertEquals(BubbleStyle.SQUIRCLE, BubbleStyle.fromId("unknown-style"))
-    }
 
     @Test
     fun `sanitizeBubbleSize clamps to 28-80 dp and guards non-finite values`() {

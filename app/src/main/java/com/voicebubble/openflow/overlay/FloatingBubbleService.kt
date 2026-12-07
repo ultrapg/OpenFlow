@@ -115,7 +115,6 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         const val KEY_BUBBLE_ENABLED_BY_USER = "bubble_enabled_by_user"
         const val KEY_AUTO_START_BUBBLE = "auto_start_bubble"
         const val KEY_BUBBLE_SIZE = "bubble_size"
-        const val KEY_BUBBLE_STYLE = "bubble_style"
         const val MIN_BUBBLE_SIZE_DP = 28f
         const val MAX_BUBBLE_SIZE_DP = 80f
         const val DEFAULT_BUBBLE_SIZE_DP = 52f
@@ -330,7 +329,6 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
     private val isScreenInteractive = MutableStateFlow(true)
     private val isBubbleVisibleFlow = MutableStateFlow(false)
     private val bubbleSizeFlow = MutableStateFlow(DEFAULT_BUBBLE_SIZE_DP)
-    private val bubbleStyleFlow = MutableStateFlow(BubbleStyle.DEFAULT)
     private var hideDelayJob: Job? = null
     private var screenWakeRefreshJob: Job? = null
 
@@ -368,9 +366,6 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                 bubbleSizeFlow.value = sanitizeBubbleSize(prefs.getFloat(KEY_BUBBLE_SIZE, DEFAULT_BUBBLE_SIZE_DP))
                 clampBubblePositionToScreen()
             }
-            KEY_BUBBLE_STYLE -> {
-                bubbleStyleFlow.value = BubbleStyle.fromId(prefs.getString(KEY_BUBBLE_STYLE, BubbleStyle.DEFAULT.id))
-            }
             KEY_SHOW_ONLY_ON_INPUTS, KEY_BUBBLE_DISAPPEAR_DELAY_MS -> {
                 syncBubbleVisibility()
             }
@@ -395,7 +390,6 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
 
         val settingsPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         bubbleSizeFlow.value = sanitizeBubbleSize(settingsPrefs.getFloat(KEY_BUBBLE_SIZE, DEFAULT_BUBBLE_SIZE_DP))
-        bubbleStyleFlow.value = BubbleStyle.fromId(settingsPrefs.getString(KEY_BUBBLE_STYLE, BubbleStyle.DEFAULT.id))
         settingsPrefs.registerOnSharedPreferenceChangeListener(settingsPrefsListener)
 
         // Start foreground immediately in onCreate to satisfy Android 8-15 strict FGS timeout
@@ -511,7 +505,6 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         if (action == ACTION_REFRESH_SETTINGS) {
             val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             bubbleSizeFlow.value = sanitizeBubbleSize(prefs.getFloat(KEY_BUBBLE_SIZE, DEFAULT_BUBBLE_SIZE_DP))
-            bubbleStyleFlow.value = BubbleStyle.fromId(prefs.getString(KEY_BUBBLE_STYLE, BubbleStyle.DEFAULT.id))
             clampBubblePositionToScreen()
             syncBubbleVisibility()
         } else if (action == ACTION_RESTORE_NOTIFICATION) {
@@ -965,7 +958,6 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         val savedX = prefs.getInt("bubble_x", 80).coerceIn(0, (metrics.widthPixels - 140).coerceAtLeast(0))
         val savedY = prefs.getInt("bubble_y", 400).coerceIn(0, (metrics.heightPixels - 180).coerceAtLeast(0))
         bubbleSizeFlow.value = sanitizeBubbleSize(prefs.getFloat(KEY_BUBBLE_SIZE, DEFAULT_BUBBLE_SIZE_DP))
-        bubbleStyleFlow.value = BubbleStyle.fromId(prefs.getString(KEY_BUBBLE_STYLE, BubbleStyle.DEFAULT.id))
         val interactive = checkScreenInteractive()
         isScreenInteractive.value = interactive
         TextInjectionAccessibilityService.isScreenInteractive.value = interactive
@@ -1006,7 +998,6 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                     val currentState by bubbleState.collectAsState()
                     val isBubbleVisible by isBubbleVisibleFlow.collectAsState()
                     val bubbleSize by bubbleSizeFlow.collectAsState()
-                    val bubbleStyle by bubbleStyleFlow.collectAsState()
                     val pipelineStatus by smartPipeline.pipelineStatus.collectAsState()
                     val progressText by processingProgress.collectAsState()
                     val progressState by processingProgressState.collectAsState()
@@ -1023,7 +1014,6 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                         processingProgress = progressText,
                         processingState = progressState,
                         bubbleSize = bubbleSize,
-                        bubbleStyle = bubbleStyle,
                         pipelinePhase = pipelineStatus.phase,
                         isModelLoaded = pipelineStatus.isReady,
                         liveTranscriptText = liveTranscript,
