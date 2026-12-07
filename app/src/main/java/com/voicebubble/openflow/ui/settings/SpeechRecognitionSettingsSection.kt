@@ -104,6 +104,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.voicebubble.openflow.core.speech.FlowFieldContext
 import com.voicebubble.openflow.core.speech.GemmaTextProcessor
 import com.voicebubble.openflow.core.speech.LlmBenchmarkResult
 import com.voicebubble.openflow.core.speech.LlmSinglePassMetrics
@@ -111,6 +112,7 @@ import com.voicebubble.openflow.core.speech.ModelLoadState
 import com.voicebubble.openflow.core.speech.OpenAiCompatibleClient
 import com.voicebubble.openflow.core.speech.PipelinePhase
 import com.voicebubble.openflow.core.speech.SmartPipeline
+import com.voicebubble.openflow.settings.Cleanup1Tone
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.DownloadSessionState
@@ -119,6 +121,7 @@ import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.LlmBenchmarkSample
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmProviderMode
+import com.voicebubble.openflow.settings.LlmRuntimeBackend
 import com.voicebubble.openflow.settings.LlmThinkingEffort
 import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelSettings
@@ -1756,7 +1759,10 @@ fun SpeechRecognitionSettingsSection(
             !anyLlmPendingAutoEnable
         val isAiModeOff = !isLocalModeSelected && !isCloudModeSelected
         val openAiSetupPending = isCloudModeSelected && !settings.isOpenAiApiEnabled
+        val isS1MiniLocalSelected = isLocalModeSelected && selectedLlm == LlmModelChoice.S1_MINI
+        val isCleanup1LocalSelected = isLocalModeSelected && selectedLlm == LlmModelChoice.CLEANUP_1
         var aiSectionExpanded by rememberSaveable { mutableStateOf(openAiSetupPending) }
+        var llmModelDropdownExpanded by remember { mutableStateOf(false) }
         var styleDropdownExpanded by remember { mutableStateOf(false) }
         var advancedOptionsExpanded by rememberSaveable { mutableStateOf(false) }
         val isSelectedLlmDownloaded = downloadedStatusMap[selectedDesertModel] == true
@@ -1929,60 +1935,188 @@ fun SpeechRecognitionSettingsSection(
                                 }
                             }
                             isLocalModeSelected -> {
-                                // 2-option Local AI Model picker (S1-mini [Default] | Gemma 4 E2B) — selection never auto-downloads
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    LlmModelChoice.entries.forEach { choice ->
-                                        val isChoiceSelected = selectedLlm == choice
-                                        val choiceSubtitle = when (choice) {
-                                            LlmModelChoice.S1_MINI -> "${choice.sizeGbLabel} · Default"
-                                            LlmModelChoice.GEMMA_4_E2B -> "${choice.sizeGbLabel} · Multilingual"
+                                // Local AI Model dropdown picker (S1-mini [Default] | Cleanup 1 | Gemma 4 E2B) — selection never auto-downloads
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Local AI Model",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        val selectedLlmSubtitle = when (selectedLlm) {
+                                            LlmModelChoice.S1_MINI -> "${selectedLlm.sizeGbLabel} · Default · by Superwhisper"
+                                            LlmModelChoice.CLEANUP_1 -> "${selectedLlm.sizeGbLabel} · by Spokenly · 7 langs"
+                                            LlmModelChoice.GEMMA_4_E2B -> "${selectedLlm.sizeGbLabel} · Multilingual"
                                         }
-                                        SelectableModelOptionChip(
-                                            title = choice.title,
-                                            subtitle = choiceSubtitle,
-                                            selected = isChoiceSelected,
-                                            isCached = downloadedStatusMap[choice.desertAntModel] == true,
-                                            modifier = Modifier.weight(1f),
-                                            onClick = {
-                                                ModelDownloadManager.cancelAllLlmAutoEnables()
-                                                if (settings.selectedLlmModel != choice ||
-                                                    !settings.gemmaEnabled ||
-                                                    settings.llmProvider != LlmProviderMode.LOCAL
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { llmModelDropdownExpanded = true },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                                 ) {
-                                                    val nextDisableThinking = if (choice != settings.selectedLlmModel) {
-                                                        choice.defaultDisableThinking
-                                                    } else {
-                                                        settings.gemmaDisableThinking
-                                                    }
-                                                    persistAndReload(
-                                                        settings.copy(
-                                                            gemmaEnabled = true,
-                                                            llmProvider = LlmProviderMode.LOCAL,
-                                                            selectedLlmModel = choice,
-                                                            gemmaDisableThinking = nextDisableThinking
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = selectedLlm.title,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
                                                         )
-                                                    )
+                                                        CapabilityBadge(
+                                                            text = selectedLlm.badgeLabel,
+                                                            emphasized = true
+                                                        )
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        if (isSelectedLlmDownloaded) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.CheckCircle,
+                                                                contentDescription = "Downloaded",
+                                                                tint = statusGreenText(),
+                                                                modifier = Modifier.size(13.dp)
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = selectedLlmSubtitle,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
                                                 }
+                                                Icon(
+                                                    imageVector = Icons.Default.ArrowDropDown,
+                                                    contentDescription = "Choose local AI model",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
                                             }
-                                        )
+                                        }
+
+                                        DropdownMenu(
+                                            expanded = llmModelDropdownExpanded,
+                                            onDismissRequest = { llmModelDropdownExpanded = false },
+                                            modifier = Modifier.fillMaxWidth(0.86f)
+                                        ) {
+                                            LlmModelChoice.entries.forEach { choice ->
+                                                val isChoiceSelected = selectedLlm == choice
+                                                val isChoiceCached = downloadedStatusMap[choice.desertAntModel] == true
+                                                val choiceSubtitle = when (choice) {
+                                                    LlmModelChoice.S1_MINI -> "${choice.sizeGbLabel} · Default · English (Superwhisper)"
+                                                    LlmModelChoice.CLEANUP_1 -> "${choice.sizeGbLabel} · 7 langs · by Spokenly"
+                                                    LlmModelChoice.GEMMA_4_E2B -> "${choice.sizeGbLabel} · 140+ langs · LiteRT-LM"
+                                                }
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = choice.title,
+                                                                    style = MaterialTheme.typography.bodyMedium,
+                                                                    fontWeight = if (isChoiceSelected) FontWeight.Bold else FontWeight.Medium
+                                                                )
+                                                                CapabilityBadge(
+                                                                    text = choice.badgeLabel,
+                                                                    emphasized = isChoiceSelected
+                                                                )
+                                                            }
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                            ) {
+                                                                if (isChoiceCached) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Default.CheckCircle,
+                                                                        contentDescription = "Downloaded",
+                                                                        tint = statusGreenText(),
+                                                                        modifier = Modifier.size(12.dp)
+                                                                    )
+                                                                }
+                                                                Text(
+                                                                    text = choiceSubtitle,
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                )
+                                                            }
+                                                        }
+                                                    },
+                                                    trailingIcon = {
+                                                        if (isChoiceSelected) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.CheckCircle,
+                                                                contentDescription = "Selected",
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        }
+                                                    },
+                                                    onClick = {
+                                                        llmModelDropdownExpanded = false
+                                                        ModelDownloadManager.cancelAllLlmAutoEnables()
+                                                        if (settings.selectedLlmModel != choice ||
+                                                            !settings.gemmaEnabled ||
+                                                            settings.llmProvider != LlmProviderMode.LOCAL
+                                                        ) {
+                                                            val nextDisableThinking = if (choice != settings.selectedLlmModel) {
+                                                                choice.defaultDisableThinking
+                                                            } else {
+                                                                settings.gemmaDisableThinking
+                                                            }
+                                                            persistAndReload(
+                                                                settings.copy(
+                                                                    gemmaEnabled = true,
+                                                                    llmProvider = LlmProviderMode.LOCAL,
+                                                                    selectedLlmModel = choice,
+                                                                    gemmaDisableThinking = nextDisableThinking
+                                                                )
+                                                            )
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
                                 val gemmaLoadState = pipelineStatus.modelStates[selectedDesertModel]
                                 val activeGemmaBackend = pipelineStatus.activeGemmaBackendLabel
-                                val activeModelHeader = if (selectedLlm == LlmModelChoice.S1_MINI) {
-                                    "${selectedLlm.title} by Superwhisper (${selectedLlm.sizeGbLabel})"
-                                } else {
-                                    "${selectedLlm.title} (${selectedLlm.sizeGbLabel})"
+                                val activeModelHeader = when (selectedLlm) {
+                                    LlmModelChoice.S1_MINI -> "${selectedLlm.title} by Superwhisper (${selectedLlm.sizeGbLabel})"
+                                    LlmModelChoice.CLEANUP_1 -> "Spokenly Cleanup 1 by Spokenly (${selectedLlm.sizeGbLabel})"
+                                    LlmModelChoice.GEMMA_4_E2B -> "${selectedLlm.title} (${selectedLlm.sizeGbLabel})"
                                 }
                                 val activeModelMeta = when {
                                     selectedLlm == LlmModelChoice.S1_MINI && !activeGemmaBackend.isNullOrBlank() ->
                                         "English · LiteRT-LM · $activeGemmaBackend"
                                     selectedLlm == LlmModelChoice.S1_MINI ->
                                         "English · LiteRT-LM · Auto-unloads when idle"
+                                    selectedLlm == LlmModelChoice.CLEANUP_1 && !activeGemmaBackend.isNullOrBlank() ->
+                                        "7 langs · llama.cpp · $activeGemmaBackend"
+                                    selectedLlm == LlmModelChoice.CLEANUP_1 ->
+                                        "EN/ES/FR/DE/PT/IT/NL · llama.cpp CPU · Auto-unloads when idle"
                                     !activeGemmaBackend.isNullOrBlank() ->
                                         "LiteRT-LM · $activeGemmaBackend"
                                     else ->
@@ -2121,11 +2255,10 @@ fun SpeechRecognitionSettingsSection(
                             }
                         }
 
-                        // 3. Formatting Controls (S1-mini control tags OR Gemma/Cloud Formatting Style dropdown)
-                        val isS1MiniLocalSelected = isLocalModeSelected && selectedLlm == LlmModelChoice.S1_MINI
+                        // 3. Formatting Controls (S1-mini control tags, Cleanup 1 tone, OR Gemma/Cloud Formatting Style dropdown)
                         if (isS1MiniLocalSelected) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                S1MiniChipGroup(
+                                ModelSettingChipGroup(
                                     label = "Styling",
                                     items = S1MiniStyling.entries,
                                     selected = settings.s1MiniStyling,
@@ -2136,7 +2269,7 @@ fun SpeechRecognitionSettingsSection(
                                         }
                                     }
                                 )
-                                S1MiniChipGroup(
+                                ModelSettingChipGroup(
                                     label = "Structure",
                                     items = S1MiniStructure.entries,
                                     selected = settings.s1MiniStructure,
@@ -2147,7 +2280,7 @@ fun SpeechRecognitionSettingsSection(
                                         }
                                     }
                                 )
-                                S1MiniChipGroup(
+                                ModelSettingChipGroup(
                                     label = "Context",
                                     items = S1MiniContextMode.entries,
                                     selected = settings.s1MiniContextMode,
@@ -2160,6 +2293,25 @@ fun SpeechRecognitionSettingsSection(
                                 )
                                 Text(
                                     text = "S1-mini by Superwhisper cleans English speech using these control tags (Auto switches to Email in mail apps).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else if (isCleanup1LocalSelected) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                ModelSettingChipGroup(
+                                    label = "Tone",
+                                    items = Cleanup1Tone.entries,
+                                    selected = settings.cleanup1Tone,
+                                    labelOf = { it.label },
+                                    onSelect = { tone ->
+                                        if (settings.cleanup1Tone != tone) {
+                                            persistAndReload(settings.copy(cleanup1Tone = tone))
+                                        }
+                                    }
+                                )
+                                Text(
+                                    text = "Spokenly Cleanup 1 by Spokenly formats EN, ES, FR, DE, PT, IT & NL dictation (Auto matches text before your cursor).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -2340,7 +2492,7 @@ fun SpeechRecognitionSettingsSection(
                             val advancedSummary = when {
                                 isCloudModeSelected ->
                                     "Reasoning: ${settings.openAiThinkingEffort.title} · Chunking: ${if (settings.openAiChunkingEnabled) "On" else "Off"} · Prompt"
-                                isS1MiniLocalSelected ->
+                                isS1MiniLocalSelected || isCleanup1LocalSelected ->
                                     "Direct · Chunking: ${if (settings.localLlmChunkingEnabled) "On" else "Off"} · Prompt & Benchmark"
                                 else -> {
                                     val thinkSummary = if (settings.gemmaDisableThinking) {
@@ -2389,7 +2541,7 @@ fun SpeechRecognitionSettingsSection(
                             AnimatedVisibility(visible = advancedOptionsExpanded) {
                                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     if (isLocalModeSelected) {
-                                        if (!isS1MiniLocalSelected) {
+                                        if (!isS1MiniLocalSelected && !isCleanup1LocalSelected) {
                                             val activeThinkingSupported = selectedLlm.supportsThinking
                                             SettingToggleRow(
                                                 title = if (activeThinkingSupported) {
@@ -2544,6 +2696,71 @@ fun SpeechRecognitionSettingsSection(
                                                 }
                                             }
                                         }
+                                    } else if (isCleanup1LocalSelected) {
+                                        var cleanup1PromptExpanded by rememberSaveable { mutableStateOf(false) }
+                                        val sampleCleanup1Prompt = GemmaTextProcessor.buildCleanup1Prompt(
+                                            transcript = "um wait let us meet tomorrow at three pm",
+                                            tone = settings.cleanup1Tone,
+                                            fieldContext = FlowFieldContext(
+                                                textBeforeCursor = "Hey Sam, "
+                                            )
+                                        ).trimEnd()
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.fillMaxWidth()) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable { cleanup1PromptExpanded = !cleanup1PromptExpanded }
+                                                        .padding(12.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .padding(end = 8.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "Active Prompt Format (Cleanup 1 · Tone: ${settings.cleanup1Tone.label})",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                        if (!cleanup1PromptExpanded) {
+                                                            Text(
+                                                                text = settings.cleanup1Tone.controlValue?.let { "tone: $it · text: ... · out:" }
+                                                                    ?: "before: ... · text: ... · out:",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                    Icon(
+                                                        imageVector = if (cleanup1PromptExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                                        contentDescription = if (cleanup1PromptExpanded) "Collapse prompt" else "Expand prompt",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                AnimatedVisibility(visible = cleanup1PromptExpanded) {
+                                                    Column(
+                                                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = sampleCleanup1Prompt,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     } else if (settings.gemmaPromptPreset != GemmaPromptPreset.CUSTOM) {
                                         val activeModeForPrompt = if (isCloudModeSelected) {
                                             LlmProviderMode.OPENAI_API
@@ -2654,9 +2871,11 @@ fun SpeechRecognitionSettingsSection(
         // 5. Hardware Acceleration Selector (Auto / NPU / GPU / CPU)
         val parakeetUsesHwAccel = settings.parakeetUltraVariant == ParakeetUltraVariant.LITERT_NPU ||
             settings.parakeetUltraVariant == ParakeetUltraVariant.LITERT_FP16
+        val localLlmUsesLitertDelegate = settings.isLocalLlmEnabled &&
+            settings.selectedLlmModel.runtimeBackend == LlmRuntimeBackend.LITERT_LM
         val accelEnabled = (!isNemotronSelected && !isParakeetSelected) ||
             (isParakeetSelected && parakeetUsesHwAccel) ||
-            settings.isLocalLlmEnabled
+            localLlmUsesLitertDelegate
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -2686,7 +2905,7 @@ fun SpeechRecognitionSettingsSection(
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                             if ((isNemotronSelected || (isParakeetSelected && !parakeetUsesHwAccel)) &&
-                                settings.isLocalLlmEnabled
+                                localLlmUsesLitertDelegate
                             ) {
                                 CapabilityBadge(text = settings.selectedLlmModel.shortLabel)
                             } else if (!accelEnabled) {
@@ -2712,12 +2931,21 @@ fun SpeechRecognitionSettingsSection(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else {
+                            val cpuOnlyReason = buildString {
+                                append(
+                                    if (isParakeetSelected) {
+                                        "Parakeet Ultra (${settings.parakeetUltraVariant.shortLabel}) runs strictly on CPU"
+                                    } else {
+                                        "Nemotron 3.5 runs strictly on CPU"
+                                    }
+                                )
+                                if (settings.isLocalLlmEnabled && !localLlmUsesLitertDelegate) {
+                                    append(" and ${settings.selectedLlmModel.shortLabel} runs on llama.cpp CPU")
+                                }
+                                append("; NPU/GPU delegate selection is disabled.")
+                            }
                             Text(
-                                text = if (isParakeetSelected) {
-                                    "Parakeet Ultra (${settings.parakeetUltraVariant.shortLabel}) runs strictly on CPU; NPU/GPU delegate selection is disabled."
-                                } else {
-                                    "Nemotron 3.5 runs strictly on CPU; NPU/GPU delegate selection is disabled."
-                                },
+                                text = cpuOnlyReason,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -2888,11 +3116,9 @@ fun SpeechRecognitionSettingsSection(
             DesertAntModel.PUNCT
         }
         val activeLlmStorageModel = settings.selectedLlmModel.desertAntModel
-        val otherLlmStorageModel = if (activeLlmStorageModel == DesertAntModel.S1_MINI) {
-            DesertAntModel.GEMMA_4_E2B
-        } else {
-            DesertAntModel.S1_MINI
-        }
+        val otherLlmStorageModels = LlmModelChoice.entries
+            .map { it.desertAntModel }
+            .filter { it != activeLlmStorageModel }
         val storageModels = buildList {
             when {
                 isNemotronSelected -> {
@@ -2903,14 +3129,14 @@ fun SpeechRecognitionSettingsSection(
                     add(activePunctStorageModel)
                     add(otherPunctStorageModel)
                     add(activeLlmStorageModel)
-                    add(otherLlmStorageModel)
+                    addAll(otherLlmStorageModels)
                 }
                 isParakeetSelected -> {
                     add(DesertAntModel.PARAKEET_ULTRA)
                     add(activePunctStorageModel)
                     add(otherPunctStorageModel)
                     add(activeLlmStorageModel)
-                    add(otherLlmStorageModel)
+                    addAll(otherLlmStorageModels)
                     add(DesertAntModel.VOZ)
                     add(DesertAntModel.EAR)
                     add(DesertAntModel.NEMOTRON_3_5_INT8)
@@ -2921,7 +3147,7 @@ fun SpeechRecognitionSettingsSection(
                     add(activePunctStorageModel)
                     add(otherPunctStorageModel)
                     add(activeLlmStorageModel)
-                    add(otherLlmStorageModel)
+                    addAll(otherLlmStorageModels)
                     add(DesertAntModel.PARAKEET_ULTRA)
                     add(DesertAntModel.NEMOTRON_3_5_INT8)
                 }
@@ -5131,7 +5357,7 @@ private fun SelectableModelOptionChip(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun <T> S1MiniChipGroup(
+private fun <T> ModelSettingChipGroup(
     label: String,
     items: List<T>,
     selected: T,

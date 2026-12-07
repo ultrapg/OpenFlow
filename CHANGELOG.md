@@ -2,6 +2,21 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.33.0] - 2026-12-07
+
+### Added & Improved
+- **Spokenly Cleanup 1 by Spokenly On-Device LLM (`spokenly/cleanup-1` / `spokenly/cleanup-1-gguf`, `0.60 GB` Q8_0 GGUF via `llama.cpp`):**
+  - Added **`Spokenly Cleanup 1 by Spokenly`** (`DesertAntModel.CLEANUP_1`, `LlmModelChoice.CLEANUP_1`, `610 MB` / `639,442,784` bytes, SHA-256 verified) alongside **`S1-mini`** (`0.64 GB`, Default) and **`Gemma 4 E2B`** (`2.41 GB`) inside **Text Formatting & AI -> Local AI**.
+  - Runs locally on CPU via `dev.ffmpegkit-maintained:llama-android:0.1.1` (`llama.cpp` with ARM64 NEON + FP16 + DOTPROD, 16 KB ELF page alignment, `libc++_shared.so` `pickFirsts`), formatting dictation across 7 languages (`EN`, `ES`, `FR`, `DE`, `PT`, `IT`, `NL`) using Spokenly's native structured key-value prompt (`app:`, `tone:`, `before:`, `after:`, `text:`, `out:`).
+  - Added **`Cleanup1Tone`** (`Auto`, `Formal`, `Casual`, `Very Casual`) persisted in `ModelSettings`, live cursor context capture (`before:` / `after:` in `GemmaTextProcessor.FlowFieldContext`), EOS/output sanitization, greedy decoding (`temperature = 0.0f`), and automatic `Hardware Acceleration` UI gating (disabling NPU/GPU selector when pairing CPU STT with `llama.cpp` CPU).
+- **Local AI Model Dropdown Picker & Zero Auto-Download (`SpeechRecognitionSettingsSection`, `OnboardingScreen`):**
+  - Replaced the 2-button `S1-mini | Gemma 4 E2B` row under **Text Formatting & AI -> Local AI** with a compact Material 3 **Local AI Model** dropdown matching the top **Recognition Engine** / **Formatting Style** pickers, allowing clean switching between **`S1-mini`** (Default), **`Cleanup 1`**, and **`Gemma 4 E2B`** with zero automatic downloads on click.
+  - Updated **Onboarding** and **Model Storage** (`Storage Management`) to support selecting and managing all three Local AI models independently.
+- **Attribution (`Apache-2.0` + `Spokenly` `NOTICE` Clause):**
+  - Attributed **`"Spokenly Cleanup 1 by Spokenly"`** (`spokenly/cleanup-1` / `spokenly/cleanup-1-gguf`) across UI labels, `ModelSettings`, `README.md`, and `CHANGELOG.md` in accordance with the upstream Apache-2.0 `NOTICE`.
+- **Unit Tests (`Cleanup1LlmTest`, `SmartPipelineTest`):**
+  - Added `Cleanup1LlmTest` covering `CLEANUP_1` catalog metadata & pinned SHA-256, `Cleanup1Tone` parsing, exact `buildCleanup1Prompt` key ordering & cursor context sanitization, `sanitizeCleanup1Output`, fast-path tone guards, `llama.cpp` non-thinking/no-prewarm/RAM guards, and isolated cache deletion; updated `SmartPipelineTest` for the 3-LLM catalog.
+
 ## [2.32.0] - 2026-12-06
 
 ### Added & Improved

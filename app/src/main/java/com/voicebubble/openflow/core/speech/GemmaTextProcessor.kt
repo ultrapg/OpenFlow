@@ -43,17 +43,26 @@ import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.voicebubble.openflow.core.accessibility.TextInjectionAccessibilityService
 import com.voicebubble.openflow.core.debug.DebugLogManager
+import com.voicebubble.openflow.settings.Cleanup1Tone
 import com.voicebubble.openflow.settings.GemmaPromptPreset
 import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmPromptTier
 import com.voicebubble.openflow.settings.LlmProviderMode
+import com.voicebubble.openflow.settings.LlmRuntimeBackend
 import com.voicebubble.openflow.settings.LlmThinkingEffort
 import com.voicebubble.openflow.settings.S1MiniContextMode
 import com.voicebubble.openflow.settings.S1MiniStructure
 import com.voicebubble.openflow.settings.S1MiniStyling
+import dev.ffmpegkit.llama.Llama
+import dev.ffmpegkit.llama.LlamaConfig
+import dev.ffmpegkit.llama.LlamaModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -87,7 +96,9 @@ data class FlowFieldContext(
     val packageName: String? = null,
     val isMidSentenceContinuation: Boolean = false,
     val continuingNumberedListFrom: Int? = null,
-    val isContinuingBulletList: Boolean = false
+    val isContinuingBulletList: Boolean = false,
+    val textBeforeCursor: String = "",
+    val textAfterCursor: String = ""
 ) {
     companion object {
         val NONE = FlowFieldContext()
@@ -226,6 +237,8 @@ class GemmaTextProcessor(
         const val MODEL_FILE_NAME = "gemma-4-E2B-it.litertlm"
         const val S1_MINI_SYSTEM_PROMPT =
             "You are a text normalizer for speech-to-text transcripts. The input begins with a control line specifying the styling, structure, and context settings; clean the transcript to match those settings and output only the cleaned text."
+        const val CLEANUP_1_FORMAT_SUMMARY =
+            "Plain-text key:value prompt (app, tone, before, after, text -> out:) for Spokenly Cleanup 1 by Spokenly."
 
         private const val DEFAULT_MAX_CONTEXT_TOKENS = 4_096
         private const val FALLBACK_MAX_CONTEXT_TOKENS = 2_048
@@ -638,14 +651,42 @@ class GemmaTextProcessor(
          * Analyzes the target app package and existing text immediately preceding the cursor
          * to detect mid-sentence continuation and active numbered/bulleted list state.
          */
-        fun analyzeFieldContext(packageName: String?, textBeforeCursor: String): FlowFieldContext {
+        fun analyzeFieldContext(
+            packageName: String?,
+            textBeforeCursor: String,
+            textAfterCursor: String = ""
+        ): FlowFieldContext {
             val category = classifyAppPackage(packageName)
             val normalized = textBeforeCursor
                 .replace("\r\n", "\n")
                 .replace('\r', '\n')
+            val normalizedAfter = textAfterCursor
+                .replace("\r\n", "\n")
+                .replace('\r', '\n')
+                .substringBefore('\n')
+                .replace(MULTI_SPACE_REGEX, " ")
+                .trim()
+                .take(80)
 
-            if (normalized.isBlank() || TRAILING_BLANK_LINE_REGEX.containsMatchIn(normalized)) {
-                return FlowFieldContext(appCategory = category, packageName = packageName)
+            val hasTrailingBlankLine = TRAILING_BLANK_LINE_REGEX.containsMatchIn(normalized)
+            val cleanBeforeForPrompt = if (normalized.isBlank() || hasTrailingBlankLine) {
+                ""
+            } else {
+                normalized
+                    .substringAfterLast("\n\n")
+                    .replace('\n', ' ')
+                    .replace(MULTI_SPACE_REGEX, " ")
+                    .trim()
+                    .takeLast(MAX_CURSOR_CONTEXT_CHARS)
+            }
+
+            if (normalized.isBlank() || hasTrailingBlankLine) {
+                return FlowFieldContext(
+                    appCategory = category,
+                    packageName = packageName,
+                    textBeforeCursor = cleanBeforeForPrompt,
+                    textAfterCursor = normalizedAfter
+                )
             }
 
             val currentLine = normalized.substringAfterLast('\n')
@@ -654,7 +695,12 @@ class GemmaTextProcessor(
             // If the editor already auto-inserted a bare list marker ("2. " or "- "), keep normal capitalization
             // and do NOT instruct the LLM to emit a duplicate list marker.
             if (BARE_LIST_MARKER_REGEX.matches(trimmedCurrentLine)) {
-                return FlowFieldContext(appCategory = category, packageName = packageName)
+                return FlowFieldContext(
+                    appCategory = category,
+                    packageName = packageName,
+                    textBeforeCursor = cleanBeforeForPrompt,
+                    textAfterCursor = normalizedAfter
+                )
             }
 
             // When the cursor sits on a fresh blank line directly below an active list item, continue the list.
@@ -668,7 +714,9 @@ class GemmaTextProcessor(
                             return FlowFieldContext(
                                 appCategory = category,
                                 packageName = packageName,
-                                continuingNumberedListFrom = number
+                                continuingNumberedListFrom = number,
+                                textBeforeCursor = cleanBeforeForPrompt,
+                                textAfterCursor = normalizedAfter
                             )
                         }
                     }
@@ -676,11 +724,18 @@ class GemmaTextProcessor(
                         return FlowFieldContext(
                             appCategory = category,
                             packageName = packageName,
-                            isContinuingBulletList = true
+                            isContinuingBulletList = true,
+                            textBeforeCursor = cleanBeforeForPrompt,
+                            textAfterCursor = normalizedAfter
                         )
                     }
                 }
-                return FlowFieldContext(appCategory = category, packageName = packageName)
+                return FlowFieldContext(
+                    appCategory = category,
+                    packageName = packageName,
+                    textBeforeCursor = cleanBeforeForPrompt,
+                    textAfterCursor = normalizedAfter
+                )
             }
 
             // Cursor is on the same line after existing non-empty text: check whether that clause is still open.
@@ -691,7 +746,9 @@ class GemmaTextProcessor(
             return FlowFieldContext(
                 appCategory = category,
                 packageName = packageName,
-                isMidSentenceContinuation = isMidSentence
+                isMidSentenceContinuation = isMidSentence,
+                textBeforeCursor = cleanBeforeForPrompt,
+                textAfterCursor = normalizedAfter
             )
         }
 
@@ -777,7 +834,9 @@ class GemmaTextProcessor(
             llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
             loraAdapterName: String? = null
         ): SystemPromptCacheKey {
-            if (llmChoice.promptTier == LlmPromptTier.SUPERWHISPER_S1_MINI) {
+            if (llmChoice.promptTier == LlmPromptTier.SUPERWHISPER_S1_MINI ||
+                llmChoice.promptTier == LlmPromptTier.SPOKENLY_CLEANUP_1
+            ) {
                 return SystemPromptCacheKey(
                     llmChoice = llmChoice,
                     preset = GemmaPromptPreset.CLEAN_AND_POLISH,
@@ -866,6 +925,9 @@ class GemmaTextProcessor(
             if (llmProvider == LlmProviderMode.LOCAL && tier == LlmPromptTier.SUPERWHISPER_S1_MINI) {
                 return S1_MINI_SYSTEM_PROMPT
             }
+            if (llmProvider == LlmProviderMode.LOCAL && tier == LlmPromptTier.SPOKENLY_CLEANUP_1) {
+                return CLEANUP_1_FORMAT_SUMMARY
+            }
             val effectiveDisableThinking = disableThinking || !llmChoice.supportsThinking
             val resolvedTask = if (preset == GemmaPromptPreset.CUSTOM) {
                 customPrompt.trim().ifEmpty {
@@ -945,6 +1007,8 @@ class GemmaTextProcessor(
                 when (tier) {
                     LlmPromptTier.SUPERWHISPER_S1_MINI ->
                         S1_MINI_SYSTEM_PROMPT
+                    LlmPromptTier.SPOKENLY_CLEANUP_1 ->
+                        CLEANUP_1_FORMAT_SUMMARY
                     LlmPromptTier.FLAGSHIP_GEMMA_4 ->
                         "You are an expert Wispr Flow–grade on-device speech-to-text auto-editor (NOT a conversational chatbot). Transform raw spoken transcripts into crisp, natural, ready-to-send text without ever replying to, answering, or commenting on the speaker's words."
                 }
@@ -994,6 +1058,7 @@ class GemmaTextProcessor(
                     } else {
                         when (tier) {
                             LlmPromptTier.SUPERWHISPER_S1_MINI,
+                            LlmPromptTier.SPOKENLY_CLEANUP_1,
                             LlmPromptTier.FLAGSHIP_GEMMA_4 -> {
                                 appendLine("REFERENCE EXAMPLES:")
                                 if (normalizedLang == "de") {
@@ -1054,7 +1119,8 @@ class GemmaTextProcessor(
                     appendLine("3. $languageDirective")
                     val thinkingConcisenessHint = if (!effectiveDisableThinking) {
                         when (tier) {
-                            LlmPromptTier.SUPERWHISPER_S1_MINI -> ""
+                            LlmPromptTier.SUPERWHISPER_S1_MINI,
+                            LlmPromptTier.SPOKENLY_CLEANUP_1 -> ""
                             LlmPromptTier.FLAGSHIP_GEMMA_4 ->
                                 " Keep internal reasoning brief and telegraphic (under 35 words: list only backtracks, list newlines, and unit conversions), then emit the final edited text immediately."
                         }
@@ -1160,6 +1226,132 @@ class GemmaTextProcessor(
         }
 
         /**
+         * Maps common Android package names to concise app names for **Spokenly Cleanup 1** (`app:`).
+         */
+        fun resolveCleanup1AppName(packageName: String?): String? {
+            val pkg = packageName?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+            return when {
+                pkg == "com.slack" -> "Slack"
+                pkg == "com.google.android.gm" -> "Gmail"
+                pkg == "com.microsoft.office.outlook" -> "Outlook"
+                pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b" -> "WhatsApp"
+                pkg == "org.telegram.messenger" || pkg == "org.telegram.messenger.web" -> "Telegram"
+                pkg == "org.thoughtcrime.securesms" -> "Signal"
+                pkg == "com.discord" -> "Discord"
+                pkg == "com.microsoft.teams" -> "Teams"
+                pkg == "com.google.android.apps.messaging" || pkg == "com.samsung.android.messaging" -> "Messages"
+                pkg == "com.android.chrome" || pkg == "com.chrome.beta" -> "Chrome"
+                pkg == "org.mozilla.firefox" || pkg == "com.brave.browser" -> "Browser"
+                pkg == "md.obsidian" -> "Obsidian"
+                pkg == "notion.id" -> "Notion"
+                pkg == "com.google.android.keep" -> "Keep"
+                pkg == "com.google.android.apps.docs" -> "Docs"
+                pkg == "com.github.android" -> "GitHub"
+                else -> null
+            }
+        }
+
+        /**
+         * Builds the plain-text key-value prompt expected by **Spokenly Cleanup 1 by Spokenly**:
+         * `app` -> `tone` -> `before` -> `after` -> `text` -> `out:`.
+         */
+        fun buildCleanup1Prompt(
+            transcript: String,
+            tone: Cleanup1Tone = Cleanup1Tone.AUTO,
+            fieldContext: FlowFieldContext = FlowFieldContext.NONE,
+            includeCursorContext: Boolean = true
+        ): String {
+            return buildString {
+                val appName = resolveCleanup1AppName(fieldContext.packageName)
+                if (appName != null) {
+                    appendLine("app: $appName")
+                }
+                val toneValue = tone.controlValue
+                if (toneValue != null) {
+                    appendLine("tone: $toneValue")
+                }
+                if (includeCursorContext && fieldContext.textBeforeCursor.isNotBlank()) {
+                    val cleanBefore = fieldContext.textBeforeCursor
+                        .replace("\r\n", "\n")
+                        .replace('\r', '\n')
+                        .replace('\n', ' ')
+                        .replace(MULTI_SPACE_REGEX, " ")
+                        .trim()
+                    if (cleanBefore.isNotEmpty()) {
+                        appendLine("before: $cleanBefore")
+                    }
+                }
+                if (includeCursorContext && fieldContext.textAfterCursor.isNotBlank()) {
+                    val cleanAfter = fieldContext.textAfterCursor
+                        .replace("\r\n", "\n")
+                        .replace('\r', '\n')
+                        .replace('\n', ' ')
+                        .replace(MULTI_SPACE_REGEX, " ")
+                        .trim()
+                    if (cleanAfter.isNotEmpty()) {
+                        appendLine("after: $cleanAfter")
+                    }
+                }
+                val cleanTranscript = transcript
+                    .replace("\r\n", "\n")
+                    .replace('\r', '\n')
+                    .replace('\n', ' ')
+                    .replace(MULTI_SPACE_REGEX, " ")
+                    .trim()
+                appendLine("text: $cleanTranscript")
+                append("out:")
+            }
+        }
+
+        /**
+         * Cleans raw generation output from **Spokenly Cleanup 1 by Spokenly** (strips EOT tokens and
+         * leading template space after `out:`), falling back safely on blank or runaway output.
+         */
+        fun sanitizeCleanup1Output(rawOutput: String, fallbackInput: String): String {
+            val fallbackTrimmed = fallbackInput.trim()
+            if (rawOutput.isBlank()) return fallbackTrimmed
+
+            var cleaned = rawOutput
+                .replace("<|endoftext|>", "")
+                .replace("<|im_end|>", "")
+                .replace("<|im_start|>", "")
+                .replace("<|pad|>", "")
+                .replace(SPECIAL_TURN_TOKENS_REGEX, "")
+                .trim()
+
+            if (cleaned.startsWith("out:", ignoreCase = true)) {
+                cleaned = cleaned.substring(4).trim()
+            }
+            if (cleaned.isBlank()) return fallbackTrimmed
+
+            val maxSafeLen = max(fallbackTrimmed.length * 2 + 160, 340)
+            if (cleaned.length > maxSafeLen) {
+                return fallbackTrimmed
+            }
+            return cleaned
+        }
+
+        internal fun canBypassCleanup1FastPath(
+            trimmedInput: String,
+            tone: Cleanup1Tone,
+            fieldContext: FlowFieldContext,
+            engineResolved: Boolean = false
+        ): Boolean {
+            if (tone == Cleanup1Tone.CASUAL || tone == Cleanup1Tone.VERY_CASUAL) {
+                return false
+            }
+            if (fieldContext.textBeforeCursor.isNotBlank()) {
+                return false
+            }
+            return canBypassLlmFastPath(
+                text = trimmedInput,
+                preset = GemmaPromptPreset.CLEAN_AND_POLISH,
+                fieldContext = fieldContext,
+                engineResolved = engineResolved
+            )
+        }
+
+        /**
          * Computes a safe upper bound on generated tokens proportional to the input transcript
          * (plus model-scaled reasoning headroom when thinking is active) so generation never hits a
          * premature mid-thought cutoff or wastes latency on runaway `<think>` chains.
@@ -1179,7 +1371,9 @@ class GemmaTextProcessor(
                 maxContextTokens >= 2_048 -> 896
                 else -> 448
             }
-            if (llmChoice.promptTier == LlmPromptTier.SUPERWHISPER_S1_MINI) {
+            if (llmChoice.promptTier == LlmPromptTier.SUPERWHISPER_S1_MINI ||
+                llmChoice.promptTier == LlmPromptTier.SPOKENLY_CLEANUP_1
+            ) {
                 return (approxWords * 2 + 48).coerceIn(64, maxBaseCap)
             }
             val multiplier = if (preset == GemmaPromptPreset.CUSTOM || preset == GemmaPromptPreset.PROFESSIONAL_MESSAGE) {
@@ -1197,7 +1391,8 @@ class GemmaTextProcessor(
                 else -> 192
             }
             val tierHeadroomCap = when (llmChoice.promptTier) {
-                LlmPromptTier.SUPERWHISPER_S1_MINI -> 0
+                LlmPromptTier.SUPERWHISPER_S1_MINI,
+                LlmPromptTier.SPOKENLY_CLEANUP_1 -> 0
                 LlmPromptTier.FLAGSHIP_GEMMA_4 -> 640
             }
             val effortHeadroom = (min(windowHeadroom, tierHeadroomCap) * thinkingEffort.localBudgetScale)
@@ -2084,7 +2279,11 @@ class GemmaTextProcessor(
             llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
             hasCustomLora: Boolean = false
         ): Boolean {
-            if (llmChoice.promptTier == LlmPromptTier.SUPERWHISPER_S1_MINI) return false
+            if (llmChoice.promptTier == LlmPromptTier.SUPERWHISPER_S1_MINI ||
+                llmChoice.promptTier == LlmPromptTier.SPOKENLY_CLEANUP_1
+            ) {
+                return false
+            }
             if (hasCustomLora) return false
             if (preset != GemmaPromptPreset.CLEAN_AND_POLISH && preset != GemmaPromptPreset.STRICT_CLEANUP) {
                 return false
@@ -2321,6 +2520,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
          * which unpacks quantized weights into host RAM (~1.8–3.2 GB depending on parameter count).
          */
         internal fun minCpuFallbackAvailRamMb(llmChoice: LlmModelChoice): Long = when (llmChoice) {
+            LlmModelChoice.CLEANUP_1 -> 750L
             LlmModelChoice.S1_MINI -> 900L
             LlmModelChoice.GEMMA_4_E2B -> 1_600L
         }
@@ -2524,6 +2724,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             wantNpu: Boolean = false
         ): File {
             val primary = File(modelDir, llmChoice.modelFileName)
+            if (llmChoice.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) return primary
             if (!wantNpu || !modelDir.isDirectory) return primary
             val stem = llmChoice.modelFileName.removeSuffix(".litertlm")
             val npuCandidates = listOf(
@@ -2622,14 +2823,21 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 val pkg = focusedNode.packageName?.toString()
                 val sanitizedNodeText = service.extractSanitizedEditableText(focusedNode)
                 val selStart = focusedNode.textSelectionStart
+                val selEnd = focusedNode.textSelectionEnd
                 val textBeforeCursor = if (sanitizedNodeText.isNotEmpty() && selStart in 1..sanitizedNodeText.length) {
                     val sliceStart = (selStart - MAX_CURSOR_CONTEXT_CHARS).coerceAtLeast(0)
                     sanitizedNodeText.substring(sliceStart, selStart)
                 } else {
                     ""
                 }
+                val textAfterCursor = if (sanitizedNodeText.isNotEmpty() && selEnd in 0 until sanitizedNodeText.length && selEnd >= selStart) {
+                    val sliceEnd = (selEnd + 80).coerceAtMost(sanitizedNodeText.length)
+                    sanitizedNodeText.substring(selEnd, sliceEnd)
+                } else {
+                    ""
+                }
 
-                analyzeFieldContext(pkg, textBeforeCursor)
+                analyzeFieldContext(pkg, textBeforeCursor, textAfterCursor)
             } catch (_: Throwable) {
                 FlowFieldContext.NONE
             }
@@ -2747,6 +2955,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
     private var cachedPromptKey: SystemPromptCacheKey? = null
     private var supportsPrefacePrefill: Boolean = llmChoice.supportsPrefaceKvPrefill
     private var loraDisabledAfterError: Boolean = false
+    private var llamaModel: LlamaModel? = null
+    private val llamaMutex = Mutex()
 
     @Volatile
     var activeBackendSummary: String = "Standby"
@@ -2760,8 +2970,71 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         require(modelFile.exists() && modelFile.length() > 0L) {
             "${llmChoice.title} model file missing at ${modelFile.absolutePath}"
         }
-        runCatching { Engine.setNativeMinLogSeverity(LogSeverity.ERROR) }
-        initializeWithHardwareCascade(startIndex = 0)
+        if (llmChoice.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) {
+            initializeLlamaCppEngine()
+        } else {
+            runCatching { Engine.setNativeMinLogSeverity(LogSeverity.ERROR) }
+            initializeWithHardwareCascade(startIndex = 0)
+        }
+    }
+
+    private fun initializeLlamaCppEngine() {
+        val profile = NpuHardwareManager.detectHardwareProfile()
+        val isLowMem = memoryMode == GemmaMemoryMode.LOW_MEMORY
+        val cpuThreads = if (isLowMem) {
+            profile.recommendedCpuThreads.coerceAtMost(3)
+        } else {
+            profile.recommendedCpuThreads.coerceIn(2, 4)
+        }
+        val minCpuRamMb = minCpuFallbackAvailRamMb(llmChoice)
+        val availRamMb = queryAvailableSystemRamMb()
+        if (availRamMb in 1L until minCpuRamMb) {
+            throw IllegalStateException(
+                "Insufficient free RAM (${availRamMb}MB < ${minCpuRamMb}MB) for ${llmChoice.title}"
+            )
+        }
+        val nCtx = when (memoryMode) {
+            GemmaMemoryMode.LOW_MEMORY -> LOW_MEM_MAX_CONTEXT_TOKENS
+            GemmaMemoryMode.MODERATE_HEADROOM -> FALLBACK_MAX_CONTEXT_TOKENS
+            GemmaMemoryMode.HIGH_HEADROOM -> DEFAULT_MAX_CONTEXT_TOKENS
+        }
+        val initStartMs = SystemClock.elapsedRealtime()
+        val loaded = runBlocking(Dispatchers.IO) {
+            Llama.loadModel(
+                modelPath = modelFile.absolutePath,
+                config = LlamaConfig(
+                    contextSize = nCtx,
+                    threads = cpuThreads,
+                    gpuLayers = 0,
+                    temperature = 0.0f,
+                    topP = 1.0f,
+                    topK = 1,
+                    seed = 42
+                )
+            )
+        }
+        synchronized(engineLock) {
+            runBlocking {
+                llamaMutex.withLock {
+                    val stale = llamaModel
+                    llamaModel = loaded
+                    if (stale != null) {
+                        runCatching { Llama.releaseModel(stale) }
+                    }
+                }
+            }
+            activeMaxContextTokens = nCtx
+            effectiveSupportsThinking = false
+            supportsPrefacePrefill = false
+            isRunningOnNpu = false
+            activeBackendSummary = "CPU ($cpuThreads-thread llama.cpp)"
+        }
+        val elapsedMs = SystemClock.elapsedRealtime() - initStartMs
+        DebugLogManager.logInfo(
+            TAG,
+            "Initialized ${llmChoice.title} on $activeBackendSummary in ${elapsedMs}ms (nCtx=$nCtx, memMode=$memoryMode)",
+            includeMemory = true
+        )
     }
 
     @OptIn(ExperimentalApi::class)
@@ -3143,6 +3416,9 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         adaptiveThinking: Boolean = false,
         fieldContext: FlowFieldContext = inspectActiveFieldContext()
     ): Boolean {
+        if (llmChoice.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) {
+            return false
+        }
         if (memoryMode == GemmaMemoryMode.LOW_MEMORY) {
             evictCachedSystemPrompt()
             return false
@@ -3277,6 +3553,9 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         disableThinking: Boolean = false,
         adaptiveThinking: Boolean = false
     ) {
+        if (llmChoice.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) {
+            return
+        }
         if (memoryMode != GemmaMemoryMode.LOW_MEMORY &&
             prewarmSystemPrompt(
                 preset = preset,
@@ -3340,12 +3619,14 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         applyLeadingCursorContinuation: Boolean = true,
         s1MiniStyling: S1MiniStyling = S1MiniStyling.SEMI_FORMAL,
         s1MiniStructure: S1MiniStructure = S1MiniStructure.PROSE,
-        s1MiniContextMode: S1MiniContextMode = S1MiniContextMode.AUTO
+        s1MiniContextMode: S1MiniContextMode = S1MiniContextMode.AUTO,
+        cleanup1Tone: Cleanup1Tone = Cleanup1Tone.AUTO
     ): String {
         val trimmedInput = text.trim()
         if (trimmedInput.isEmpty()) return text
 
         val isS1Mini = llmChoice.promptTier == LlmPromptTier.SUPERWHISPER_S1_MINI
+        val isCleanup1 = llmChoice.promptTier == LlmPromptTier.SPOKENLY_CLEANUP_1
         val rawFieldContext = inspectActiveFieldContext()
         val rootFieldContext = if (applyLeadingCursorContinuation) {
             rawFieldContext
@@ -3353,7 +3634,9 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             rawFieldContext.copy(
                 isMidSentenceContinuation = false,
                 continuingNumberedListFrom = null,
-                isContinuingBulletList = false
+                isContinuingBulletList = false,
+                textBeforeCursor = "",
+                textAfterCursor = ""
             )
         }
 
@@ -3364,19 +3647,23 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         } else {
             rootFieldContext
         }
-        val canBypassFastPath = if (isS1Mini) {
-            canBypassS1MiniFastPath(
+        val canBypassFastPath = when {
+            isS1Mini -> canBypassS1MiniFastPath(
                 trimmedInput = trimmedInput,
                 styling = s1MiniStyling,
                 structure = s1MiniStructure,
                 contextMode = s1MiniContextMode,
                 fieldContext = fastPathFieldCtx
             )
-        } else {
-            canBypassLlmFastPath(trimmedInput, preset, fastPathFieldCtx)
+            isCleanup1 -> canBypassCleanup1FastPath(
+                trimmedInput = trimmedInput,
+                tone = cleanup1Tone,
+                fieldContext = fastPathFieldCtx
+            )
+            else -> canBypassLlmFastPath(trimmedInput, preset, fastPathFieldCtx)
         }
         if (canBypassFastPath) {
-            val fastPreset = if (isS1Mini) GemmaPromptPreset.CLEAN_AND_POLISH else preset
+            val fastPreset = if (isS1Mini || isCleanup1) GemmaPromptPreset.CLEAN_AND_POLISH else preset
             val bypassed = applyDeterministicFastPathCleanup(
                 text = trimmedInput,
                 preset = fastPreset,
@@ -3389,6 +3676,19 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 "${llmChoice.title} fast-path bypassed LLM in <1ms (${trimmedInput.length} chars, preset=${fastPreset.id})"
             )
             return bypassed
+        }
+
+        if (llmChoice.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) {
+            return processCleanup1Transcript(
+                trimmedInput = trimmedInput,
+                languageCode = languageCode,
+                customVocabulary = customVocabulary,
+                rootFieldContext = rootFieldContext,
+                enableTextChunking = enableTextChunking,
+                precedingSegmentTailOverride = precedingSegmentTailOverride,
+                applyLeadingCursorContinuation = applyLeadingCursorContinuation,
+                cleanup1Tone = cleanup1Tone
+            )
         }
 
         val preNormalized = if (isS1Mini) {
@@ -3551,6 +3851,123 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             customVocabulary = customVocabulary,
             fieldContext = rootFieldContext,
             applyLeadingCursorContinuation = applyLeadingCursorContinuation
+        )
+    }
+
+    private suspend fun processCleanup1Transcript(
+        trimmedInput: String,
+        languageCode: String?,
+        customVocabulary: List<String>,
+        rootFieldContext: FlowFieldContext,
+        enableTextChunking: Boolean,
+        precedingSegmentTailOverride: String?,
+        applyLeadingCursorContinuation: Boolean,
+        cleanup1Tone: Cleanup1Tone
+    ): String {
+        val maxSegChars = if (memoryMode == GemmaMemoryMode.LOW_MEMORY) {
+            MAX_CHARS_PER_PASS_LOW_MEM
+        } else {
+            1_600
+        }
+        val segments = if (enableTextChunking) {
+            splitLongTranscript(trimmedInput, maxSegChars)
+        } else {
+            listOf(trimmedInput)
+        }
+        if (segments.isEmpty()) return trimmedInput
+
+        val cleanedSegments = ArrayList<String>(segments.size)
+        for ((index, segment) in segments.withIndex()) {
+            coroutineContext[Job]?.let { job ->
+                if (!job.isActive) throw CancellationException("LLM post-processing cancelled")
+            }
+            val precedingTail = if (index > 0) {
+                extractContinuityTail(cleanedSegments.lastOrNull())
+            } else {
+                precedingSegmentTailOverride
+            }
+            val effectiveFieldContext = when {
+                index == 0 && precedingTail != null -> rootFieldContext.copy(
+                    isMidSentenceContinuation = false,
+                    continuingNumberedListFrom = null,
+                    isContinuingBulletList = false,
+                    textBeforeCursor = precedingTail,
+                    textAfterCursor = ""
+                )
+                index == 0 -> rootFieldContext
+                precedingTail != null -> rootFieldContext.copy(
+                    isMidSentenceContinuation = false,
+                    continuingNumberedListFrom = null,
+                    isContinuingBulletList = false,
+                    textBeforeCursor = precedingTail,
+                    textAfterCursor = ""
+                )
+                else -> rootFieldContext.copy(
+                    isMidSentenceContinuation = false,
+                    continuingNumberedListFrom = null,
+                    isContinuingBulletList = false,
+                    textBeforeCursor = "",
+                    textAfterCursor = ""
+                )
+            }
+            val includeCursor = index > 0 || (applyLeadingCursorContinuation && effectiveFieldContext.textBeforeCursor.isNotBlank()) ||
+                (index == 0 && applyLeadingCursorContinuation && effectiveFieldContext.textAfterCursor.isNotBlank())
+            val promptText = buildCleanup1Prompt(
+                transcript = segment,
+                tone = cleanup1Tone,
+                fieldContext = effectiveFieldContext,
+                includeCursorContext = includeCursor || precedingTail != null
+            )
+            val maxOutTokens = computeMaxOutputTokens(
+                inputText = segment,
+                preset = GemmaPromptPreset.STRICT_CLEANUP,
+                disableThinking = true,
+                maxContextTokens = activeMaxContextTokens,
+                llmChoice = llmChoice
+            )
+            val startMs = SystemClock.elapsedRealtime()
+            val cleaned = try {
+                val result = llamaMutex.withLock {
+                    val activeModel = llamaModel
+                        ?: throw IllegalStateException("${llmChoice.title} engine is not initialized")
+                    Llama.complete(
+                        model = activeModel,
+                        prompt = promptText,
+                        systemPrompt = "",
+                        maxTokens = maxOutTokens
+                    )
+                }
+                sanitizeCleanup1Output(result.text, segment).also { out ->
+                    val elapsedMs = SystemClock.elapsedRealtime() - startMs
+                    DebugLogManager.logInfo(
+                        TAG,
+                        "${llmChoice.title} (tone=${cleanup1Tone.id}, gen=${result.tokensGenerated}tok, ${String.format(Locale.US, "%.1f", result.tokensPerSecond)} tok/s) " +
+                            "processed ${segment.length} -> ${out.length} chars in ${elapsedMs}ms on $activeBackendSummary"
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                DebugLogManager.logWarn(
+                    TAG,
+                    "${llmChoice.title} inference failed (${t.message}); preserving transcript"
+                )
+                segment
+            }
+            cleanedSegments.add(cleaned)
+        }
+
+        val combined = joinFormattedSegments(cleanedSegments, GemmaPromptPreset.STRICT_CLEANUP)
+        if (combined.isBlank()) return trimmedInput
+
+        val alreadySentBeforeCursor = applyLeadingCursorContinuation && rootFieldContext.textBeforeCursor.isNotBlank()
+        return finalizePostFormatting(
+            text = combined,
+            preset = GemmaPromptPreset.STRICT_CLEANUP,
+            languageCode = languageCode,
+            customVocabulary = customVocabulary,
+            fieldContext = rootFieldContext,
+            applyLeadingCursorContinuation = applyLeadingCursorContinuation && !alreadySentBeforeCursor
         )
     }
 
@@ -4452,9 +4869,19 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         onProgress: ((String) -> Unit)? = null,
         s1MiniStyling: S1MiniStyling = S1MiniStyling.SEMI_FORMAL,
         s1MiniStructure: S1MiniStructure = S1MiniStructure.PROSE,
-        s1MiniContextMode: S1MiniContextMode = S1MiniContextMode.AUTO
+        s1MiniContextMode: S1MiniContextMode = S1MiniContextMode.AUTO,
+        cleanup1Tone: Cleanup1Tone = Cleanup1Tone.AUTO
     ): LlmBenchmarkResult {
         val callerJob = coroutineContext[Job]
+        if (llmChoice.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) {
+            return benchmarkCleanup1(
+                rawInput = rawInput,
+                languageCode = languageCode,
+                customVocabulary = customVocabulary,
+                cleanup1Tone = cleanup1Tone,
+                onProgress = onProgress
+            )
+        }
         val isS1Mini = llmChoice.promptTier == LlmPromptTier.SUPERWHISPER_S1_MINI
         val trimmedRaw = rawInput.trim().ifEmpty { "hello world this is a quick speed test" }
         val normalized = if (isS1Mini) {
@@ -4897,11 +5324,94 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         }
     }
 
+    private suspend fun benchmarkCleanup1(
+        rawInput: String,
+        languageCode: String?,
+        customVocabulary: List<String>,
+        cleanup1Tone: Cleanup1Tone,
+        onProgress: ((String) -> Unit)?
+    ): LlmBenchmarkResult {
+        val trimmedRaw = rawInput.trim().ifEmpty { "hello world this is a quick speed test" }
+        val maxSegChars = if (memoryMode == GemmaMemoryMode.LOW_MEMORY) MAX_CHARS_PER_PASS_LOW_MEM else 1_600
+        val segment = splitLongTranscript(trimmedRaw, maxSegChars).firstOrNull()?.takeIf { it.isNotBlank() } ?: trimmedRaw
+        val prompt = buildCleanup1Prompt(
+            transcript = segment,
+            tone = cleanup1Tone,
+            fieldContext = FlowFieldContext.NONE,
+            includeCursorContext = false
+        )
+        val maxOutTokens = computeMaxOutputTokens(
+            inputText = segment,
+            preset = GemmaPromptPreset.STRICT_CLEANUP,
+            disableThinking = true,
+            maxContextTokens = activeMaxContextTokens,
+            llmChoice = llmChoice
+        )
+        onProgress?.invoke("Benchmarking ${llmChoice.title} on $activeBackendSummary...")
+        val startNs = SystemClock.elapsedRealtimeNanos()
+        val result = llamaMutex.withLock {
+            val activeModel = llamaModel
+                ?: throw IllegalStateException("${llmChoice.title} engine is not initialized")
+            Llama.complete(
+                model = activeModel,
+                prompt = prompt,
+                systemPrompt = "",
+                maxTokens = maxOutTokens
+            )
+        }
+        val wallMs = ((SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000L).coerceAtLeast(1L)
+        val ttftMs = result.promptEvalTimeMs.coerceIn(1L, wallMs)
+        val prefillTokens = ((prompt.length + 3) / 4).coerceAtLeast(1)
+        val decodeTokens = result.tokensGenerated.coerceAtLeast(1)
+        val prefillTokPerSec = (prefillTokens.toDouble() * 1000.0) / ttftMs.coerceAtLeast(1L).toDouble()
+        val decodeTokPerSec = if (result.tokensPerSecond.isFinite() && result.tokensPerSecond > 0f) {
+            result.tokensPerSecond.toDouble()
+        } else {
+            (decodeTokens.toDouble() * 1000.0) / result.generateTimeMs.coerceAtLeast(1L).toDouble()
+        }
+        val effectiveTokPerSec = (decodeTokens.toDouble() * 1000.0) / wallMs.toDouble()
+        val cleanedOut = applyCustomVocabularyExactCasing(
+            sanitizeCleanup1Output(result.text, segment),
+            customVocabulary
+        )
+        val metrics = LlmSinglePassMetrics(
+            totalMs = wallMs,
+            ttftMs = ttftMs,
+            prefillTokens = prefillTokens,
+            decodeTokens = decodeTokens,
+            prefillTokensPerSec = prefillTokPerSec,
+            decodeTokensPerSec = decodeTokPerSec,
+            effectiveTokensPerSec = effectiveTokPerSec
+        )
+        return LlmBenchmarkResult(
+            modelTitle = llmChoice.title,
+            backendSummary = activeBackendSummary,
+            promptPresetTitle = "Tone: ${cleanup1Tone.label}",
+            thinkingModeSummary = "Direct (llama.cpp Greedy)",
+            inputText = trimmedRaw,
+            cleanedOutput = cleanedOut,
+            uncached = metrics,
+            cached = null,
+            cachePrewarmMs = 0L,
+            cachedSystemPromptTokens = 0,
+            cacheUnavailableReason = "Spokenly Cleanup 1 runs direct promptless llama.cpp inference (no system prompt to cache)."
+        )
+    }
+
     private fun closeEngineLocked() {
         // Always destroy child Conversation KV-cache before deleting parent native Engine
         evictCachedSystemPromptLocked()
         val current = engine
         engine = null
+        runBlocking {
+            llamaMutex.withLock {
+                val currentLlama = llamaModel
+                llamaModel = null
+                if (currentLlama != null) {
+                    runCatching { Llama.releaseModel(currentLlama) }
+                }
+            }
+        }
         isRunningOnNpu = false
         activeBackendSummary = "Unloaded"
         if (current != null) {

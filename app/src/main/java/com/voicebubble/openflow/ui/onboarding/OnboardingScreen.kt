@@ -360,13 +360,15 @@ fun OnboardingScreen(
 
                         HorizontalDivider()
 
-                        // AI Post-Processing (S1-mini by Superwhisper, Gemma 4 E2B, or OpenAI-Compatible API)
+                        // AI Post-Processing (S1-mini by Superwhisper, Spokenly Cleanup 1, Gemma 4 E2B, or OpenAI-Compatible API)
                         val onboardingLlm = configuredSettings.selectedLlmModel
                         val onboardingLlmSubtitle = when {
                             gemmaSelected && llmProvider == LlmProviderMode.OPENAI_API ->
                                 "Uses your cloud or LAN OpenAI-compatible endpoint."
                             onboardingLlm == LlmModelChoice.S1_MINI ->
                                 "S1-mini by Superwhisper · English dictation cleanup"
+                            onboardingLlm == LlmModelChoice.CLEANUP_1 ->
+                                "Spokenly Cleanup 1 by Spokenly · 7-language cleanup"
                             else ->
                                 onboardingLlm.description
                         }
@@ -397,6 +399,14 @@ fun OnboardingScreen(
                                         selectedLlmModel = LlmModelChoice.S1_MINI
                                     },
                                     label = { Text("S1-mini (${DesertAntModel.S1_MINI.sizeMb} MB)", maxLines = 1, softWrap = false) }
+                                )
+                                FilterChip(
+                                    selected = llmProvider == LlmProviderMode.LOCAL && selectedLlmModel == LlmModelChoice.CLEANUP_1,
+                                    onClick = {
+                                        llmProvider = LlmProviderMode.LOCAL
+                                        selectedLlmModel = LlmModelChoice.CLEANUP_1
+                                    },
+                                    label = { Text("Cleanup 1 (${DesertAntModel.CLEANUP_1.sizeMb} MB)", maxLines = 1, softWrap = false) }
                                 )
                                 FilterChip(
                                     selected = llmProvider == LlmProviderMode.LOCAL && selectedLlmModel == LlmModelChoice.GEMMA_4_E2B,

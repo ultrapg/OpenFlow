@@ -497,6 +497,16 @@ object ModelDownloadManager {
                 )
             )
             ),
+        DesertAntModel.CLEANUP_1 to (
+            "v1.0.0" to listOf(
+                ModelFileArtifact(
+                    relativePath = "cleanup-1-q8_0.gguf",
+                    sizeBytes = 639_442_784L,
+                    sha256 = "66509e0fe1578d2ac4b0773c79a6c83e8d6f218618dfe11e4532beacd999b6e8",
+                    downloadUrl = "https://huggingface.co/spokenly/cleanup-1-gguf/resolve/79936c95e5c0ea9162ae7a435e64cb3127020e36/cleanup-1-q8_0.gguf"
+                )
+            )
+            ),
         DesertAntModel.GEMMA_4_E2B to (
             "v1.0.0" to listOf(
                 ModelFileArtifact(

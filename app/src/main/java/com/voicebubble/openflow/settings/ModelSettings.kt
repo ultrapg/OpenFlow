@@ -109,6 +109,17 @@ enum class DesertAntModel(
         isExperimental = false,
         isLlmModel = true
     ),
+    CLEANUP_1(
+        id = "cleanup_1",
+        shortLabel = "Cleanup 1",
+        displayName = "Spokenly Cleanup 1 by Spokenly",
+        roleSummary = "0.60 GB · 7-language dictation cleanup by Spokenly",
+        sizeMb = 610,
+        expectedBytes = 639_442_784L,
+        isRequired = false,
+        isExperimental = false,
+        isLlmModel = true
+    ),
     GEMMA_4_E2B(
         id = "gemma4_e2b",
         shortLabel = "Gemma 4 E2B",
@@ -534,20 +545,55 @@ enum class S1MiniContextMode(
 }
 
 /**
+ * Inference runtime backing each selectable local AI model.
+ */
+enum class LlmRuntimeBackend {
+    LITERT_LM,
+    LLAMA_CPP
+}
+
+/**
+ * Tone control option for **Spokenly Cleanup 1 by Spokenly** (`tone: formal|casual|very casual`).
+ * `AUTO` omits the `tone:` line so the model matches the tone of text preceding the cursor.
+ */
+enum class Cleanup1Tone(
+    val id: String,
+    val controlValue: String?,
+    val label: String
+) {
+    AUTO("auto", null, "Auto"),
+    FORMAL("formal", "formal", "Formal"),
+    CASUAL("casual", "casual", "Casual"),
+    VERY_CASUAL("very_casual", "very casual", "Very Casual");
+
+    companion object {
+        fun fromId(id: String?): Cleanup1Tone {
+            if (id.isNullOrBlank()) return AUTO
+            return entries.firstOrNull {
+                it.id.equals(id, ignoreCase = true) ||
+                    (it.controlValue != null && it.controlValue.equals(id, ignoreCase = true))
+            } ?: AUTO
+        }
+    }
+}
+
+/**
  * Prompt optimization tier matched to each on-device LLM's parameter scale, context limit,
  * instruction-following behavior, and reasoning architecture.
  */
 enum class LlmPromptTier {
     /** Control-line English dictation normalizer (`S1-mini` by Superwhisper, baked-in system prompt). */
     SUPERWHISPER_S1_MINI,
+    /** Plain-text `key: value` / `out:` multilingual dictation cleaner (`Spokenly Cleanup 1 by Spokenly`). */
+    SPOKENLY_CLEANUP_1,
     /** Full Wispr Flow multi-clause, nuance-preserving prompt + multilingual examples for flagship Gemma 4 E2B. */
     FLAGSHIP_GEMMA_4
 }
 
 /**
- * Selectable downloadable on-device LiteRT-LM models for AI post-processing & dictation cleanup.
- * [S1_MINI] (`S1-mini` by `Superwhisper`) is the default local AI option when enabled; [GEMMA_4_E2B]
- * remains available for multilingual reasoning & custom prompts.
+ * Selectable downloadable on-device models for AI post-processing & dictation cleanup.
+ * [S1_MINI] (`S1-mini` by `Superwhisper`) is the default local AI option when enabled;
+ * [CLEANUP_1] (`Spokenly Cleanup 1 by Spokenly`) and [GEMMA_4_E2B] remain selectable via the Local AI dropdown.
  */
 enum class LlmModelChoice(
     val id: String,
@@ -570,7 +616,8 @@ enum class LlmModelChoice(
     val defaultDisableThinking: Boolean = false,
     val hasDynamicKvCache: Boolean = false,
     val supportsPrefaceKvPrefill: Boolean = true,
-    val needsSamplingWhileThinking: Boolean = false
+    val needsSamplingWhileThinking: Boolean = false,
+    val runtimeBackend: LlmRuntimeBackend = LlmRuntimeBackend.LITERT_LM
 ) {
     S1_MINI(
         id = "s1_mini",
@@ -593,7 +640,32 @@ enum class LlmModelChoice(
         defaultDisableThinking = true,
         hasDynamicKvCache = false,
         supportsPrefaceKvPrefill = true,
-        needsSamplingWhileThinking = false
+        needsSamplingWhileThinking = false,
+        runtimeBackend = LlmRuntimeBackend.LITERT_LM
+    ),
+    CLEANUP_1(
+        id = "cleanup_1",
+        desertAntModel = DesertAntModel.CLEANUP_1,
+        modelFileName = "cleanup-1-q8_0.gguf",
+        title = "Cleanup 1",
+        badgeLabel = "7 LANGS",
+        speedAndRamSummary = "0.60 GB",
+        description = "by Spokenly · 7-lang cleanup",
+        estimatedStandaloneRamMb = 950,
+        estimatedIncrementalRamMb = 420,
+        supportsThinking = false,
+        supportsNpuBackend = false,
+        promptTier = LlmPromptTier.SPOKENLY_CLEANUP_1,
+        preferredMaxContextTokens = 4_096,
+        thinkingTokenBudgetCap = 0,
+        samplerTopK = 1,
+        samplerTopP = 1.0,
+        samplerTemperature = 0.0,
+        defaultDisableThinking = true,
+        hasDynamicKvCache = false,
+        supportsPrefaceKvPrefill = false,
+        needsSamplingWhileThinking = false,
+        runtimeBackend = LlmRuntimeBackend.LLAMA_CPP
     ),
     GEMMA_4_E2B(
         id = "gemma4_e2b",
@@ -718,6 +790,8 @@ enum class GemmaPromptPreset(
     fun promptForTier(tier: LlmPromptTier): String = when (tier) {
         LlmPromptTier.SUPERWHISPER_S1_MINI ->
             com.voicebubble.openflow.core.speech.GemmaTextProcessor.S1_MINI_SYSTEM_PROMPT
+        LlmPromptTier.SPOKENLY_CLEANUP_1 ->
+            com.voicebubble.openflow.core.speech.GemmaTextProcessor.CLEANUP_1_FORMAT_SUMMARY
         LlmPromptTier.FLAGSHIP_GEMMA_4 -> when (this) {
             CLEAN_AND_POLISH -> """Edit raw spoken dictation into clean, natural, ready-to-send text in the speaker's exact voice, tone, and language:
 1. Course-correction & backtracks:
@@ -966,6 +1040,7 @@ data class ModelSettings(
     val s1MiniStyling: S1MiniStyling = S1MiniStyling.SEMI_FORMAL,
     val s1MiniStructure: S1MiniStructure = S1MiniStructure.PROSE,
     val s1MiniContextMode: S1MiniContextMode = S1MiniContextMode.AUTO,
+    val cleanup1Tone: Cleanup1Tone = Cleanup1Tone.AUTO,
     val gemmaDisableThinking: Boolean = selectedLlmModel.defaultDisableThinking,
     val gemmaAdaptiveThinking: Boolean = true,
     val localThinkingEffort: LlmThinkingEffort = LlmThinkingEffort.MEDIUM,
@@ -1169,6 +1244,7 @@ data class ModelSettings(
             DesertAntModel.PUNCT,
             DesertAntModel.MINILM_V2 -> punctEnabled && model == selectedPunctModel.desertAntModel
             DesertAntModel.S1_MINI,
+            DesertAntModel.CLEANUP_1,
             DesertAntModel.GEMMA_4_E2B -> isLocalLlmEnabled && model == selectedLlmModel.desertAntModel
             DesertAntModel.NEMOTRON_3_5_INT8,
             DesertAntModel.PARAKEET_ULTRA -> false
@@ -1313,6 +1389,7 @@ data class ModelSettings(
         const val KEY_S1_MINI_STYLING = "s1_mini_styling"
         const val KEY_S1_MINI_STRUCTURE = "s1_mini_structure"
         const val KEY_S1_MINI_CONTEXT_MODE = "s1_mini_context_mode"
+        const val KEY_CLEANUP_1_TONE = "cleanup_1_tone"
         const val KEY_S1_MINI_DEFAULT_MIGRATED = "s1_mini_default_migrated_v1"
         const val KEY_GEMMA_DISABLE_THINKING = "gemma_disable_thinking"
         const val KEY_GEMMA_ADAPTIVE_THINKING = "gemma_adaptive_thinking"
@@ -1538,6 +1615,9 @@ data class ModelSettings(
             val s1MiniContextMode = S1MiniContextMode.fromId(
                 prefs.getString(KEY_S1_MINI_CONTEXT_MODE, S1MiniContextMode.AUTO.id)
             )
+            val cleanup1Tone = Cleanup1Tone.fromId(
+                prefs.getString(KEY_CLEANUP_1_TONE, Cleanup1Tone.AUTO.id)
+            )
 
             return ModelSettings(
                 earEnabled = prefs.getBoolean(KEY_EAR_ENABLED, true),
@@ -1551,6 +1631,7 @@ data class ModelSettings(
                 s1MiniStyling = s1MiniStyling,
                 s1MiniStructure = s1MiniStructure,
                 s1MiniContextMode = s1MiniContextMode,
+                cleanup1Tone = cleanup1Tone,
                 gemmaDisableThinking = resolvedDisableThinking,
                 gemmaAdaptiveThinking = prefs.getBoolean(KEY_GEMMA_ADAPTIVE_THINKING, true),
                 localThinkingEffort = localThinkingEffort,
@@ -1619,6 +1700,7 @@ data class ModelSettings(
                 .putString(KEY_S1_MINI_STYLING, settings.s1MiniStyling.id)
                 .putString(KEY_S1_MINI_STRUCTURE, settings.s1MiniStructure.id)
                 .putString(KEY_S1_MINI_CONTEXT_MODE, settings.s1MiniContextMode.id)
+                .putString(KEY_CLEANUP_1_TONE, settings.cleanup1Tone.id)
                 .putBoolean(KEY_S1_MINI_DEFAULT_MIGRATED, true)
                 .putBoolean(KEY_GEMMA_DISABLE_THINKING, settings.gemmaDisableThinking)
                 .putBoolean(KEY_GEMMA_ADAPTIVE_THINKING, settings.gemmaAdaptiveThinking)
@@ -1712,6 +1794,7 @@ object DesertAntModelStorage {
         DesertAntModel.PUNCT to "v1.0.0",
         DesertAntModel.MINILM_V2 to "v1.0.0",
         DesertAntModel.S1_MINI to "v1.0.0",
+        DesertAntModel.CLEANUP_1 to "v1.0.0",
         DesertAntModel.GEMMA_4_E2B to "v1.0.0",
         DesertAntModel.NEMOTRON_3_5_INT8 to "v1.0.0",
         DesertAntModel.PARAKEET_ULTRA to "v1.0.0"

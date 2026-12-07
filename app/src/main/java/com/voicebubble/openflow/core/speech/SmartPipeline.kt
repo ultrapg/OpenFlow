@@ -37,6 +37,7 @@ import com.voicebubble.openflow.settings.GemmaPromptPreset
 import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmProviderMode
+import com.voicebubble.openflow.settings.LlmRuntimeBackend
 import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.NemotronChunkSize
 import com.voicebubble.openflow.settings.ParakeetUltraAotSoc
@@ -162,6 +163,7 @@ data class MemoryPressureReport(
         return when (llmChoice) {
             LlmModelChoice.S1_MINI ->
                 !isAnyMemoryTight && systemAvailMb >= 950L && jvmFreeHeadroomMb >= 64L
+            LlmModelChoice.CLEANUP_1 -> false
             LlmModelChoice.GEMMA_4_E2B ->
                 canPrewarmGemmaPromptCache
         }
@@ -1104,6 +1106,8 @@ class SmartPipeline(
                             val safeLiveOverlapHeadroom = when (selectedLlm) {
                                 LlmModelChoice.S1_MINI ->
                                     memBeforeLlm.systemAvailMb >= 1_750L && memBeforeLlm.systemTotalMb >= 5_500L
+                                LlmModelChoice.CLEANUP_1 ->
+                                    memBeforeLlm.systemAvailMb >= 1_550L && memBeforeLlm.systemTotalMb >= 5_000L
                                 LlmModelChoice.GEMMA_4_E2B ->
                                     memBeforeLlm.systemAvailMb >= 2_900L && memBeforeLlm.systemTotalMb >= 9_000L
                             }
@@ -1632,6 +1636,7 @@ class SmartPipeline(
                 val mem = evaluateMemoryPressure()
                 val minPostDictationAvailMb = when (selectedLlm) {
                     LlmModelChoice.S1_MINI -> 950L
+                    LlmModelChoice.CLEANUP_1 -> 850L
                     LlmModelChoice.GEMMA_4_E2B -> 1_350L
                 }
                 if (mem.canPrewarmLlmPromptCache(selectedLlm) && mem.systemAvailMb >= minPostDictationAvailMb) {
@@ -2847,7 +2852,8 @@ class SmartPipeline(
                     onProgress = onProgress,
                     s1MiniStyling = activeSettings.s1MiniStyling,
                     s1MiniStructure = activeSettings.s1MiniStructure,
-                    s1MiniContextMode = activeSettings.s1MiniContextMode
+                    s1MiniContextMode = activeSettings.s1MiniContextMode,
+                    cleanup1Tone = activeSettings.cleanup1Tone
                 )
 
                 val immediateUnloadNow = !isRecordingActive &&
@@ -2861,6 +2867,7 @@ class SmartPipeline(
                     )
                     val minPostPassAvailMb = when (selectedLlm) {
                         LlmModelChoice.S1_MINI -> 650L
+                        LlmModelChoice.CLEANUP_1 -> 600L
                         LlmModelChoice.GEMMA_4_E2B -> 950L
                     }
                     if (!activeSettings.isLocalLlmEnabled || postMem.systemAvailMb < minPostPassAvailMb || cannotKeepWithVoz) {
@@ -3915,11 +3922,16 @@ class SmartPipeline(
             )
             if (gemmaProcessor == null && preloadLlmIfCoResident && canKeepCoResident) {
                 try {
+                    val backendLoadHint = if (selectedLlm.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) {
+                        "on llama.cpp"
+                    } else {
+                        "on LiteRT-LM"
+                    }
                     updateSingleModelStateLocked(
                         activeSettings = activeSettings,
                         model = selectedLlm.desertAntModel,
                         state = ModelLoadState.LOADING,
-                        message = "Loading ${selectedLlm.title} on LiteRT-LM..."
+                        message = "Loading ${selectedLlm.title} $backendLoadHint..."
                     )
                     val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, selectedLlm.desertAntModel)
                     gemmaProcessor = GemmaTextProcessor(
@@ -4266,8 +4278,8 @@ class SmartPipeline(
         } else {
             rootFieldCtx
         }
-        val canFastBypass = if (selectedLlm == LlmModelChoice.S1_MINI) {
-            GemmaTextProcessor.canBypassS1MiniFastPath(
+        val canFastBypass = when (selectedLlm) {
+            LlmModelChoice.S1_MINI -> GemmaTextProcessor.canBypassS1MiniFastPath(
                 trimmedInput = trimmed,
                 styling = activeSettings.s1MiniStyling,
                 structure = activeSettings.s1MiniStructure,
@@ -4275,11 +4287,21 @@ class SmartPipeline(
                 fieldContext = fastPathFieldCtx,
                 engineResolved = engineResolved
             )
-        } else {
-            GemmaTextProcessor.canBypassLlmFastPath(trimmed, activeSettings.gemmaPromptPreset, fastPathFieldCtx, engineResolved)
+            LlmModelChoice.CLEANUP_1 -> GemmaTextProcessor.canBypassCleanup1FastPath(
+                trimmedInput = trimmed,
+                tone = activeSettings.cleanup1Tone,
+                fieldContext = fastPathFieldCtx,
+                engineResolved = engineResolved
+            )
+            LlmModelChoice.GEMMA_4_E2B -> GemmaTextProcessor.canBypassLlmFastPath(
+                trimmed,
+                activeSettings.gemmaPromptPreset,
+                fastPathFieldCtx,
+                engineResolved
+            )
         }
         if (canFastBypass) {
-            val fastPreset = if (selectedLlm == LlmModelChoice.S1_MINI) {
+            val fastPreset = if (selectedLlm == LlmModelChoice.S1_MINI || selectedLlm == LlmModelChoice.CLEANUP_1) {
                 GemmaPromptPreset.CLEAN_AND_POLISH
             } else {
                 activeSettings.gemmaPromptPreset
@@ -4333,11 +4355,16 @@ class SmartPipeline(
             val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, selectedLlm.desertAntModel)
             val memNow = evaluateMemoryPressure()
             try {
+                val backendLoadHint = if (selectedLlm.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) {
+                    "on llama.cpp"
+                } else {
+                    "on LiteRT-LM"
+                }
                 updateSingleModelStateLocked(
                     activeSettings = activeSettings,
                     model = selectedLlm.desertAntModel,
                     state = ModelLoadState.LOADING,
-                    message = "Loading ${selectedLlm.title} on LiteRT-LM..."
+                    message = "Loading ${selectedLlm.title} $backendLoadHint..."
                 )
                 onProgress?.invoke(
                     ProcessingProgress(
@@ -4366,10 +4393,10 @@ class SmartPipeline(
         }
 
         return try {
-            val presetLabel = if (selectedLlm == LlmModelChoice.S1_MINI) {
-                "${activeSettings.s1MiniStyling.label} · ${activeSettings.s1MiniStructure.label}"
-            } else {
-                activeSettings.gemmaPromptPreset.shortLabel
+            val presetLabel = when (selectedLlm) {
+                LlmModelChoice.S1_MINI -> "${activeSettings.s1MiniStyling.label} · ${activeSettings.s1MiniStructure.label}"
+                LlmModelChoice.CLEANUP_1 -> "Tone: ${activeSettings.cleanup1Tone.label}"
+                LlmModelChoice.GEMMA_4_E2B -> activeSettings.gemmaPromptPreset.shortLabel
             }
             val thinkingLabel = when {
                 !selectedLlm.supportsThinking -> "Direct"
@@ -4404,7 +4431,8 @@ class SmartPipeline(
                 applyLeadingCursorContinuation = applyLeadingCursorContinuation,
                 s1MiniStyling = activeSettings.s1MiniStyling,
                 s1MiniStructure = activeSettings.s1MiniStructure,
-                s1MiniContextMode = activeSettings.s1MiniContextMode
+                s1MiniContextMode = activeSettings.s1MiniContextMode,
+                cleanup1Tone = activeSettings.cleanup1Tone
             )
             gemmaWarmedUp = true
             val postGemmaMem = evaluateMemoryPressure()
@@ -4415,6 +4443,7 @@ class SmartPipeline(
             )
             val minPostPassAvailMb = when (selectedLlm) {
                 LlmModelChoice.S1_MINI -> 650L
+                LlmModelChoice.CLEANUP_1 -> 600L
                 LlmModelChoice.GEMMA_4_E2B -> 950L
             }
             if (!keepWarmForStreamingOverlap &&

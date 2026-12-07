@@ -1574,7 +1574,7 @@ class SmartPipelineTest {
 
     @Test
     fun `LlmModelChoice catalog aligns with downloadable artifacts and optimizes prompts per model tier`() {
-        assertEquals(2, com.voicebubble.openflow.settings.LlmModelChoice.entries.size)
+        assertEquals(3, com.voicebubble.openflow.settings.LlmModelChoice.entries.size)
         assertEquals(
             com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI,
             com.voicebubble.openflow.settings.LlmModelChoice.fromId("unknown_model")
@@ -1592,6 +1592,7 @@ class SmartPipelineTest {
         assertFalse(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("qwen3_4b"))
         assertFalse(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("granite4_1_3b"))
         assertTrue(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("s1_mini"))
+        assertTrue(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("cleanup_1"))
         assertTrue(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("gemma4_e2b"))
 
         for (choice in com.voicebubble.openflow.settings.LlmModelChoice.entries) {
@@ -1604,7 +1605,12 @@ class SmartPipelineTest {
             val artifacts = spec!!.second
             assertEquals(1, artifacts.size)
             assertEquals(choice.modelFileName, artifacts.single().relativePath)
-            assertTrue(choice.modelFileName.endsWith(".litertlm"))
+            val expectedExt = if (choice.runtimeBackend == com.voicebubble.openflow.settings.LlmRuntimeBackend.LLAMA_CPP) {
+                ".gguf"
+            } else {
+                ".litertlm"
+            }
+            assertTrue(choice.modelFileName.endsWith(expectedExt))
             assertEquals(choice.desertAntModel.expectedBytes, artifacts.single().sizeBytes)
             assertEquals(64, artifacts.single().sha256.length)
         }
@@ -2868,24 +2874,30 @@ class SmartPipelineTest {
     }
 
     @Test
-    fun `Gemma 4 E2B exclusive LiteRT catalog, Gemini Nano tier prompts, and legacy storage cleanup work together`() {
+    fun `Gemma 4 E2B, S1-mini, Cleanup 1 catalog, tier prompts, and legacy storage cleanup work together`() {
         val s1Mini = com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI
+        val cleanup1 = com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_1
         val gemma2b = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B
 
         assertEquals(
-            "Both S1-mini and Gemma 4 E2B are in the local LiteRT-LM downloadable LLM catalog",
-            listOf(s1Mini, gemma2b),
+            "S1-mini, Cleanup 1, and Gemma 4 E2B are in the local downloadable LLM catalog",
+            listOf(s1Mini, cleanup1, gemma2b),
             com.voicebubble.openflow.settings.LlmModelChoice.entries.toList()
         )
         assertEquals("DEFAULT", s1Mini.badgeLabel)
+        assertEquals("7 LANGS", cleanup1.badgeLabel)
         assertEquals("MULTILINGUAL", gemma2b.badgeLabel)
         assertTrue(s1Mini.defaultDisableThinking)
         assertFalse(s1Mini.supportsThinking)
+        assertTrue(cleanup1.defaultDisableThinking)
+        assertFalse(cleanup1.supportsThinking)
         assertFalse(gemma2b.defaultDisableThinking)
         assertTrue(gemma2b.supportsThinking)
         assertEquals(com.voicebubble.openflow.settings.LlmPromptTier.SUPERWHISPER_S1_MINI, s1Mini.promptTier)
+        assertEquals(com.voicebubble.openflow.settings.LlmPromptTier.SPOKENLY_CLEANUP_1, cleanup1.promptTier)
         assertEquals(com.voicebubble.openflow.settings.LlmPromptTier.FLAGSHIP_GEMMA_4, gemma2b.promptTier)
         assertTrue(s1Mini.supportsPrefaceKvPrefill)
+        assertFalse(cleanup1.supportsPrefaceKvPrefill)
         assertTrue(gemma2b.supportsPrefaceKvPrefill)
 
         val noPrewarmReport = com.voicebubble.openflow.core.speech.MemoryPressureReport(
@@ -2898,8 +2910,10 @@ class SmartPipelineTest {
             nativeAllocatedMb = 1_300L
         )
         assertTrue(noPrewarmReport.canPrewarmLlmPromptCache(s1Mini))
+        assertFalse(noPrewarmReport.canPrewarmLlmPromptCache(cleanup1))
         assertTrue(noPrewarmReport.canPrewarmLlmPromptCache(gemma2b))
         assertFalse(s1Mini.needsSamplingWhileThinking)
+        assertFalse(cleanup1.needsSamplingWhileThinking)
         assertFalse(gemma2b.needsSamplingWhileThinking)
 
         // Prompts across active LlmPromptTier entries omit legacy Metadata headers
@@ -2913,15 +2927,18 @@ class SmartPipelineTest {
                     promptTierOverride = tier
                 )
                 assertFalse("${tier.name} must not receive a Metadata header", prompt.startsWith("## Metadata"))
-                if (tier == com.voicebubble.openflow.settings.LlmPromptTier.SUPERWHISPER_S1_MINI) {
-                    assertEquals(com.voicebubble.openflow.core.speech.GemmaTextProcessor.S1_MINI_SYSTEM_PROMPT, prompt)
-                } else {
-                    assertTrue(prompt.contains("<transcript>"))
+                when (tier) {
+                    com.voicebubble.openflow.settings.LlmPromptTier.SUPERWHISPER_S1_MINI ->
+                        assertEquals(com.voicebubble.openflow.core.speech.GemmaTextProcessor.S1_MINI_SYSTEM_PROMPT, prompt)
+                    com.voicebubble.openflow.settings.LlmPromptTier.SPOKENLY_CLEANUP_1 ->
+                        assertEquals(com.voicebubble.openflow.core.speech.GemmaTextProcessor.CLEANUP_1_FORMAT_SUMMARY, prompt)
+                    else ->
+                        assertTrue(prompt.contains("<transcript>"))
                 }
             }
         }
 
-        // Automatic cleanup of all 16 removed legacy model directories preserves S1-mini, Gemma 4 E2B & Voz
+        // Automatic cleanup of all 16 removed legacy model directories preserves S1-mini, Cleanup 1, Gemma 4 E2B & Voz
         val modelsRoot = kotlin.io.path.createTempDirectory("legacy_cleanup_test").toFile()
         try {
             val legacyDirs = listOf(
@@ -2940,6 +2957,10 @@ class SmartPipelineTest {
                 mkdirs()
                 java.io.File(this, "S1-mini_int8.litertlm").writeText("keep")
             }
+            val cleanupDir = java.io.File(modelsRoot, "cleanup_1/v1.0.0").apply {
+                mkdirs()
+                java.io.File(this, "cleanup-1-q8_0.gguf").writeText("keep")
+            }
             val gemmaDir = java.io.File(modelsRoot, "gemma4_e2b/v1.0.0").apply {
                 mkdirs()
                 java.io.File(this, "gemma-4-E2B-it.litertlm").writeText("keep")
@@ -2955,6 +2976,7 @@ class SmartPipelineTest {
                 assertFalse("Legacy model directory $legacyId must be deleted", java.io.File(modelsRoot, legacyId).exists())
             }
             assertTrue("Existing S1-mini download must be preserved", java.io.File(s1Dir, "S1-mini_int8.litertlm").exists())
+            assertTrue("Existing Cleanup 1 download must be preserved", java.io.File(cleanupDir, "cleanup-1-q8_0.gguf").exists())
             assertTrue("Existing Gemma 4 E2B download must be preserved", java.io.File(gemmaDir, "gemma-4-E2B-it.litertlm").exists())
             assertTrue("Existing Voz download must be preserved", java.io.File(vozDir, "encoder.onnx").exists())
         } finally {
