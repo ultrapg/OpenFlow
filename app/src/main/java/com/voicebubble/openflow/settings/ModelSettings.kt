@@ -157,7 +157,7 @@ enum class DesertAntModel(
         id = "cohere_transcribe_2_nano",
         shortLabel = "Transcribe 2 Nano",
         displayName = "Cohere Transcribe 2 Nano",
-        roleSummary = "14 langs · Clean & Verbatim",
+        roleSummary = "14 langs · Verbatim & Clean",
         sizeMb = 613,
         expectedBytes = 642_905_858L,
         isRequired = false,
@@ -546,15 +546,15 @@ enum class CohereTranscriptMode(
     val summary: String,
     val controlToken: String
 ) {
-    CLEAN(id = "clean", label = "Clean", summary = "Polished", controlToken = "<|clean|>"),
-    VERBATIM(id = "verbatim", label = "Verbatim", summary = "Exact words", controlToken = "<|verbatim|>");
+    VERBATIM(id = "verbatim", label = "Verbatim", summary = "Exact words", controlToken = "<|verbatim|>"),
+    CLEAN(id = "clean", label = "Clean", summary = "Polished", controlToken = "<|clean|>");
 
     val shortLabel: String
         get() = label
 
     companion object {
         fun fromId(id: String?): CohereTranscriptMode {
-            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: CLEAN
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: VERBATIM
         }
     }
 }
@@ -1162,7 +1162,7 @@ data class ModelSettings(
     val parakeetUltraVariant: ParakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU,
     val cohereTranscribeModeEnabled: Boolean = false,
     val cohereTranscribeVariant: CohereTranscribeVariant = CohereTranscribeVariant.ONNX_INT8,
-    val cohereTranscriptMode: CohereTranscriptMode = CohereTranscriptMode.CLEAN,
+    val cohereTranscriptMode: CohereTranscriptMode = CohereTranscriptMode.VERBATIM,
     val cohereAutoLanguage: Boolean = true,
     val cohereLanguage: String = defaultCohereLanguage()
 ) {
@@ -1555,6 +1555,7 @@ data class ModelSettings(
         const val KEY_COHERE_TRANSCRIBE_MODE_ENABLED = "cohere_transcribe_mode_enabled"
         const val KEY_COHERE_TRANSCRIBE_VARIANT = "cohere_transcribe_variant"
         const val KEY_COHERE_TRANSCRIPT_MODE = "cohere_transcript_mode"
+        const val KEY_COHERE_VERBATIM_DEFAULT_MIGRATED = "cohere_verbatim_default_migrated"
         const val KEY_COHERE_AUTO_LANGUAGE = "cohere_auto_language"
         const val KEY_COHERE_LANGUAGE = "cohere_language"
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
@@ -1741,6 +1742,17 @@ data class ModelSettings(
                 prefs.getBoolean(KEY_COHERE_TRANSCRIBE_MODE_ENABLED, false)
             val rawCohereLang = prefs.getString(KEY_COHERE_LANGUAGE, defaultCohereLanguage()) ?: defaultCohereLanguage()
             val sanitizedCohereLang = if (rawCohereLang in COHERE_SUPPORTED_LANGUAGES) rawCohereLang else defaultCohereLanguage()
+            val cohereTranscriptMode = if (!prefs.getBoolean(KEY_COHERE_VERBATIM_DEFAULT_MIGRATED, false)) {
+                prefs.edit()
+                    .putString(KEY_COHERE_TRANSCRIPT_MODE, CohereTranscriptMode.VERBATIM.id)
+                    .putBoolean(KEY_COHERE_VERBATIM_DEFAULT_MIGRATED, true)
+                    .apply()
+                CohereTranscriptMode.VERBATIM
+            } else {
+                CohereTranscriptMode.fromId(
+                    prefs.getString(KEY_COHERE_TRANSCRIPT_MODE, CohereTranscriptMode.VERBATIM.id)
+                )
+            }
             val s1MiniStyling = S1MiniStyling.fromId(
                 prefs.getString(KEY_S1_MINI_STYLING, S1MiniStyling.SEMI_FORMAL.id)
             )
@@ -1809,9 +1821,7 @@ data class ModelSettings(
                 cohereTranscribeVariant = CohereTranscribeVariant.fromId(
                     prefs.getString(KEY_COHERE_TRANSCRIBE_VARIANT, CohereTranscribeVariant.ONNX_INT8.id)
                 ),
-                cohereTranscriptMode = CohereTranscriptMode.fromId(
-                    prefs.getString(KEY_COHERE_TRANSCRIPT_MODE, CohereTranscriptMode.CLEAN.id)
-                ),
+                cohereTranscriptMode = cohereTranscriptMode,
                 cohereAutoLanguage = prefs.getBoolean(KEY_COHERE_AUTO_LANGUAGE, true),
                 cohereLanguage = sanitizedCohereLang
             )
@@ -1890,6 +1900,7 @@ data class ModelSettings(
                 .putBoolean(KEY_COHERE_TRANSCRIBE_MODE_ENABLED, cohereActive)
                 .putString(KEY_COHERE_TRANSCRIBE_VARIANT, settings.cohereTranscribeVariant.id)
                 .putString(KEY_COHERE_TRANSCRIPT_MODE, settings.cohereTranscriptMode.id)
+                .putBoolean(KEY_COHERE_VERBATIM_DEFAULT_MIGRATED, true)
                 .putBoolean(KEY_COHERE_AUTO_LANGUAGE, settings.cohereAutoLanguage)
                 .putString(KEY_COHERE_LANGUAGE, validCohereLang)
                 .apply()

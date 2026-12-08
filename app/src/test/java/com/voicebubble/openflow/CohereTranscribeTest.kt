@@ -90,7 +90,9 @@ class CohereTranscribeTest {
 
         assertEquals(CohereTranscriptMode.CLEAN, CohereTranscriptMode.fromId("clean"))
         assertEquals(CohereTranscriptMode.VERBATIM, CohereTranscriptMode.fromId("verbatim"))
-        assertEquals(CohereTranscriptMode.CLEAN, CohereTranscriptMode.fromId(null))
+        assertEquals(CohereTranscriptMode.VERBATIM, CohereTranscriptMode.fromId(null))
+        assertEquals(CohereTranscriptMode.VERBATIM, CohereTranscriptMode.fromId("unknown"))
+        assertEquals(CohereTranscriptMode.VERBATIM, CohereTranscriptMode.entries.first())
         assertEquals("Clean", CohereTranscriptMode.CLEAN.shortLabel)
         assertEquals("Polished", CohereTranscriptMode.CLEAN.summary)
         assertEquals("<|clean|>", CohereTranscriptMode.CLEAN.controlToken)
@@ -125,6 +127,7 @@ class CohereTranscribeTest {
 
         val defaults = ModelSettings()
         assertFalse(defaults.cohereTranscribeModeEnabled)
+        assertEquals(CohereTranscriptMode.VERBATIM, defaults.cohereTranscriptMode)
         assertFalse(defaults.isModelEnabled(DesertAntModel.COHERE_TRANSCRIBE_2_NANO))
         assertTrue(defaults.canDeleteModel(DesertAntModel.COHERE_TRANSCRIBE_2_NANO))
         assertTrue(defaults.canDeleteCohereVariant(CohereTranscribeVariant.ONNX_INT8))

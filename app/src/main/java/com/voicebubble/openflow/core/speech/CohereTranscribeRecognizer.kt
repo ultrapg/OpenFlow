@@ -708,7 +708,7 @@ class CohereTranscribeRecognizer(
     fun transcribe(
         samples: FloatArray,
         languageCode: String? = null,
-        mode: CohereTranscriptMode = CohereTranscriptMode.CLEAN
+        mode: CohereTranscriptMode = CohereTranscriptMode.VERBATIM
     ): Transcription {
         if (closed) {
             throw IllegalStateException("CohereTranscribeRecognizer is closed.")

@@ -1044,7 +1044,7 @@ fun SpeechRecognitionSettingsSection(
                                         fontWeight = if (isCohereSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
-                                        text = "14 langs · Clean / Verbatim",
+                                        text = "14 langs · Verbatim / Clean",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

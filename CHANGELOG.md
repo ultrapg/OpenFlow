@@ -2,6 +2,13 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.38.0] - 2026-12-08
+
+### Changed
+- **Cohere Transcribe 2 Nano Default Mode (`CohereTranscriptMode.VERBATIM`):**
+  - Changed the default **Cohere Transcribe 2 Nano** transcript mode from `Clean` to **`Verbatim`** (`<|verbatim|>`) across `ModelSettings`, `CohereTranscribeRecognizer.transcribe`, and one-time upgrade migration (`cohere_verbatim_default_migrated`) so selecting Cohere Transcribe defaults to Verbatim while preserving subsequent user switches to `Clean`.
+  - Ordered the **Mode** pill selector as **`Verbatim` | `Clean`** and updated `CohereTranscribeTest` coverage.
+
 ## [2.37.0] - 2026-12-08
 
 ### Added
