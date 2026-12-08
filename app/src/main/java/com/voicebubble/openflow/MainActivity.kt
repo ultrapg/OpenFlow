@@ -406,11 +406,15 @@ class MainActivity : ComponentActivity() {
                             Spacer(modifier = Modifier.height(16.dp))
 
                             DictationChunkingSettingsSection(
-                                earEnabled = modelSettings.earEnabled && !modelSettings.parakeetUltraModeEnabled,
+                                earEnabled = modelSettings.earEnabled &&
+                                    !modelSettings.parakeetUltraModeEnabled &&
+                                    !modelSettings.cohereTranscribeModeEnabled,
                                 isNemotronLiveMode = modelSettings.nemotronLiveModeEnabled,
                                 nemotronChunkSize = modelSettings.nemotronChunkSize,
                                 isParakeetUltraMode = modelSettings.parakeetUltraModeEnabled,
-                                parakeetUltraVariant = modelSettings.parakeetUltraVariant
+                                parakeetUltraVariant = modelSettings.parakeetUltraVariant,
+                                isCohereTranscribeMode = modelSettings.cohereTranscribeModeEnabled,
+                                cohereTranscribeVariant = modelSettings.cohereTranscribeVariant
                             )
 
                             Spacer(modifier = Modifier.height(16.dp))

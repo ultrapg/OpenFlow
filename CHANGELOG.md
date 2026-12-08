@@ -2,6 +2,16 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.37.0] - 2026-12-08
+
+### Added
+- **Cohere Transcribe 2 Nano (`CohereLabs/cohere-transcribe-2.0-nano`, Apache-2.0) On-Device Speech Recognition (`CohereTranscribeRecognizer`, `SmartPipeline`, `ModelSettings`, `ModelDownloadManager`, `SpeechRecognitionSettingsSection`):**
+  - Added **Cohere Transcribe 2 Nano** by **Cohere / Cohere Labs** as a selectable ASR engine in the top **Recognition Engine** dropdown (`Voz + Ear`, `Parakeet Ultra`, `Cohere Transcribe 2 Nano`, `Nemotron 3.5 Live`) with **zero automatic downloads on click** — downloads begin only when tapping the explicit Download button.
+  - Added **3 ONNX Runtime CPU quantizations** running via `onnxruntime-android:1.20.0`: **`INT8`** (`~613 MB` / `642,905,858 B`, default via `Masterx/cohere-transcribe-2.0-nano-ONNX`), **`W4A8`** (`~459 MB` / `481,566,885 B` 4-bit `MatMulNBits` 3-stage `encoder` -> `cache_init` -> `decoder`, smallest via `melser/cohere-transcribe-2.0-nano-onnx`), and **`FP16`** (`~1.03 GB` / `1,105,956,683 B` via `Masterx`), all SHA-256 verified with nested subdirectory download support.
+  - Implemented pure-Kotlin `CohereTranscribeFeatureExtractor` (400-sample non-periodic Hann window, 128-bin Slaney Mel filterbank `[0, 8000] Hz`, valid-frame normalization, and >35s low-energy split) and `CohereTranscribeTokenizer` (SentencePiece BPE + UTF-8 byte-fallback decoding, special token filtering, repetition loop guard, and proportional word timestamps).
+  - Added **Clean** (`<|clean|>`) and **Verbatim** (`<|verbatim|>`) transcript mode controls, **Auto language** toggle across all **14 supported languages** (`en`, `de`, `es`, `fr`, `it`, `pt`, `nl`, `pl`, `el`, `ar`, `zh`, `ja`, `ko`, `vi`), automatic `Ear` & `Punct`/`MiniLM V2` bypass (since Cohere outputs punctuation/casing natively via `<|pnc|>`), compatibility with **Dictation Chunking**, **Custom Vocabulary**, and **Local AI / Cloud API** formatting, plus per-variant **Storage Management** cleanup (`Clean Unused`, `Use`, `Delete`).
+  - Added `CohereTranscribeTest` covering catalog metadata, pinned SHA-256 & byte totals, mutual exclusivity, feature extraction, tokenizer prompt/decode behavior, repetition loop guards, and isolated per-variant storage deletion.
+
 ## [2.36.0] - 2026-12-07
 
 ### Removed & Kept

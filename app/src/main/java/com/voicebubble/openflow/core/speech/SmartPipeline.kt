@@ -27,6 +27,7 @@ import android.os.Debug
 import android.os.SystemClock
 import android.util.Log
 import com.voicebubble.openflow.core.debug.DebugLogManager
+import com.voicebubble.openflow.settings.CohereTranscribeVariant
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.DictationChunkSettings
@@ -255,7 +256,9 @@ data class PipelineStatus(
             modelStates[DesertAntModel.NEMOTRON_3_5_INT8] == ModelLoadState.LOADED ||
             modelStates[DesertAntModel.NEMOTRON_3_5_INT8] == ModelLoadState.ACTIVE ||
             modelStates[DesertAntModel.PARAKEET_ULTRA] == ModelLoadState.LOADED ||
-            modelStates[DesertAntModel.PARAKEET_ULTRA] == ModelLoadState.ACTIVE
+            modelStates[DesertAntModel.PARAKEET_ULTRA] == ModelLoadState.ACTIVE ||
+            modelStates[DesertAntModel.COHERE_TRANSCRIBE_2_NANO] == ModelLoadState.LOADED ||
+            modelStates[DesertAntModel.COHERE_TRANSCRIBE_2_NANO] == ModelLoadState.ACTIVE
 }
 
 /**
@@ -402,6 +405,12 @@ class SmartPipeline(
     private var loadedParakeetAccelerator: HardwareAccelerator? = null
     @Volatile
     private var lastParakeetLoadError: String? = null
+    @Volatile
+    private var cohereTranscribeRecognizer: CohereTranscribeRecognizer? = null
+    @Volatile
+    private var loadedCohereVariant: CohereTranscribeVariant? = null
+    @Volatile
+    private var lastCohereLoadError: String? = null
 
     private var vozWarmedUp: Boolean = false
     private var earWarmedUp: Boolean = false
@@ -423,14 +432,18 @@ class SmartPipeline(
     val isParakeetUltraReady: Boolean
         get() = parakeetUltraRecognizer != null && loadedParakeetVariant == settings.parakeetUltraVariant
 
-    /** `true` when the active batch STT engine (`Voz` or `Parakeet Ultra`) is ready in RAM (lock-free check). */
+    /** `true` when Cohere Transcribe 2 Nano is loaded in RAM for the active ONNX variant (lock-free check). */
+    val isCohereTranscribeReady: Boolean
+        get() = cohereTranscribeRecognizer != null && loadedCohereVariant == settings.cohereTranscribeVariant
+
+    /** `true` when the active batch STT engine (`Voz`, `Parakeet Ultra`, or `Cohere Transcribe 2 Nano`) is ready in RAM (lock-free check). */
     val isActiveBatchSttReady: Boolean
         get() {
             val snap = settings
-            return if (snap.parakeetUltraModeEnabled) {
-                isParakeetUltraReady
-            } else {
-                snap.isRemoteVozActive || isVozReady
+            return when {
+                snap.parakeetUltraModeEnabled -> isParakeetUltraReady
+                snap.cohereTranscribeModeEnabled -> isCohereTranscribeReady
+                else -> snap.isRemoteVozActive || isVozReady
             }
         }
 
@@ -516,6 +529,7 @@ class SmartPipeline(
                     punctRestorer == null &&
                     voz == null &&
                     parakeetUltraRecognizer == null &&
+                    cohereTranscribeRecognizer == null &&
                     (!currentSettings.isLocalLlmEnabled || loadedLlmChoice == null || loadedLlmChoice == currentSettings.selectedLlmModel)
                 if (nemotronAlreadyReady) {
                     val msg = readyStatusMessageLocked(currentSettings)
@@ -540,6 +554,7 @@ class SmartPipeline(
                 closePunctLocked()
                 closeVozLocked()
                 closeParakeetUltraLocked()
+                closeCohereTranscribeLocked()
                 if (!currentSettings.isLocalLlmEnabled ||
                     (loadedLlmChoice != null && loadedLlmChoice != currentSettings.selectedLlmModel)
                 ) {
@@ -617,6 +632,7 @@ class SmartPipeline(
                     loadedParakeetVariant == activeVariant &&
                     voz == null &&
                     ear == null &&
+                    cohereTranscribeRecognizer == null &&
                     areEnabledModelsReadyOrStandbyLocked(currentSettings)
                 if (parakeetAlreadyReady) {
                     val msg = readyStatusMessageLocked(currentSettings)
@@ -637,6 +653,7 @@ class SmartPipeline(
                 applyHardwareAcceleratorSettingsLocked(currentSettings.hardwareAccelerator, memReport.isAnyMemoryTight)
                 closeEarLocked()
                 closeVozLocked()
+                closeCohereTranscribeLocked()
                 if (accelChangedForParakeet ||
                     (loadedParakeetVariant != null && loadedParakeetVariant != activeVariant)
                 ) {
@@ -692,6 +709,91 @@ class SmartPipeline(
             }
             if (parakeetUltraRecognizer != null) {
                 closeParakeetUltraLocked()
+            }
+            if (currentSettings.cohereTranscribeModeEnabled) {
+                val activeVariant = currentSettings.cohereTranscribeVariant
+                val cohereAlreadyReady = !forceReload &&
+                    cohereTranscribeRecognizer != null &&
+                    loadedCohereVariant == activeVariant &&
+                    voz == null &&
+                    ear == null &&
+                    punctRestorer == null &&
+                    areEnabledModelsReadyOrStandbyLocked(currentSettings)
+                if (cohereAlreadyReady) {
+                    val msg = readyStatusMessageLocked(currentSettings)
+                    updateStatusSnapshot(
+                        activeSettings = currentSettings,
+                        phaseOverride = PipelinePhase.READY,
+                        messageOverride = msg
+                    )
+                    resetIdleEvictionTimerLocked()
+                    return@withLock true
+                }
+
+                val startMs = SystemClock.elapsedRealtime()
+                if (startupPrepJob.isActive) {
+                    startupPrepJob.join()
+                }
+                val memReport = evaluateMemoryPressure()
+                if (currentSettings.isLocalLlmEnabled) {
+                    applyHardwareAcceleratorSettingsLocked(currentSettings.hardwareAccelerator, memReport.isAnyMemoryTight)
+                }
+                closeEarLocked()
+                closePunctLocked()
+                closeVozLocked()
+                if (loadedCohereVariant != null && loadedCohereVariant != activeVariant) {
+                    closeCohereTranscribeLocked()
+                }
+
+                updateStatusSnapshot(
+                    activeSettings = currentSettings,
+                    phaseOverride = PipelinePhase.LOADING,
+                    messageOverride = "Loading Cohere Transcribe 2 Nano (${activeVariant.shortLabel})..."
+                )
+
+                val cohereDownloaded = DesertAntModelStorage.isCohereVariantDownloaded(
+                    appContext,
+                    activeVariant
+                )
+                val ready = if (cohereDownloaded) {
+                    if (forceReload && cohereTranscribeRecognizer != null) {
+                        closeCohereTranscribeLocked()
+                    }
+                    ensureCohereTranscribeLocked(currentSettings)
+                } else {
+                    lastCohereLoadError = null
+                    false
+                }
+                ensureAuxiliaryModelsLocked(
+                    activeSettings = currentSettings,
+                    warmUp = warmUp && !memReport.isAnyMemoryTight,
+                    preloadLlmIfCoResident = warmUp && !memReport.isAnyMemoryTight
+                )
+                appliedSettingsSnapshot = currentSettings
+                resetIdleEvictionTimerLocked()
+                val elapsedMs = SystemClock.elapsedRealtime() - startMs
+                val finalPhase = when {
+                    ready -> PipelinePhase.READY
+                    !cohereDownloaded -> PipelinePhase.UNINITIALIZED
+                    else -> PipelinePhase.ERROR
+                }
+                val finalMsg = when (finalPhase) {
+                    PipelinePhase.READY -> readyStatusMessageLocked(currentSettings)
+                    PipelinePhase.UNINITIALIZED -> "Cohere Transcribe 2 Nano (${activeVariant.shortLabel}) not downloaded yet"
+                    else -> "Cohere Transcribe 2 Nano (${activeVariant.shortLabel}) failed: ${lastCohereLoadError ?: "Unable to initialize"}"
+                }
+                _pipelineStatus.value = _pipelineStatus.value.copy(
+                    lastWarmupMs = if (ready) elapsedMs else _pipelineStatus.value.lastWarmupMs
+                )
+                updateStatusSnapshot(
+                    activeSettings = currentSettings,
+                    phaseOverride = finalPhase,
+                    messageOverride = finalMsg
+                )
+                return@withLock ready
+            }
+            if (cohereTranscribeRecognizer != null) {
+                closeCohereTranscribeLocked()
             }
             val accelUnchanged = appliedAccelerator == currentSettings.hardwareAccelerator
             val alreadyReady = !forceReload &&
@@ -841,6 +943,7 @@ class SmartPipeline(
                     closePunctLocked()
                     closeVozLocked()
                     closeParakeetUltraLocked()
+                    closeCohereTranscribeLocked()
                     if (!activeSnap.isLocalLlmEnabled ||
                         (loadedLlmChoice != null && loadedLlmChoice != activeSnap.selectedLlmModel)
                     ) {
@@ -905,6 +1008,7 @@ class SmartPipeline(
                 if (activeSnap.parakeetUltraModeEnabled) {
                     closeEarLocked()
                     closeVozLocked()
+                    closeCohereTranscribeLocked()
                     val activeVariant = activeSnap.parakeetUltraVariant
                     if (!DesertAntModelStorage.isParakeetVariantDownloaded(appContext, activeVariant)) {
                         updateStatusSnapshot(
@@ -966,6 +1070,72 @@ class SmartPipeline(
                 }
                 if (parakeetUltraRecognizer != null) {
                     closeParakeetUltraLocked()
+                }
+                if (activeSnap.cohereTranscribeModeEnabled) {
+                    closeEarLocked()
+                    closePunctLocked()
+                    closeVozLocked()
+                    val activeVariant = activeSnap.cohereTranscribeVariant
+                    if (!DesertAntModelStorage.isCohereVariantDownloaded(appContext, activeVariant)) {
+                        updateStatusSnapshot(
+                            activeSettings = activeSnap,
+                            phaseOverride = PipelinePhase.UNINITIALIZED,
+                            messageOverride = "Cohere Transcribe 2 Nano (${activeVariant.shortLabel}) not downloaded yet"
+                        )
+                        return@withLock
+                    }
+                    val mem = evaluateMemoryPressure()
+                    if (activeSnap.isLocalLlmEnabled) {
+                        applyHardwareAcceleratorSettingsLocked(activeSnap.hardwareAccelerator, mem.isAnyMemoryTight)
+                    }
+                    if (loadedCohereVariant != null && loadedCohereVariant != activeVariant) {
+                        closeCohereTranscribeLocked()
+                    }
+                    if (cohereTranscribeRecognizer == null) {
+                        updateStatusSnapshot(
+                            activeSettings = activeSnap,
+                            phaseOverride = PipelinePhase.LOADING,
+                            messageOverride = "Loading Cohere Transcribe 2 Nano (${activeVariant.shortLabel})..."
+                        )
+                        val loaded = ensureCohereTranscribeLocked(activeSnap)
+                        if (!loaded) {
+                            updateStatusSnapshot(
+                                activeSettings = activeSnap,
+                                phaseOverride = PipelinePhase.ERROR,
+                                messageOverride = "Cohere Transcribe 2 Nano (${activeVariant.shortLabel}) failed: ${lastCohereLoadError ?: "Unable to initialize"}"
+                            )
+                            return@withLock
+                        }
+                    }
+                    if (!isRecordingActive || hasPendingOrActiveInference) {
+                        updateStatusSnapshot(
+                            activeSettings = activeSnap,
+                            phaseOverride = PipelinePhase.READY,
+                            messageOverride = readyStatusMessageLocked(activeSnap)
+                        )
+                        return@withLock
+                    }
+                    appliedSettingsSnapshot = activeSnap
+                    updateStatusSnapshot(
+                        activeSettings = activeSnap,
+                        phaseOverride = PipelinePhase.READY,
+                        messageOverride = readyStatusMessageLocked(activeSnap)
+                    )
+                    val needsLlm = activeSnap.isLocalLlmEnabled && isActiveLlmReadyOnDisk(activeSnap)
+                    val postProcAlreadyLoaded = needsLlm &&
+                        gemmaProcessor != null &&
+                        loadedLlmChoice == activeSnap.selectedLlmModel
+                    targetPostProcOverlapMs = when {
+                        postProcAlreadyLoaded -> 0L
+                        else -> DEFERRED_POST_PROC_OVERLAP_MS
+                    }
+                    shouldPreparePostProcessor = isRecordingActive &&
+                        !hasPendingOrActiveInference &&
+                        needsLlm
+                    return@withLock
+                }
+                if (cohereTranscribeRecognizer != null) {
+                    closeCohereTranscribeLocked()
                 }
                 if (!activeSnap.isRemoteVozActive &&
                     !DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)
@@ -1112,7 +1282,7 @@ class SmartPipeline(
                                 safeLiveOverlapHeadroom &&
                                 memBeforeLlm.canKeepVozAndLlmCoResident(
                                     llmChoice = selectedLlm,
-                                    vozAlreadyLoaded = (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null),
+                                    vozAlreadyLoaded = (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null),
                                     llmAlreadyLoaded = false
                                 )
                             ) {
@@ -1215,6 +1385,9 @@ class SmartPipeline(
     suspend fun tryPreDetectLanguageWhileRecording(previewSamples: FloatArray): String? = withContext(Dispatchers.Default) {
         if (!isRecordingActive || hasPendingOrActiveInference || previewSamples.isEmpty()) return@withContext null
         val activeSnap = settings
+        if (activeSnap.cohereTranscribeModeEnabled) {
+            return@withContext activeSnap.cohereLanguage
+        }
         val fallbackLanguage = if (activeSnap.preferredLanguage in Voz.supportedLanguages) {
             activeSnap.preferredLanguage
         } else {
@@ -1355,6 +1528,7 @@ class SmartPipeline(
                 closePunctLocked()
                 closeVozLocked()
                 closeParakeetUltraLocked()
+                closeCohereTranscribeLocked()
                 if (!snap.isLocalLlmEnabled ||
                     (loadedLlmChoice != null && loadedLlmChoice != snap.selectedLlmModel)
                 ) {
@@ -1686,6 +1860,12 @@ class SmartPipeline(
                 ) {
                     lastParakeetLoadError = null
                 }
+                if (!snapshot.cohereTranscribeModeEnabled ||
+                    appliedSettingsSnapshot?.cohereTranscribeModeEnabled != snapshot.cohereTranscribeModeEnabled ||
+                    appliedSettingsSnapshot?.cohereTranscribeVariant != snapshot.cohereTranscribeVariant
+                ) {
+                    lastCohereLoadError = null
+                }
                 applyHardwareAcceleratorSettingsLocked(snapshot.hardwareAccelerator, memReport.isAnyMemoryTight)
                 appliedSettingsSnapshot = snapshot
                 idleEvictionJob?.cancel()
@@ -1727,7 +1907,10 @@ class SmartPipeline(
             val parakeetSelectionUnchanged = appliedSettingsSnapshot != null &&
                 appliedSettingsSnapshot?.parakeetUltraModeEnabled == snapshot.parakeetUltraModeEnabled &&
                 appliedSettingsSnapshot?.parakeetUltraVariant == snapshot.parakeetUltraVariant
-            val selectionUnchanged = modelSelectionUnchanged && parakeetSelectionUnchanged
+            val cohereSelectionUnchanged = appliedSettingsSnapshot != null &&
+                appliedSettingsSnapshot?.cohereTranscribeModeEnabled == snapshot.cohereTranscribeModeEnabled &&
+                appliedSettingsSnapshot?.cohereTranscribeVariant == snapshot.cohereTranscribeVariant
+            val selectionUnchanged = modelSelectionUnchanged && parakeetSelectionUnchanged && cohereSelectionUnchanged
             if (snapshot.nemotronLiveModeEnabled) {
                 val activeChunkSize = snapshot.nemotronChunkSize
                 if (!accelChanged && selectionUnchanged && areEnabledModelsReadyOrStandbyLocked(snapshot)) {
@@ -1763,6 +1946,7 @@ class SmartPipeline(
                 closePunctLocked()
                 closeVozLocked()
                 closeParakeetUltraLocked()
+                closeCohereTranscribeLocked()
                 val shouldCloseLocalGemma = !snapshot.isLocalLlmEnabled ||
                     (loadedLlmChoice != null && loadedLlmChoice != snapshot.selectedLlmModel) ||
                     (accelChanged && gemmaProcessor != null)
@@ -1841,6 +2025,7 @@ class SmartPipeline(
                 applyHardwareAcceleratorSettingsLocked(snapshot.hardwareAccelerator, memReport.isAnyMemoryTight)
                 closeEarLocked()
                 closeVozLocked()
+                closeCohereTranscribeLocked()
                 if (accelChangedForParakeet ||
                     (loadedParakeetVariant != null && loadedParakeetVariant != activeVariant)
                 ) {
@@ -1897,6 +2082,95 @@ class SmartPipeline(
             }
             if (parakeetUltraRecognizer != null) {
                 closeParakeetUltraLocked()
+            }
+            if (snapshot.cohereTranscribeModeEnabled) {
+                val activeVariant = snapshot.cohereTranscribeVariant
+                if (!accelChanged && selectionUnchanged && areEnabledModelsReadyOrStandbyLocked(snapshot)) {
+                    appliedSettingsSnapshot = snapshot
+                    val currentGemma = gemmaProcessor
+                    if (snapshot.isLocalLlmEnabled && currentGemma != null && loadedLlmChoice == snapshot.selectedLlmModel) {
+                        val mem = evaluateMemoryPressure()
+                        if (mem.canPrewarmLlmPromptCache(snapshot.selectedLlmModel)) {
+                            currentGemma.prewarmSystemPrompt(
+                                preset = snapshot.gemmaPromptPreset,
+                                customPrompt = snapshot.gemmaCustomPrompt,
+                                customVocabulary = snapshot.customVocabulary,
+                                disableThinking = snapshot.gemmaDisableThinking,
+                                adaptiveThinking = snapshot.gemmaAdaptiveThinking
+                            )
+                        } else {
+                            currentGemma.evictCachedSystemPrompt()
+                        }
+                    }
+                    val ready = cohereTranscribeRecognizer != null
+                    updateStatusSnapshot(
+                        activeSettings = snapshot,
+                        phaseOverride = if (ready) PipelinePhase.READY else PipelinePhase.UNINITIALIZED,
+                        messageOverride = if (ready) readyStatusMessageLocked(snapshot) else standbyStatusMessageLocked(snapshot)
+                    )
+                    resetIdleEvictionTimerLocked()
+                    return@withLock
+                }
+                if (snapshot.isLocalLlmEnabled) {
+                    applyHardwareAcceleratorSettingsLocked(snapshot.hardwareAccelerator, memReport.isAnyMemoryTight)
+                }
+                closeEarLocked()
+                closePunctLocked()
+                closeVozLocked()
+                if (loadedCohereVariant != null && loadedCohereVariant != activeVariant) {
+                    closeCohereTranscribeLocked()
+                }
+                val cohereDownloaded = DesertAntModelStorage.isCohereVariantDownloaded(
+                    appContext,
+                    activeVariant
+                )
+                if (cohereDownloaded && cohereTranscribeRecognizer == null) {
+                    if (gemmaProcessor != null && (memReport.isAnyMemoryTight || memReport.systemAvailMb < 1_600L)) {
+                        closeGemmaLocked()
+                        System.gc()
+                    }
+                    updateStatusSnapshot(
+                        activeSettings = snapshot,
+                        phaseOverride = PipelinePhase.LOADING,
+                        messageOverride = "Loading Cohere Transcribe 2 Nano (${activeVariant.shortLabel})..."
+                    )
+                    try {
+                        ensureCohereTranscribeLocked(snapshot)
+                    } catch (t: Throwable) {
+                        lastCohereLoadError = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                        DebugLogManager.logError(TAG, "reloadSettings Cohere Transcribe 2 Nano load failed", t)
+                        closeCohereTranscribeLocked(clearLastError = false)
+                    }
+                } else if (!cohereDownloaded) {
+                    lastCohereLoadError = null
+                }
+                ensureAuxiliaryModelsLocked(
+                    activeSettings = snapshot,
+                    warmUp = !memReport.isAnyMemoryTight,
+                    preloadLlmIfCoResident = !memReport.isAnyMemoryTight
+                )
+                appliedSettingsSnapshot = snapshot
+                resetIdleEvictionTimerLocked()
+                val ready = cohereTranscribeRecognizer != null
+                val loadFailed = cohereDownloaded && !ready
+                updateStatusSnapshot(
+                    activeSettings = snapshot,
+                    phaseOverride = when {
+                        ready -> PipelinePhase.READY
+                        loadFailed -> PipelinePhase.ERROR
+                        else -> PipelinePhase.UNINITIALIZED
+                    },
+                    messageOverride = when {
+                        ready -> readyStatusMessageLocked(snapshot)
+                        loadFailed ->
+                            "Cohere Transcribe 2 Nano (${activeVariant.shortLabel}) failed: ${lastCohereLoadError ?: "Unable to initialize"}"
+                        else -> standbyStatusMessageLocked(snapshot)
+                    }
+                )
+                return@withLock
+            }
+            if (cohereTranscribeRecognizer != null) {
+                closeCohereTranscribeLocked()
             }
 
             if (!accelChanged &&
@@ -2148,6 +2422,13 @@ class SmartPipeline(
                             "Parakeet Ultra (${activeVariant.shortLabel}) speech model is not downloaded."
                         )
                     }
+                } else if (activeSettings.cohereTranscribeModeEnabled) {
+                    val activeVariant = activeSettings.cohereTranscribeVariant
+                    if (!DesertAntModelStorage.isCohereVariantDownloaded(appContext, activeVariant)) {
+                        throw IllegalStateException(
+                            "Cohere Transcribe 2 Nano (${activeVariant.shortLabel}) speech model is not downloaded."
+                        )
+                    }
                 } else if (!activeSettings.isRemoteVozActive &&
                     !DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)
                 ) {
@@ -2163,20 +2444,24 @@ class SmartPipeline(
                 // =========================================================================
                 val firstRange = chunkRanges.first()
                 val firstChunkEnd = min(firstRange.endExclusive, firstRange.start + MAX_EAR_WINDOW_SAMPLES)
-                val resolvedLanguage = languageHint?.takeIf { it in Voz.supportedLanguages }
-                    ?: run {
-                        val earSlice = if (firstRange.start == 0 && firstChunkEnd == initialTrimmed.size) {
-                            initialTrimmed
-                        } else {
-                            initialTrimmed.copyOfRange(firstRange.start, firstChunkEnd)
+                val resolvedLanguage = if (activeSettings.cohereTranscribeModeEnabled) {
+                    activeSettings.cohereLanguage
+                } else {
+                    languageHint?.takeIf { it in Voz.supportedLanguages }
+                        ?: run {
+                            val earSlice = if (firstRange.start == 0 && firstChunkEnd == initialTrimmed.size) {
+                                initialTrimmed
+                            } else {
+                                initialTrimmed.copyOfRange(firstRange.start, firstChunkEnd)
+                            }
+                            resolveLanguageLocked(
+                                samples = earSlice,
+                                activeSettings = activeSettings,
+                                onStageProgress = onStageProgress,
+                                onProgress = onProgress
+                            )
                         }
-                        resolveLanguageLocked(
-                            samples = earSlice,
-                            activeSettings = activeSettings,
-                            onStageProgress = onStageProgress,
-                            onProgress = onProgress
-                        )
-                    }
+                }
                 onLanguageResolved?.invoke(resolvedLanguage)
                 if (dynamicStageRelease && ear != null) {
                     DebugLogManager.logInfo(TAG, "Critical memory staging: releasing Ear session before heavy stages")
@@ -2202,7 +2487,11 @@ class SmartPipeline(
 
                     val chunkNumber = chunkIdx + 1
                     val chunkSuffix = if (totalChunks > 1) " ($chunkNumber/$totalChunks)" else ""
-                    val langDetail = resolvedLanguage.uppercase(Locale.ROOT)
+                    val langDetail = if (activeSettings.cohereTranscribeModeEnabled && activeSettings.cohereAutoLanguage) {
+                        "AUTO"
+                    } else {
+                        resolvedLanguage.uppercase(Locale.ROOT)
+                    }
                     // Full Parakeet TDT Conformer padding (320 ms lead + 640 ms tail + 1.60 s minimum) ensures
                     // 8 frames of TDT right-context lookahead and full 31-frame depthwise conv support so final
                     // words and short 1–2 word utterances are never withheld or truncated.
@@ -2264,6 +2553,49 @@ class SmartPipeline(
                             )
                         )
                         DebugLogManager.logMemorySnapshot("Before ParakeetUltra.transcribe (${activeVariant.shortLabel})$chunkSuffix")
+                    } else if (activeSettings.cohereTranscribeModeEnabled) {
+                        val activeVariant = activeSettings.cohereTranscribeVariant
+                        ensureMemoryHeadroomForFfiLocked(conditionedChunk.size)
+                        if (cohereTranscribeRecognizer == null || loadedCohereVariant != activeVariant) {
+                            updateSingleModelStateLocked(
+                                activeSettings = activeSettings,
+                                model = DesertAntModel.COHERE_TRANSCRIBE_2_NANO,
+                                state = ModelLoadState.LOADING,
+                                message = "Loading Cohere Transcribe 2 Nano (${activeVariant.shortLabel})..."
+                            )
+                            onStageProgress?.invoke("Loading Transcribe 2...")
+                            onProgress?.invoke(
+                                ProcessingProgress(
+                                    label = "Loading Transcribe 2",
+                                    detail = activeVariant.shortLabel,
+                                    stage = ProcessingStageKind.LOADING_MODEL,
+                                    chunkCurrent = if (totalChunks > 1) chunkNumber else null,
+                                    chunkTotal = if (totalChunks > 1) totalChunks else null
+                                )
+                            )
+                            if (!ensureCohereTranscribeLocked(activeSettings)) {
+                                val errDetail = lastCohereLoadError?.let { ": $it" } ?: "."
+                                throw IllegalStateException(
+                                    "Failed to load Cohere Transcribe 2 Nano (${activeVariant.shortLabel})$errDetail"
+                                )
+                            }
+                        }
+                        setModelActiveStatusLocked(
+                            activeSettings,
+                            DesertAntModel.COHERE_TRANSCRIBE_2_NANO,
+                            "Transcribing with Cohere Transcribe 2 Nano (${activeVariant.shortLabel})$chunkSuffix..."
+                        )
+                        onStageProgress?.invoke("Cohere Transcribe 2 ($langDetail)$chunkSuffix")
+                        onProgress?.invoke(
+                            ProcessingProgress(
+                                label = "Transcribing",
+                                detail = "${activeVariant.shortLabel} · $langDetail",
+                                stage = ProcessingStageKind.TRANSCRIBING,
+                                chunkCurrent = if (totalChunks > 1) chunkNumber else null,
+                                chunkTotal = if (totalChunks > 1) totalChunks else null
+                            )
+                        )
+                        DebugLogManager.logMemorySnapshot("Before CohereTranscribe.transcribe (${activeVariant.shortLabel})$chunkSuffix")
                     } else if (activeSettings.isRemoteVozActive) {
                         setModelActiveStatusLocked(
                             activeSettings,
@@ -2324,6 +2656,11 @@ class SmartPipeline(
                         runParakeetWithRetryLocked(
                             samples = conditionedChunk,
                             customVocabulary = activeSettings.customVocabulary,
+                            activeSettings = activeSettings
+                        )
+                    } else if (activeSettings.cohereTranscribeModeEnabled) {
+                        runCohereTranscribeWithRetryLocked(
+                            samples = conditionedChunk,
                             activeSettings = activeSettings
                         )
                     } else {
@@ -2422,6 +2759,25 @@ class SmartPipeline(
                             }
                             ensureParakeetUltraLocked(activeSettings)
                         }
+                    } else if (activeSettings.cohereTranscribeModeEnabled) {
+                        if (cohereTranscribeRecognizer == null && !postMem.isCriticalPressure) {
+                            val activeLlm = loadedLlmChoice ?: activeSettings.selectedLlmModel
+                            if (gemmaProcessor != null &&
+                                !postMem.canKeepVozAndLlmCoResident(
+                                    llmChoice = activeLlm,
+                                    vozAlreadyLoaded = false,
+                                    llmAlreadyLoaded = true
+                                )
+                            ) {
+                                DebugLogManager.logInfo(
+                                    TAG,
+                                    "Unloading ${activeLlm.title} before reloading Cohere Transcribe 2 Nano so low/moderate-RAM device stays OOM-safe (sysAvail=${postMem.systemAvailMb}MB)"
+                                )
+                                closeGemmaLocked()
+                                System.gc()
+                            }
+                            ensureCohereTranscribeLocked(activeSettings)
+                        }
                     } else if (!activeSettings.isRemoteVozActive && voz == null && !postMem.isCriticalPressure) {
                         val activeLlm = loadedLlmChoice ?: activeSettings.selectedLlmModel
                         if (gemmaProcessor != null &&
@@ -2489,6 +2845,7 @@ class SmartPipeline(
                 } else {
                     val isReadyNow = when {
                         snap.parakeetUltraModeEnabled -> parakeetUltraRecognizer != null
+                        snap.cohereTranscribeModeEnabled -> cohereTranscribeRecognizer != null
                         snap.nemotronLiveModeEnabled -> nemotronRecognizer != null
                         else -> snap.isRemoteVozActive || voz != null
                     }
@@ -2520,7 +2877,7 @@ class SmartPipeline(
         if (isActiveLlmReadyOnDisk(snap)) {
             return mem.canKeepVozAndLlmCoResident(
                 llmChoice = snap.selectedLlmModel,
-                vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null,
+                vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null,
                 llmAlreadyLoaded = gemmaProcessor != null && loadedLlmChoice == snap.selectedLlmModel
             )
         }
@@ -2559,7 +2916,7 @@ class SmartPipeline(
                     val selectedLlm = activeSettings.selectedLlmModel
                     val canOverlap = mem.canKeepVozAndLlmCoResident(
                         llmChoice = selectedLlm,
-                        vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null,
+                        vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null,
                         llmAlreadyLoaded = gemmaProcessor != null && loadedLlmChoice == selectedLlm
                     )
                     if (!canOverlap) return@withLock null
@@ -2575,8 +2932,14 @@ class SmartPipeline(
                 promptPrewarmJob = null
                 isTranscribing = true
                 try {
-                    val resolvedLanguage = languageHint?.takeIf { it in Voz.supportedLanguages }
-                        ?: activeSettings.preferredLanguage
+                    val resolvedLanguage = languageHint?.takeIf {
+                        it in Voz.supportedLanguages ||
+                            (activeSettings.cohereTranscribeModeEnabled && it in ModelSettings.COHERE_SUPPORTED_LANGUAGES)
+                    } ?: if (activeSettings.cohereTranscribeModeEnabled) {
+                        activeSettings.cohereLanguage
+                    } else {
+                        activeSettings.preferredLanguage
+                    }
                     if (activeLlm) {
                         val (cleaned, succeeded) = runGemmaLocked(
                             text = text,
@@ -2602,6 +2965,7 @@ class SmartPipeline(
                     val snap = settings
                     val isReadyNow = when {
                         snap.parakeetUltraModeEnabled -> parakeetUltraRecognizer != null
+                        snap.cohereTranscribeModeEnabled -> cohereTranscribeRecognizer != null
                         snap.nemotronLiveModeEnabled -> nemotronRecognizer != null
                         else -> snap.isRemoteVozActive || voz != null
                     }
@@ -2649,8 +3013,14 @@ class SmartPipeline(
                 isTranscribing = true
                 try {
                     val activeSettings = settings
-                    val resolvedLanguage = languageHint?.takeIf { it in Voz.supportedLanguages }
-                        ?: activeSettings.preferredLanguage
+                    val resolvedLanguage = languageHint?.takeIf {
+                        it in Voz.supportedLanguages ||
+                            (activeSettings.cohereTranscribeModeEnabled && it in ModelSettings.COHERE_SUPPORTED_LANGUAGES)
+                    } ?: if (activeSettings.cohereTranscribeModeEnabled) {
+                        activeSettings.cohereLanguage
+                    } else {
+                        activeSettings.preferredLanguage
+                    }
                     val mem = evaluateMemoryPressure()
                     val result = runPostProcessingStagesLocked(
                         text = text,
@@ -2686,8 +3056,29 @@ class SmartPipeline(
                                 System.gc()
                             }
                             ensureParakeetUltraLocked(activeSettings)
+                        } else if (activeSettings.cohereTranscribeModeEnabled &&
+                            cohereTranscribeRecognizer == null &&
+                            !postMem.isCriticalPressure
+                        ) {
+                            val activeLlm = loadedLlmChoice ?: activeSettings.selectedLlmModel
+                            if (gemmaProcessor != null &&
+                                !postMem.canKeepVozAndLlmCoResident(
+                                    llmChoice = activeLlm,
+                                    vozAlreadyLoaded = false,
+                                    llmAlreadyLoaded = true
+                                )
+                            ) {
+                                DebugLogManager.logInfo(
+                                    TAG,
+                                    "Unloading ${activeLlm.title} before reloading Cohere Transcribe 2 Nano after streaming session (sysAvail=${postMem.systemAvailMb}MB)"
+                                )
+                                closeGemmaLocked()
+                                System.gc()
+                            }
+                            ensureCohereTranscribeLocked(activeSettings)
                         } else if (!activeSettings.nemotronLiveModeEnabled &&
                             !activeSettings.parakeetUltraModeEnabled &&
+                            !activeSettings.cohereTranscribeModeEnabled &&
                             !activeSettings.isRemoteVozActive &&
                             voz == null &&
                             !postMem.isCriticalPressure
@@ -2727,6 +3118,8 @@ class SmartPipeline(
                                 nemotronRecognizer != null || (snap.isLocalLlmEnabled && gemmaProcessor != null)
                             snap.parakeetUltraModeEnabled ->
                                 parakeetUltraRecognizer != null || (snap.isLocalLlmEnabled && gemmaProcessor != null)
+                            snap.cohereTranscribeModeEnabled ->
+                                cohereTranscribeRecognizer != null || (snap.isLocalLlmEnabled && gemmaProcessor != null)
                             else ->
                                 snap.isRemoteVozActive || voz != null
                         }
@@ -2789,7 +3182,7 @@ class SmartPipeline(
                         closeEarLocked()
                     }
                     val memAfterAux = evaluateMemoryPressure()
-                    val primarySttLoaded = voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null
+                    val primarySttLoaded = voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null
                     if (primarySttLoaded &&
                         !memAfterAux.canKeepVozAndLlmCoResident(
                             llmChoice = selectedLlm,
@@ -2805,6 +3198,7 @@ class SmartPipeline(
                         closeVozLocked()
                         closeNemotronLocked()
                         closeParakeetUltraLocked()
+                        closeCohereTranscribeLocked()
                         System.gc()
                     }
                 }
@@ -2858,7 +3252,7 @@ class SmartPipeline(
                     val postMem = evaluateMemoryPressure()
                     val cannotKeepWithVoz = !postMem.canKeepVozAndLlmCoResident(
                         llmChoice = selectedLlm,
-                        vozAlreadyLoaded = voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null,
+                        vozAlreadyLoaded = voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null,
                         llmAlreadyLoaded = true
                     )
                     val minPostPassAvailMb = when (selectedLlm) {
@@ -2893,6 +3287,8 @@ class SmartPipeline(
                             nemotronRecognizer != null || (snap.isLocalLlmEnabled && gemmaProcessor != null)
                         snap.parakeetUltraModeEnabled ->
                             parakeetUltraRecognizer != null || (snap.isLocalLlmEnabled && gemmaProcessor != null)
+                        snap.cohereTranscribeModeEnabled ->
+                            cohereTranscribeRecognizer != null || (snap.isLocalLlmEnabled && gemmaProcessor != null)
                         else ->
                             snap.isRemoteVozActive || voz != null
                     }
@@ -2952,6 +3348,10 @@ class SmartPipeline(
                 }
                 model == DesertAntModel.PARAKEET_ULTRA && parakeetUltraRecognizer != null -> {
                     closeParakeetUltraLocked()
+                    closedAny = true
+                }
+                model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO && cohereTranscribeRecognizer != null -> {
+                    closeCohereTranscribeLocked()
                     closedAny = true
                 }
                 model.isLlmModel && gemmaProcessor != null && loadedLlmChoice?.desertAntModel == model -> {
@@ -3025,6 +3425,30 @@ class SmartPipeline(
     }
 
     /**
+     * Unloads Cohere Transcribe 2 Nano from RAM when the currently loaded variant
+     * matches [variant]. Returns `false` if an active dictation is currently using that variant.
+     */
+    suspend fun unloadCohereVariantForDeletion(variant: CohereTranscribeVariant): Boolean = withContext(Dispatchers.Default) {
+        pipelineMutex.withLock {
+            val matchesLoaded = loadedCohereVariant == variant
+            if ((isTranscribing || isRecordingActive || isNemotronSessionActive) && matchesLoaded) {
+                return@withLock false
+            }
+            if (cohereTranscribeRecognizer != null && matchesLoaded) {
+                closeCohereTranscribeLocked()
+                System.gc()
+                val snap = settings
+                updateStatusSnapshot(
+                    activeSettings = snap,
+                    phaseOverride = if (hasAnyLoadedModelLocked()) null else PipelinePhase.UNINITIALIZED,
+                    messageOverride = if (hasAnyLoadedModelLocked()) null else standbyStatusMessageLocked(snap)
+                )
+            }
+            true
+        }
+    }
+
+    /**
      * Asynchronous fire-and-forget wrapper around [evictAllModels] for UI actions.
      */
     fun evictAllModelsAsync(reason: String = "manual unload") {
@@ -3048,6 +3472,7 @@ class SmartPipeline(
                 val isReadyNow = when {
                     snap.nemotronLiveModeEnabled -> nemotronRecognizer != null
                     snap.parakeetUltraModeEnabled -> parakeetUltraRecognizer != null
+                    snap.cohereTranscribeModeEnabled -> cohereTranscribeRecognizer != null
                     else -> snap.isRemoteVozActive || voz != null
                 }
                 updateStatusSnapshot(
@@ -3080,11 +3505,13 @@ class SmartPipeline(
                         voz != null -> PipelinePhase.STANDBY_EVICTED
                         snap.nemotronLiveModeEnabled && nemotronRecognizer != null -> PipelinePhase.READY
                         snap.parakeetUltraModeEnabled && parakeetUltraRecognizer != null -> PipelinePhase.READY
+                        snap.cohereTranscribeModeEnabled && cohereTranscribeRecognizer != null -> PipelinePhase.READY
                         else -> PipelinePhase.UNINITIALIZED
                     },
                     messageOverride = when {
                         snap.nemotronLiveModeEnabled && nemotronRecognizer != null -> readyStatusMessageLocked(snap)
                         snap.parakeetUltraModeEnabled && parakeetUltraRecognizer != null -> readyStatusMessageLocked(snap)
+                        snap.cohereTranscribeModeEnabled && cohereTranscribeRecognizer != null -> readyStatusMessageLocked(snap)
                         voz != null -> "Voz loaded in RAM • Optional models on dynamic standby"
                         else -> standbyStatusMessageLocked(snap)
                     }
@@ -3131,6 +3558,7 @@ class SmartPipeline(
                             closeVozLocked()
                             closeNemotronLocked()
                             closeParakeetUltraLocked()
+                            closeCohereTranscribeLocked()
                         }
                         System.gc()
                         val snap = settings
@@ -3140,11 +3568,13 @@ class SmartPipeline(
                                 voz != null -> PipelinePhase.STANDBY_EVICTED
                                 snap.nemotronLiveModeEnabled && nemotronRecognizer != null -> PipelinePhase.READY
                                 snap.parakeetUltraModeEnabled && parakeetUltraRecognizer != null -> PipelinePhase.READY
+                                snap.cohereTranscribeModeEnabled && cohereTranscribeRecognizer != null -> PipelinePhase.READY
                                 else -> PipelinePhase.UNINITIALIZED
                             },
                             messageOverride = when {
                                 snap.nemotronLiveModeEnabled && nemotronRecognizer != null -> readyStatusMessageLocked(snap)
                                 snap.parakeetUltraModeEnabled && parakeetUltraRecognizer != null -> readyStatusMessageLocked(snap)
+                                snap.cohereTranscribeModeEnabled && cohereTranscribeRecognizer != null -> readyStatusMessageLocked(snap)
                                 voz != null -> "Voz loaded in RAM • Optional models on dynamic standby"
                                 else -> standbyStatusMessageLocked(snap)
                             }
@@ -3176,6 +3606,7 @@ class SmartPipeline(
             closeVozLocked()
             closeNemotronLocked()
             closeParakeetUltraLocked()
+            closeCohereTranscribeLocked()
             System.gc()
             val snap = settings
             updateStatusSnapshot(
@@ -3290,7 +3721,7 @@ class SmartPipeline(
 
     private fun areEnabledModelsReadyOrStandbyLocked(activeSettings: ModelSettings): Boolean {
         if (activeSettings.nemotronLiveModeEnabled) {
-            if (voz != null || ear != null || punctRestorer != null || parakeetUltraRecognizer != null) {
+            if (voz != null || ear != null || punctRestorer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null) {
                 return false
             }
             if (!activeSettings.isLocalLlmEnabled && gemmaProcessor != null) {
@@ -3310,7 +3741,7 @@ class SmartPipeline(
             return true
         }
         if (activeSettings.parakeetUltraModeEnabled) {
-            if (voz != null || ear != null || nemotronRecognizer != null) {
+            if (voz != null || ear != null || nemotronRecognizer != null || cohereTranscribeRecognizer != null) {
                 return false
             }
             if (!activeSettings.isLocalLlmEnabled && gemmaProcessor != null) {
@@ -3356,7 +3787,27 @@ class SmartPipeline(
             }
             return true
         }
-        if (nemotronRecognizer != null || parakeetUltraRecognizer != null) return false
+        if (activeSettings.cohereTranscribeModeEnabled) {
+            if (voz != null || ear != null || punctRestorer != null || nemotronRecognizer != null || parakeetUltraRecognizer != null) {
+                return false
+            }
+            if (!activeSettings.isLocalLlmEnabled && gemmaProcessor != null) {
+                return false
+            }
+            if (activeSettings.isLocalLlmEnabled && loadedLlmChoice != null && loadedLlmChoice != activeSettings.selectedLlmModel) {
+                return false
+            }
+            if (loadedCohereVariant != null && loadedCohereVariant != activeSettings.cohereTranscribeVariant) {
+                return false
+            }
+            if (DesertAntModelStorage.isCohereVariantDownloaded(appContext, activeSettings.cohereTranscribeVariant) &&
+                cohereTranscribeRecognizer == null
+            ) {
+                return false
+            }
+            return true
+        }
+        if (nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null) return false
         if (!activeSettings.isRemoteVozActive && voz == null) return false
         if (activeSettings.isRemoteVozActive && voz != null) return false
         if (!activeSettings.isLocalLlmEnabled && gemmaProcessor != null) return false
@@ -3405,6 +3856,9 @@ class SmartPipeline(
             ModelSettings.defaultPreferredLanguage()
         }
 
+        if (activeSettings.cohereTranscribeModeEnabled) {
+            return activeSettings.cohereLanguage
+        }
         if (activeSettings.parakeetUltraModeEnabled || !activeSettings.earEnabled) {
             return fallbackLanguage
         }
@@ -3523,6 +3977,12 @@ class SmartPipeline(
             return runParakeetWithRetryLocked(
                 samples = samples,
                 customVocabulary = customVocabulary,
+                activeSettings = activeSettings
+            )
+        }
+        if (activeSettings.cohereTranscribeModeEnabled) {
+            return runCohereTranscribeWithRetryLocked(
+                samples = samples,
                 activeSettings = activeSettings
             )
         }
@@ -3721,6 +4181,67 @@ class SmartPipeline(
         }
     }
 
+    private suspend fun runCohereTranscribeWithRetryLocked(
+        samples: FloatArray,
+        activeSettings: ModelSettings
+    ): Transcription {
+        val activeVariant = activeSettings.cohereTranscribeVariant
+        val languageArg = if (activeSettings.cohereAutoLanguage) null else activeSettings.cohereLanguage
+        val transcriptMode = activeSettings.cohereTranscriptMode
+        val firstRecognizer = if (cohereTranscribeRecognizer != null && loadedCohereVariant == activeVariant) {
+            cohereTranscribeRecognizer
+        } else {
+            ensureCohereTranscribeLocked(activeSettings)
+            cohereTranscribeRecognizer
+        } ?: throw IllegalStateException(
+            "Cohere Transcribe 2 Nano (${activeVariant.shortLabel}) could not be initialized" +
+                (lastCohereLoadError?.let { ": $it" } ?: ".")
+        )
+
+        return try {
+            firstRecognizer.transcribe(
+                samples = samples,
+                languageCode = languageArg,
+                mode = transcriptMode
+            )
+        } catch (firstError: Throwable) {
+            if (firstError is CancellationException) throw firstError
+            Log.w(
+                TAG,
+                "Cohere Transcribe 2 Nano (${activeVariant.shortLabel}) inference failed (${firstError.message}); freeing auxiliary RAM and retrying."
+            )
+            DebugLogManager.logWarn(
+                TAG,
+                "Cohere Transcribe 2 Nano (${activeVariant.shortLabel}) inference failed on first attempt; shedding sessions and retrying in safe memory mode",
+                firstError
+            )
+            closeEarLocked()
+            closePunctLocked()
+            closeGemmaLocked()
+            closeVozLocked()
+            closeNemotronLocked()
+            closeParakeetUltraLocked()
+            closeCohereTranscribeLocked()
+            System.gc()
+            System.runFinalization()
+
+            if (!ensureCohereTranscribeLocked(activeSettings, forceLowMemory = true)) {
+                val retryDetail = lastCohereLoadError?.let { " ($it)" } ?: ""
+                throw IllegalStateException(
+                    "Cohere Transcribe 2 Nano transcription failed after re-initialization$retryDetail: ${firstError.message}",
+                    firstError
+                )
+            }
+            val retryRecognizer = cohereTranscribeRecognizer
+                ?: throw IllegalStateException("Cohere Transcribe 2 Nano unavailable on retry.", firstError)
+            retryRecognizer.transcribe(
+                samples = samples,
+                languageCode = languageArg,
+                mode = transcriptMode
+            )
+        }
+    }
+
     private suspend fun ensureVozLocked(activeSettings: ModelSettings, warmUp: Boolean): Boolean {
         if (activeSettings.isRemoteVozActive) {
             if (voz != null) closeVozLocked()
@@ -3795,8 +4316,8 @@ class SmartPipeline(
             )
         }
 
-        // Ear (skip native load when Ear runs remotely via API or Parakeet Ultra auto-detects language natively)
-        if (activeSettings.isRemoteEarActive || activeSettings.parakeetUltraModeEnabled) {
+        // Ear (skip native load when Ear runs remotely via API or Parakeet Ultra / Cohere handle language natively)
+        if (activeSettings.isRemoteEarActive || activeSettings.parakeetUltraModeEnabled || activeSettings.cohereTranscribeModeEnabled) {
             if (ear != null) closeEarLocked()
         } else if (activeSettings.earEnabled && DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)) {
             if (ear == null && !mem.isCriticalPressure) {
@@ -3913,7 +4434,7 @@ class SmartPipeline(
             val llmMem = evaluateMemoryPressure()
             val canKeepCoResident = llmMem.canKeepVozAndLlmCoResident(
                 llmChoice = selectedLlm,
-                vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null,
+                vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null,
                 llmAlreadyLoaded = gemmaProcessor != null
             )
             if (gemmaProcessor == null && preloadLlmIfCoResident && canKeepCoResident) {
@@ -4300,7 +4821,7 @@ class SmartPipeline(
                 closeEarLocked()
             }
             val memAfterAux = evaluateMemoryPressure()
-            val primarySttLoaded = voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null
+            val primarySttLoaded = voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null
             if (primarySttLoaded &&
                 !memAfterAux.canKeepVozAndLlmCoResident(
                     llmChoice = selectedLlm,
@@ -4320,6 +4841,7 @@ class SmartPipeline(
                 closeVozLocked()
                 closeNemotronLocked()
                 closeParakeetUltraLocked()
+                closeCohereTranscribeLocked()
                 System.gc()
             }
         }
@@ -4411,7 +4933,7 @@ class SmartPipeline(
             val postGemmaMem = evaluateMemoryPressure()
             val cannotKeepAlongsideVoz = !postGemmaMem.canKeepVozAndLlmCoResident(
                 llmChoice = selectedLlm,
-                vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null,
+                vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null,
                 llmAlreadyLoaded = true
             )
             val minPostPassAvailMb = when (selectedLlm) {
@@ -4459,6 +4981,14 @@ class SmartPipeline(
             }
             return count
         }
+        if (activeSettings.cohereTranscribeModeEnabled) {
+            var count = 0
+            if (cohereTranscribeRecognizer != null && loadedCohereVariant == activeSettings.cohereTranscribeVariant) count++
+            if (activeSettings.isLocalLlmEnabled && gemmaProcessor != null && loadedLlmChoice == activeSettings.selectedLlmModel) {
+                count++
+            }
+            return count
+        }
         var count = 0
         if (!activeSettings.isRemoteVozActive && voz != null) count++
         if (activeSettings.earEnabled && !activeSettings.isRemoteEarActive && ear != null) count++
@@ -4497,6 +5027,19 @@ class SmartPipeline(
                     "Parakeet Ultra ($variantLabel) + ${activeSettings.selectedPunctModel.shortLabel} ($loadedCount/$enabledCount ready)"
                 else ->
                     "Parakeet Ultra ($variantLabel • $backend) ready"
+            }
+        }
+        if (activeSettings.cohereTranscribeModeEnabled) {
+            val variantLabel = activeSettings.cohereTranscribeVariant.shortLabel
+            val enabledCount = activeSettings.enabledModels().size
+            val loadedCount = countLoadedModelsLocked(activeSettings)
+            return when {
+                activeSettings.isOpenAiApiEnabled ->
+                    "Cohere Transcribe 2 ($variantLabel) + API (${activeSettings.openAiModel.trim()}) ready"
+                activeSettings.isLocalLlmEnabled ->
+                    "Cohere Transcribe 2 ($variantLabel) + ${activeSettings.selectedLlmModel.title} ($loadedCount/$enabledCount ready)"
+                else ->
+                    "Cohere Transcribe 2 Nano ($variantLabel • CPU) ready"
             }
         }
         val enabledLocalCount = activeSettings.enabledModels().size
@@ -4616,8 +5159,50 @@ class SmartPipeline(
             }
             return result
         }
+        if (activeSettings.cohereTranscribeModeEnabled) {
+            for (model in DesertAntModel.entries) {
+                when {
+                    model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> {
+                        val downloaded = try {
+                            DesertAntModelStorage.isCohereVariantDownloaded(appContext, activeSettings.cohereTranscribeVariant)
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        result[model] = when {
+                            !downloaded -> ModelLoadState.NOT_DOWNLOADED
+                            activeStageModel == model -> ModelLoadState.ACTIVE
+                            loadingModel == model -> ModelLoadState.LOADING
+                            cohereTranscribeRecognizer != null && loadedCohereVariant == activeSettings.cohereTranscribeVariant -> ModelLoadState.LOADED
+                            else -> ModelLoadState.STANDBY
+                        }
+                    }
+                    model.isLlmModel && activeSettings.isLocalLlmEnabled && activeSettings.selectedLlmModel.desertAntModel == model -> {
+                        val downloaded = try {
+                            DesertAntModelStorage.isModelDownloaded(appContext, model)
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        val loaded = gemmaProcessor != null && loadedLlmChoice?.desertAntModel == model
+                        result[model] = when {
+                            !downloaded -> ModelLoadState.NOT_DOWNLOADED
+                            activeStageModel == model -> ModelLoadState.ACTIVE
+                            loadingModel == model -> ModelLoadState.LOADING
+                            loaded -> ModelLoadState.LOADED
+                            else -> ModelLoadState.STANDBY
+                        }
+                    }
+                    else -> {
+                        result[model] = ModelLoadState.DISABLED
+                    }
+                }
+            }
+            return result
+        }
         for (model in DesertAntModel.entries) {
-            if (model == DesertAntModel.NEMOTRON_3_5_INT8 || model == DesertAntModel.PARAKEET_ULTRA) {
+            if (model == DesertAntModel.NEMOTRON_3_5_INT8 ||
+                model == DesertAntModel.PARAKEET_ULTRA ||
+                model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO
+            ) {
                 result[model] = ModelLoadState.DISABLED
                 continue
             }
@@ -4708,7 +5293,8 @@ class SmartPipeline(
             punctRestorer != null ||
             gemmaProcessor != null ||
             nemotronRecognizer != null ||
-            parakeetUltraRecognizer != null
+            parakeetUltraRecognizer != null ||
+            cohereTranscribeRecognizer != null
     }
 
     private fun standbyStatusMessageLocked(activeSettings: ModelSettings): String {
@@ -4736,6 +5322,19 @@ class SmartPipeline(
                 "Parakeet $variantLabel not downloaded"
             } else {
                 "0 MB in RAM · Parakeet $variantLabel"
+            }
+        }
+        if (activeSettings.cohereTranscribeModeEnabled) {
+            val variantLabel = activeSettings.cohereTranscribeVariant.shortLabel
+            val downloaded = try {
+                DesertAntModelStorage.isCohereVariantDownloaded(appContext, activeSettings.cohereTranscribeVariant)
+            } catch (_: Throwable) {
+                false
+            }
+            return if (!downloaded) {
+                "Cohere $variantLabel not downloaded"
+            } else {
+                "0 MB in RAM · Cohere $variantLabel"
             }
         }
         if (activeSettings.isRemoteVozActive) {
@@ -4771,6 +5370,7 @@ class SmartPipeline(
         closeVozLocked()
         closeNemotronLocked()
         closeParakeetUltraLocked()
+        closeCohereTranscribeLocked()
         System.gc()
         updateStatusSnapshot(
             activeSettings = activeSettings,
@@ -4791,15 +5391,20 @@ class SmartPipeline(
         val hasParakeetError = activeSettings.parakeetUltraModeEnabled &&
             parakeetUltraRecognizer == null &&
             !lastParakeetLoadError.isNullOrBlank()
+        val hasCohereError = activeSettings.cohereTranscribeModeEnabled &&
+            cohereTranscribeRecognizer == null &&
+            !lastCohereLoadError.isNullOrBlank()
         val resolvedPhase = phaseOverride ?: when {
             isTranscribing || isNemotronSessionActive -> PipelinePhase.TRANSCRIBING
             anyLoaded -> PipelinePhase.READY
-            hasParakeetError -> PipelinePhase.ERROR
+            hasParakeetError || hasCohereError -> PipelinePhase.ERROR
             else -> PipelinePhase.UNINITIALIZED
         }
         val resolvedMsg = messageOverride ?: when {
             hasParakeetError ->
                 "Parakeet Ultra (${activeSettings.parakeetUltraVariant.shortLabel}) failed: $lastParakeetLoadError"
+            hasCohereError ->
+                "Cohere Transcribe 2 Nano (${activeSettings.cohereTranscribeVariant.shortLabel}) failed: $lastCohereLoadError"
             !anyLoaded && !isTranscribing && !isNemotronSessionActive ->
                 standbyStatusMessageLocked(activeSettings)
             else -> _pipelineStatus.value.statusMessage
@@ -4998,6 +5603,65 @@ class SmartPipeline(
         loadedParakeetAccelerator = null
         if (clearLastError) {
             lastParakeetLoadError = null
+        }
+        if (instance != null) {
+            try {
+                instance.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun ensureCohereTranscribeLocked(
+        activeSettings: ModelSettings,
+        forceLowMemory: Boolean = false
+    ): Boolean {
+        val targetVariant = activeSettings.cohereTranscribeVariant
+        val current = cohereTranscribeRecognizer
+        if (current != null && loadedCohereVariant == targetVariant) {
+            lastCohereLoadError = null
+            return true
+        }
+        if (current != null) {
+            closeCohereTranscribeLocked()
+        }
+        if (!DesertAntModelStorage.isCohereVariantDownloaded(appContext, targetVariant)) {
+            lastCohereLoadError = null
+            return false
+        }
+        return try {
+            val mem = evaluateMemoryPressure()
+            val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+            val created = CohereTranscribeRecognizer(
+                modelDir = modelDir,
+                variant = targetVariant,
+                lowMemoryPressure = forceLowMemory || mem.isAnyMemoryTight
+            )
+            cohereTranscribeRecognizer = created
+            loadedCohereVariant = targetVariant
+            lastCohereLoadError = null
+            DebugLogManager.logInfo(
+                TAG,
+                "Loaded Cohere Transcribe 2 Nano (${targetVariant.shortLabel}) [${created.activeBackendSummary}]",
+                includeMemory = true
+            )
+            true
+        } catch (t: Throwable) {
+            val errSummary = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+            lastCohereLoadError = errSummary
+            Log.e(TAG, "Failed to load Cohere Transcribe 2 Nano (${targetVariant.shortLabel}): $errSummary", t)
+            DebugLogManager.logError(TAG, "Failed to load Cohere Transcribe 2 Nano (${targetVariant.shortLabel})", t)
+            closeCohereTranscribeLocked(clearLastError = false)
+            false
+        }
+    }
+
+    private fun closeCohereTranscribeLocked(clearLastError: Boolean = true) {
+        val instance = cohereTranscribeRecognizer
+        cohereTranscribeRecognizer = null
+        loadedCohereVariant = null
+        if (clearLastError) {
+            lastCohereLoadError = null
         }
         if (instance != null) {
             try {

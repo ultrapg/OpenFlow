@@ -817,6 +817,22 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                     }
                     return@launch
                 }
+                if (activeSettings.cohereTranscribeModeEnabled) {
+                    val cohereDownloaded = DesertAntModelStorage.isCohereVariantDownloaded(
+                        this@FloatingBubbleService,
+                        activeSettings.cohereTranscribeVariant
+                    )
+                    if (!cohereDownloaded) {
+                        withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(
+                                this@FloatingBubbleService,
+                                "Please download Cohere Transcribe 2 Nano (${activeSettings.cohereTranscribeVariant.shortLabel}) in OpenFlow Settings first.",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                    return@launch
+                }
                 val vozDownloaded = DesertAntModelStorage.isModelDownloaded(
                     this@FloatingBubbleService,
                     DesertAntModel.VOZ
@@ -1226,6 +1242,34 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                             }
                                             return@launch
                                         }
+                                    } else if (activeModelSettings.cohereTranscribeModeEnabled) {
+                                        val isDownloaded = withContext(Dispatchers.IO) {
+                                            DesertAntModelStorage.isCohereVariantDownloaded(
+                                                this@FloatingBubbleService,
+                                                activeModelSettings.cohereTranscribeVariant
+                                            )
+                                        }
+                                        if (!isDownloaded) {
+                                            if (recordingCycleId.get() == cycleId) {
+                                                smartPipeline.onRecordingStopped()
+                                                session?.cancel()
+                                                if (streamingSession === session) streamingSession = null
+                                                processingProgress.value = ""
+                                                processingProgressState.value = ProcessingProgress.EMPTY
+                                                bubbleState.value = OverlayBubbleState.IDLE
+                                                releaseDictationWakeLock()
+                                                syncBubbleVisibility()
+                                                syncScreenKeepAwakeState()
+                                            }
+                                            withContext(Dispatchers.Main) {
+                                                android.widget.Toast.makeText(
+                                                    this@FloatingBubbleService,
+                                                    "Please download Cohere Transcribe 2 Nano (${activeModelSettings.cohereTranscribeVariant.shortLabel}) in OpenFlow Settings first.",
+                                                    android.widget.Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                            return@launch
+                                        }
                                     }
                                     val started = audioController.startRecording(serviceScope)
                                     if (!started) {
@@ -1309,10 +1353,10 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                 }
                             } else {
                                 val activeSnap = smartPipeline.currentSettings()
-                                val sttReady = if (activeSnap.parakeetUltraModeEnabled) {
-                                    smartPipeline.isParakeetUltraReady
-                                } else {
-                                    activeSnap.isRemoteVozActive || smartPipeline.isVozReady
+                                val sttReady = when {
+                                    activeSnap.parakeetUltraModeEnabled -> smartPipeline.isParakeetUltraReady
+                                    activeSnap.cohereTranscribeModeEnabled -> smartPipeline.isCohereTranscribeReady
+                                    else -> activeSnap.isRemoteVozActive || smartPipeline.isVozReady
                                 }
                                 if (sttReady) {
                                     processingProgress.value = "Transcribing"
@@ -1321,10 +1365,10 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                         stage = ProcessingStageKind.TRANSCRIBING
                                     )
                                 } else {
-                                    val loadLabel = if (activeSnap.parakeetUltraModeEnabled) {
-                                        "Loading Parakeet"
-                                    } else {
-                                        "Loading Voz"
+                                    val loadLabel = when {
+                                        activeSnap.parakeetUltraModeEnabled -> "Loading Parakeet"
+                                        activeSnap.cohereTranscribeModeEnabled -> "Loading Transcribe 2"
+                                        else -> "Loading Voz"
                                     }
                                     processingProgress.value = loadLabel
                                     processingProgressState.value = ProcessingProgress(
@@ -1595,10 +1639,10 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
             try {
                 if (processingProgress.value.isEmpty() && processingProgressState.value.label.isEmpty()) {
                     val activeSnap = smartPipeline.currentSettings()
-                    val sttReady = if (activeSnap.parakeetUltraModeEnabled) {
-                        smartPipeline.isParakeetUltraReady
-                    } else {
-                        activeSnap.isRemoteVozActive || smartPipeline.isVozReady
+                    val sttReady = when {
+                        activeSnap.parakeetUltraModeEnabled -> smartPipeline.isParakeetUltraReady
+                        activeSnap.cohereTranscribeModeEnabled -> smartPipeline.isCohereTranscribeReady
+                        else -> activeSnap.isRemoteVozActive || smartPipeline.isVozReady
                     }
                     if (sttReady) {
                         processingProgress.value = "Transcribing"
@@ -1607,10 +1651,10 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                             stage = ProcessingStageKind.TRANSCRIBING
                         )
                     } else {
-                        val loadLabel = if (activeSnap.parakeetUltraModeEnabled) {
-                            "Loading Parakeet"
-                        } else {
-                            "Loading Voz"
+                        val loadLabel = when {
+                            activeSnap.parakeetUltraModeEnabled -> "Loading Parakeet"
+                            activeSnap.cohereTranscribeModeEnabled -> "Loading Transcribe 2"
+                            else -> "Loading Voz"
                         }
                         processingProgress.value = loadLabel
                         processingProgressState.value = ProcessingProgress(
@@ -1676,10 +1720,13 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                 }
 
                 val modelId = buildString {
-                    if (activeModelSettings.parakeetUltraModeEnabled) {
-                        append("parakeet-ultra-${activeModelSettings.parakeetUltraVariant.id}")
-                    } else {
-                        append("desert-ant-voz-4.0.0")
+                    when {
+                        activeModelSettings.parakeetUltraModeEnabled ->
+                            append("parakeet-ultra-${activeModelSettings.parakeetUltraVariant.id}")
+                        activeModelSettings.cohereTranscribeModeEnabled ->
+                            append("Cohere Transcribe 2 Nano (${activeModelSettings.cohereTranscribeVariant.shortLabel})")
+                        else ->
+                            append("desert-ant-voz-4.0.0")
                     }
                     if (activeModelSettings.isPunctEffectivelyActive) {
                         append("+${activeModelSettings.selectedPunctModel.id}")

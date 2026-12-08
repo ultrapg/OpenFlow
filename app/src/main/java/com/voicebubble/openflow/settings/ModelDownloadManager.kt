@@ -96,7 +96,9 @@ data class DownloadSessionState(
     val activeNemotronChunkSize: NemotronChunkSize? = null,
     val pendingNemotronChunkSize: NemotronChunkSize? = null,
     val activeParakeetVariant: ParakeetUltraVariant? = null,
-    val pendingParakeetVariant: ParakeetUltraVariant? = null
+    val pendingParakeetVariant: ParakeetUltraVariant? = null,
+    val activeCohereVariant: CohereTranscribeVariant? = null,
+    val pendingCohereVariant: CohereTranscribeVariant? = null
 ) {
     val modelProgress: Float
         get() = if (modelTotalBytes > 0L) {
@@ -396,6 +398,136 @@ object ModelDownloadManager {
         return artifactsForParakeetUltra(variant, aotSoc).sumOf { it.sizeBytes }
     }
 
+    private val COHERE_TOKENIZER_ARTIFACT = ModelFileArtifact(
+        relativePath = "tokenizer.json",
+        sizeBytes = 1_816_684L,
+        sha256 = "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/tokenizer.json"
+    )
+    private val COHERE_INT8_ENCODER_GRAPH = ModelFileArtifact(
+        relativePath = "encoder_model_int8.onnx",
+        sizeBytes = 1_653_432L,
+        sha256 = "b9759b08bc4b4a1d330802d99f7447ba1d993cefa83fbbfc3d901f53c789b965",
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/encoder_model_int8.onnx"
+    )
+    private val COHERE_INT8_ENCODER_DATA = ModelFileArtifact(
+        relativePath = "encoder_model_int8.onnx_data",
+        sizeBytes = 496_539_648L,
+        sha256 = "058aae3ee693e8ad2bcf0bd30bc1cb2310c47517ca9377229ce1675641b3657f",
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/encoder_model_int8.onnx_data"
+    )
+    private val COHERE_INT8_DECODER_GRAPH = ModelFileArtifact(
+        relativePath = "decoder_model_merged_int8.onnx",
+        sizeBytes = 236_510L,
+        sha256 = "a21fae3aa729aa88b70c08ff5542fdd88a033f7f88f78b1ccfd6646b959a49e7",
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/decoder_model_merged_int8.onnx"
+    )
+    private val COHERE_INT8_DECODER_DATA = ModelFileArtifact(
+        relativePath = "decoder_model_merged_int8.onnx_data",
+        sizeBytes = 142_659_584L,
+        sha256 = "71b41f9a8fc277cb8a7b84960341ade869e37b64f9707d37a914aab3163d3ae6",
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/decoder_model_merged_int8.onnx_data"
+    )
+    private val COHERE_W4A8_ENCODER_GRAPH = ModelFileArtifact(
+        relativePath = "encoder/model.onnx",
+        sizeBytes = 525_638L,
+        sha256 = "843be8dcae072d316b6f6bbe3fe2f11ecf5c61db4d467d23479d3a155478d364",
+        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/main/encoder/model.onnx"
+    )
+    private val COHERE_W4A8_ENCODER_DATA = ModelFileArtifact(
+        relativePath = "encoder/model.onnx.data",
+        sizeBytes = 369_399_808L,
+        sha256 = "8447360f0ff3d0996b83f4864ff0e4a01649c5e06225a7fa4a8b222d72f22870",
+        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/main/encoder/model.onnx.data"
+    )
+    private val COHERE_W4A8_CACHE_GRAPH = ModelFileArtifact(
+        relativePath = "cache_init/model.onnx",
+        sizeBytes = 13_286L,
+        sha256 = "32736cb129c7929aa5b2e37ae864981eff86832c7e66c1f39ed1c873d48e0f15",
+        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/main/cache_init/model.onnx"
+    )
+    private val COHERE_W4A8_CACHE_DATA = ModelFileArtifact(
+        relativePath = "cache_init/model.onnx.data",
+        sizeBytes = 5_734_400L,
+        sha256 = "d9b3bc0ec71c2166733d0c6bf0bd11cdbf305ea2d50c0f1c997e2ae6b8d1a438",
+        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/main/cache_init/model.onnx.data"
+    )
+    private val COHERE_W4A8_DECODER_GRAPH = ModelFileArtifact(
+        relativePath = "decoder/model.onnx",
+        sizeBytes = 81_613L,
+        sha256 = "217598cecc5bd27cfea934d73c6985d8e603d95500629db2e4116bbcd30f8ca4",
+        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/main/decoder/model.onnx"
+    )
+    private val COHERE_W4A8_DECODER_DATA = ModelFileArtifact(
+        relativePath = "decoder/model.onnx.data",
+        sizeBytes = 103_862_272L,
+        sha256 = "d920308c540eda9bbd5b704ceb0abfc4bc89c8621c86903418baf24c3a786369",
+        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/main/decoder/model.onnx.data"
+    )
+    private val COHERE_W4A8_FRONTEND = ModelFileArtifact(
+        relativePath = "frontend.f32",
+        sizeBytes = 133_184L,
+        sha256 = "9146ac7cbdcc9daa9d28e4ef7ee9959b44a6990a30e8af2698ead4ab49176f9f",
+        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/main/frontend.f32"
+    )
+    private val COHERE_FP16_ENCODER_GRAPH = ModelFileArtifact(
+        relativePath = "encoder_model_fp16.onnx",
+        sizeBytes = 959_736L,
+        sha256 = "b2ea3019521d6f700d7ef1365d6962e097a1ae84bd0d6a77a1847efd63167168",
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/encoder_model_fp16.onnx"
+    )
+    private val COHERE_FP16_ENCODER_DATA = ModelFileArtifact(
+        relativePath = "encoder_model_fp16.onnx_data",
+        sizeBytes = 733_889_024L,
+        sha256 = "86f4cf1b42cc3f48e15e2222b2970386d4e6a4709f890c75843196951add1d65",
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/encoder_model_fp16.onnx_data"
+    )
+    private val COHERE_FP16_DECODER_GRAPH = ModelFileArtifact(
+        relativePath = "decoder_model_merged_fp16.onnx",
+        sizeBytes = 139_239L,
+        sha256 = "98c1abff815b8a6084a89d6d5101e496f3df136dc3403b6e2935aa6be72b4822",
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/decoder_model_merged_fp16.onnx"
+    )
+    private val COHERE_FP16_DECODER_DATA = ModelFileArtifact(
+        relativePath = "decoder_model_merged_fp16.onnx_data",
+        sizeBytes = 369_152_000L,
+        sha256 = "20f1f5dbfc215309aa828423591c9ee5c25bde79bcc75982d65c581af9b4de35",
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/decoder_model_merged_fp16.onnx_data"
+    )
+
+    fun artifactsForCohereTranscribe(variant: CohereTranscribeVariant): List<ModelFileArtifact> {
+        return when (variant) {
+            CohereTranscribeVariant.ONNX_INT8 -> listOf(
+                COHERE_INT8_ENCODER_GRAPH,
+                COHERE_INT8_ENCODER_DATA,
+                COHERE_INT8_DECODER_GRAPH,
+                COHERE_INT8_DECODER_DATA,
+                COHERE_TOKENIZER_ARTIFACT
+            )
+            CohereTranscribeVariant.ONNX_W4A8 -> listOf(
+                COHERE_W4A8_ENCODER_GRAPH,
+                COHERE_W4A8_ENCODER_DATA,
+                COHERE_W4A8_CACHE_GRAPH,
+                COHERE_W4A8_CACHE_DATA,
+                COHERE_W4A8_DECODER_GRAPH,
+                COHERE_W4A8_DECODER_DATA,
+                COHERE_W4A8_FRONTEND,
+                COHERE_TOKENIZER_ARTIFACT
+            )
+            CohereTranscribeVariant.ONNX_FP16 -> listOf(
+                COHERE_FP16_ENCODER_GRAPH,
+                COHERE_FP16_ENCODER_DATA,
+                COHERE_FP16_DECODER_GRAPH,
+                COHERE_FP16_DECODER_DATA,
+                COHERE_TOKENIZER_ARTIFACT
+            )
+        }
+    }
+
+    fun cohereTranscribeTotalBytes(variant: CohereTranscribeVariant): Long {
+        return artifactsForCohereTranscribe(variant).sumOf { it.sizeBytes }
+    }
+
     val MODEL_SPECS: Map<DesertAntModel, Pair<String, List<ModelFileArtifact>>> = mapOf(
         DesertAntModel.EAR to (
             "v0.2.0" to listOf(
@@ -522,6 +654,9 @@ object ModelDownloadManager {
             ),
         DesertAntModel.PARAKEET_ULTRA to (
             "v1.0.0" to artifactsForParakeetUltra(ParakeetUltraVariant.LITERT_FP16, aotSoc = null)
+            ),
+        DesertAntModel.COHERE_TRANSCRIBE_2_NANO to (
+            "v1.0.0" to artifactsForCohereTranscribe(CohereTranscribeVariant.ONNX_INT8)
             )
     )
 
@@ -543,7 +678,8 @@ object ModelDownloadManager {
         context: Context,
         model: DesertAntModel,
         nemotronChunkOverride: NemotronChunkSize? = null,
-        parakeetVariantOverride: ParakeetUltraVariant? = null
+        parakeetVariantOverride: ParakeetUltraVariant? = null,
+        cohereVariantOverride: CohereTranscribeVariant? = null
     ): Pair<String, List<ModelFileArtifact>>? {
         if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
             val chunkSize = nemotronChunkOverride
@@ -556,6 +692,12 @@ object ModelDownloadManager {
                 ?: synchronized(queueLock) { targetParakeetVariant }
                 ?: ModelSettings.load(context).parakeetUltraVariant
             return DesertAntModelStorage.modelRevision(model) to artifactsForParakeetUltra(variant)
+        }
+        if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) {
+            val variant = cohereVariantOverride
+                ?: synchronized(queueLock) { targetCohereVariant }
+                ?: ModelSettings.load(context).cohereTranscribeVariant
+            return DesertAntModelStorage.modelRevision(model) to artifactsForCohereTranscribe(variant)
         }
         return MODEL_SPECS[model]
     }
@@ -572,6 +714,11 @@ object ModelDownloadManager {
                     ?: ModelSettings.load(context).parakeetUltraVariant
                 DesertAntModelStorage.isParakeetVariantVerified(context, variant)
             }
+            DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> {
+                val variant = synchronized(queueLock) { targetCohereVariant }
+                    ?: ModelSettings.load(context).cohereTranscribeVariant
+                DesertAntModelStorage.isCohereVariantVerified(context, variant)
+            }
             else -> DesertAntModelStorage.isModelVerified(context, model)
         }
     }
@@ -587,6 +734,11 @@ object ModelDownloadManager {
                 val variant = synchronized(queueLock) { targetParakeetVariant }
                     ?: ModelSettings.load(context).parakeetUltraVariant
                 DesertAntModelStorage.isParakeetVariantDownloaded(context, variant)
+            }
+            DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> {
+                val variant = synchronized(queueLock) { targetCohereVariant }
+                    ?: ModelSettings.load(context).cohereTranscribeVariant
+                DesertAntModelStorage.isCohereVariantDownloaded(context, variant)
             }
             else -> DesertAntModelStorage.isModelDownloaded(context, model)
         }
@@ -619,6 +771,7 @@ object ModelDownloadManager {
     private val completionCallbacks = mutableListOf<() -> Unit>()
     private var targetNemotronChunkSize: NemotronChunkSize? = null
     private var targetParakeetVariant: ParakeetUltraVariant? = null
+    private var targetCohereVariant: CohereTranscribeVariant? = null
     @Volatile
     private var replacingSubvariantJob: Boolean = false
 
@@ -633,6 +786,8 @@ object ModelDownloadManager {
                 targetNemotronChunkSize = null
             } else if (model == DesertAntModel.PARAKEET_ULTRA) {
                 targetParakeetVariant = null
+            } else if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) {
+                targetCohereVariant = null
             }
             pendingAutoEnable.toSet()
         }
@@ -640,7 +795,8 @@ object ModelDownloadManager {
             copy(
                 pendingAutoEnableModels = snapshotPending,
                 pendingNemotronChunkSize = if (model == DesertAntModel.NEMOTRON_3_5_INT8) null else pendingNemotronChunkSize,
-                pendingParakeetVariant = if (model == DesertAntModel.PARAKEET_ULTRA) null else pendingParakeetVariant
+                pendingParakeetVariant = if (model == DesertAntModel.PARAKEET_ULTRA) null else pendingParakeetVariant,
+                pendingCohereVariant = if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) null else pendingCohereVariant
             )
         }
     }
@@ -680,6 +836,11 @@ object ModelDownloadManager {
             val variant = if (model == DesertAntModel.PARAKEET_ULTRA) targetParakeetVariant else null
             Triple(enable, chunk, variant)
         }
+        val cohereVariant = if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) {
+            synchronized(queueLock) { targetCohereVariant }
+        } else {
+            null
+        }
         if (shouldEnable && isModelDownloadedForQueue(context, model)) {
             val current = ModelSettings.load(context)
             val updated = when {
@@ -691,12 +852,20 @@ object ModelDownloadManager {
                 model == DesertAntModel.NEMOTRON_3_5_INT8 -> current.copy(
                     nemotronLiveModeEnabled = true,
                     parakeetUltraModeEnabled = false,
+                    cohereTranscribeModeEnabled = false,
                     nemotronChunkSize = nemotronChunk ?: current.nemotronChunkSize
                 )
                 model == DesertAntModel.PARAKEET_ULTRA -> current.copy(
                     parakeetUltraModeEnabled = true,
                     nemotronLiveModeEnabled = false,
+                    cohereTranscribeModeEnabled = false,
                     parakeetUltraVariant = parakeetVariant ?: current.parakeetUltraVariant
+                )
+                model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> current.copy(
+                    cohereTranscribeModeEnabled = true,
+                    nemotronLiveModeEnabled = false,
+                    parakeetUltraModeEnabled = false,
+                    cohereTranscribeVariant = cohereVariant ?: current.cohereTranscribeVariant
                 )
                 model.isLlmModel -> {
                     val llmChoice = LlmModelChoice.fromDesertAntModel(model) ?: current.selectedLlmModel
@@ -722,6 +891,8 @@ object ModelDownloadManager {
                 targetNemotronChunkSize = null
             } else if (model == DesertAntModel.PARAKEET_ULTRA) {
                 targetParakeetVariant = null
+            } else if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) {
+                targetCohereVariant = null
             }
             Triple(
                 pendingAutoEnable.toSet(),
@@ -729,11 +900,15 @@ object ModelDownloadManager {
                 if (DesertAntModel.PARAKEET_ULTRA in pendingAutoEnable) targetParakeetVariant else null
             )
         }
+        val remainingCohereVariant = synchronized(queueLock) {
+            if (DesertAntModel.COHERE_TRANSCRIBE_2_NANO in pendingAutoEnable) targetCohereVariant else null
+        }
         updateState {
             copy(
                 pendingAutoEnableModels = remainingPending,
                 pendingNemotronChunkSize = remainingNemotronChunk,
-                pendingParakeetVariant = remainingParakeetVariant
+                pendingParakeetVariant = remainingParakeetVariant,
+                pendingCohereVariant = remainingCohereVariant
             )
         }
     }
@@ -809,6 +984,41 @@ object ModelDownloadManager {
     }
 
     /**
+     * Starts or resumes downloading a specific ONNX quantization [variant] of Cohere Transcribe 2 Nano,
+     * skipping already-verified files cleanly.
+     */
+    @Synchronized
+    fun startCohereTranscribeVariantQueue(
+        context: Context,
+        variant: CohereTranscribeVariant,
+        autoEnableOnComplete: Boolean = true,
+        onAllCompleted: (() -> Unit)? = null
+    ) {
+        val previousVariant = synchronized(queueLock) { targetCohereVariant }
+        val isSwitchingActiveVariant = (_sessionState.value.isRunning || _sessionState.value.isPaused) &&
+            _sessionState.value.activeModel == DesertAntModel.COHERE_TRANSCRIBE_2_NANO &&
+            previousVariant != null &&
+            previousVariant != variant
+        var jobToCancel: Job? = null
+        if (isSwitchingActiveVariant) {
+            replacingSubvariantJob = true
+            jobToCancel = activeJob
+            activeJob = null
+        }
+        synchronized(queueLock) {
+            targetCohereVariant = variant
+        }
+        startQueueInternal(
+            context = context,
+            models = listOf(DesertAntModel.COHERE_TRANSCRIBE_2_NANO),
+            autoEnableOnComplete = autoEnableOnComplete,
+            onAllCompleted = onAllCompleted,
+            replacedJob = jobToCancel,
+            forcedCohereVariant = variant
+        )
+    }
+
+    /**
      * Starts or resumes a background download queue for [models].
      * If a download queue is already running, any newly requested models and completion callbacks
      * are appended to the live queue without dropping existing callbacks or auto-enable states.
@@ -827,7 +1037,8 @@ object ModelDownloadManager {
             onAllCompleted = onAllCompleted,
             replacedJob = null,
             forcedNemotronChunk = null,
-            forcedParakeetVariant = null
+            forcedParakeetVariant = null,
+            forcedCohereVariant = null
         )
     }
 
@@ -839,7 +1050,8 @@ object ModelDownloadManager {
         onAllCompleted: (() -> Unit)?,
         replacedJob: Job?,
         forcedNemotronChunk: NemotronChunkSize? = null,
-        forcedParakeetVariant: ParakeetUltraVariant? = null
+        forcedParakeetVariant: ParakeetUltraVariant? = null,
+        forcedCohereVariant: CohereTranscribeVariant? = null
     ) {
         val appContext = context.applicationContext
         val requested = models.distinct()
@@ -855,6 +1067,11 @@ object ModelDownloadManager {
                 targetParakeetVariant = forcedParakeetVariant
             } else if (DesertAntModel.PARAKEET_ULTRA in requested && targetParakeetVariant == null) {
                 targetParakeetVariant = ModelSettings.load(appContext).parakeetUltraVariant
+            }
+            if (forcedCohereVariant != null) {
+                targetCohereVariant = forcedCohereVariant
+            } else if (DesertAntModel.COHERE_TRANSCRIBE_2_NANO in requested && targetCohereVariant == null) {
+                targetCohereVariant = ModelSettings.load(appContext).cohereTranscribeVariant
             }
             if (autoEnableOnComplete) {
                 for (m in requested) {
@@ -888,6 +1105,7 @@ object ModelDownloadManager {
                 val newDoneBytes = computeQueueDownloadedBytes(appContext, snapshotQueue)
                 val activeChunkSnap = targetNemotronChunkSize
                 val activeParakeetSnap = targetParakeetVariant
+                val activeCohereSnap = targetCohereVariant
                 updateState {
                     copy(
                         totalModelsInQueue = snapshotQueue.size,
@@ -898,7 +1116,9 @@ object ModelDownloadManager {
                         activeNemotronChunkSize = if (DesertAntModel.NEMOTRON_3_5_INT8 in snapshotQueue) activeChunkSnap else activeNemotronChunkSize,
                         pendingNemotronChunkSize = if (DesertAntModel.NEMOTRON_3_5_INT8 in snapshotPending) activeChunkSnap else pendingNemotronChunkSize,
                         activeParakeetVariant = if (DesertAntModel.PARAKEET_ULTRA in snapshotQueue) activeParakeetSnap else activeParakeetVariant,
-                        pendingParakeetVariant = if (DesertAntModel.PARAKEET_ULTRA in snapshotPending) activeParakeetSnap else pendingParakeetVariant
+                        pendingParakeetVariant = if (DesertAntModel.PARAKEET_ULTRA in snapshotPending) activeParakeetSnap else pendingParakeetVariant,
+                        activeCohereVariant = if (DesertAntModel.COHERE_TRANSCRIBE_2_NANO in snapshotQueue) activeCohereSnap else activeCohereVariant,
+                        pendingCohereVariant = if (DesertAntModel.COHERE_TRANSCRIBE_2_NANO in snapshotPending) activeCohereSnap else pendingCohereVariant
                     )
                 }
                 return
@@ -916,6 +1136,7 @@ object ModelDownloadManager {
                 parakeetVariant = targetParakeetVariant
             )
         }
+        val activeCohereSnapshot = synchronized(queueLock) { targetCohereVariant }
         val initialStatuses = initialQueueSnapshot.associateWith { model ->
             if (isModelVerifiedForQueue(appContext, model)) {
                 ModelQueueStatus.DONE
@@ -941,7 +1162,9 @@ object ModelDownloadManager {
             activeNemotronChunkSize = activeChunkSnapshot.takeIf { DesertAntModel.NEMOTRON_3_5_INT8 in initialQueueSnapshot },
             pendingNemotronChunkSize = activeChunkSnapshot.takeIf { DesertAntModel.NEMOTRON_3_5_INT8 in initialPendingSnapshot },
             activeParakeetVariant = activeParakeetSnapshot.takeIf { DesertAntModel.PARAKEET_ULTRA in initialQueueSnapshot },
-            pendingParakeetVariant = activeParakeetSnapshot.takeIf { DesertAntModel.PARAKEET_ULTRA in initialPendingSnapshot }
+            pendingParakeetVariant = activeParakeetSnapshot.takeIf { DesertAntModel.PARAKEET_ULTRA in initialPendingSnapshot },
+            activeCohereVariant = activeCohereSnapshot.takeIf { DesertAntModel.COHERE_TRANSCRIBE_2_NANO in initialQueueSnapshot },
+            pendingCohereVariant = activeCohereSnapshot.takeIf { DesertAntModel.COHERE_TRANSCRIBE_2_NANO in initialPendingSnapshot }
         )
 
         ModelDownloadService.start(appContext)
@@ -1029,6 +1252,7 @@ object ModelDownloadManager {
                 synchronized(queueLock) {
                     targetNemotronChunkSize = null
                     targetParakeetVariant = null
+                    targetCohereVariant = null
                 }
                 updateState {
                     copy(
@@ -1044,7 +1268,9 @@ object ModelDownloadManager {
                         activeNemotronChunkSize = null,
                         pendingNemotronChunkSize = null,
                         activeParakeetVariant = null,
-                        pendingParakeetVariant = null
+                        pendingParakeetVariant = null,
+                        activeCohereVariant = null,
+                        pendingCohereVariant = null
                     )
                 }
                 val callbacksToRun = synchronized(queueLock) {
@@ -1082,7 +1308,9 @@ object ModelDownloadManager {
                             activeNemotronChunkSize = null,
                             pendingNemotronChunkSize = null,
                             activeParakeetVariant = null,
-                            pendingParakeetVariant = null
+                            pendingParakeetVariant = null,
+                            activeCohereVariant = null,
+                            pendingCohereVariant = null
                         )
                     }
                 } else {
@@ -1152,6 +1380,8 @@ object ModelDownloadManager {
                 targetNemotronChunkSize = null
             } else if (model == DesertAntModel.PARAKEET_ULTRA) {
                 targetParakeetVariant = null
+            } else if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) {
+                targetCohereVariant = null
             }
             pendingAutoEnable.toSet() to activeQueue.size
         }
@@ -1176,6 +1406,8 @@ object ModelDownloadManager {
                 pendingNemotronChunkSize = if (model == DesertAntModel.NEMOTRON_3_5_INT8) null else pendingNemotronChunkSize,
                 activeParakeetVariant = if (model == DesertAntModel.PARAKEET_ULTRA) null else activeParakeetVariant,
                 pendingParakeetVariant = if (model == DesertAntModel.PARAKEET_ULTRA) null else pendingParakeetVariant,
+                activeCohereVariant = if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) null else activeCohereVariant,
+                pendingCohereVariant = if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) null else pendingCohereVariant,
                 modelStatuses = cleanedStatuses
             )
         }
@@ -1208,6 +1440,10 @@ object ModelDownloadManager {
             coroutineContext.ensureActive()
             val finalFile = File(targetDir, artifact.relativePath)
             val partFile = File(targetDir, "${artifact.relativePath}.part")
+            finalFile.parentFile?.mkdirs()
+            partFile.parentFile?.mkdirs()
+            finalFile.parentFile?.mkdirs()
+            partFile.parentFile?.mkdirs()
 
             if (finalFile.exists() && finalFile.length() == artifact.sizeBytes) {
                 if (DesertAntModelStorage.isArtifactAlreadyVerified(targetDir, artifact) ||
@@ -1271,6 +1507,8 @@ object ModelDownloadManager {
             coroutineContext.ensureActive()
             val finalFile = File(targetDir, artifact.relativePath)
             val partFile = File(targetDir, "${artifact.relativePath}.part")
+            finalFile.parentFile?.mkdirs()
+            partFile.parentFile?.mkdirs()
 
             // Fast path: if finalFile already exists with matching size and verified stamp, skip in 0ms
             if (finalFile.exists() && finalFile.length() == artifact.sizeBytes) {

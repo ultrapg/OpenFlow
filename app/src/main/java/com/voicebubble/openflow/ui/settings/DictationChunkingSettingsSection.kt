@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.voicebubble.openflow.settings.CohereTranscribeVariant
 import com.voicebubble.openflow.settings.DictationChunkSettings
 import com.voicebubble.openflow.settings.NemotronChunkSize
 import com.voicebubble.openflow.settings.ParakeetUltraVariant
@@ -46,7 +47,9 @@ fun DictationChunkingSettingsSection(
     isNemotronLiveMode: Boolean = false,
     nemotronChunkSize: NemotronChunkSize = NemotronChunkSize.MS_560,
     isParakeetUltraMode: Boolean = false,
-    parakeetUltraVariant: ParakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU
+    parakeetUltraVariant: ParakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU,
+    isCohereTranscribeMode: Boolean = false,
+    cohereTranscribeVariant: CohereTranscribeVariant = CohereTranscribeVariant.ONNX_INT8
 ) {
     val context = LocalContext.current
     var settings by remember { mutableStateOf(DictationChunkSettings.load(context)) }
@@ -98,6 +101,19 @@ fun DictationChunkingSettingsSection(
                     ) {
                         Text(
                             text = "Parakeet · ${parakeetUltraVariant.shortLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                } else if (isCohereTranscribeMode) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = "Cohere · ${cohereTranscribeVariant.shortLabel}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,

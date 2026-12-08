@@ -152,6 +152,17 @@ enum class DesertAntModel(
         isRequired = false,
         isExperimental = false,
         isLlmModel = false
+    ),
+    COHERE_TRANSCRIBE_2_NANO(
+        id = "cohere_transcribe_2_nano",
+        shortLabel = "Transcribe 2 Nano",
+        displayName = "Cohere Transcribe 2 Nano",
+        roleSummary = "14 langs · Clean & Verbatim",
+        sizeMb = 613,
+        expectedBytes = 642_905_858L,
+        isRequired = false,
+        isExperimental = false,
+        isLlmModel = false
     );
 
     val sizeGbLabel: String
@@ -480,6 +491,81 @@ enum class NemotronChunkSize(
             return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: MS_560
         }
     }
+}
+
+/**
+ * Selectable ONNX quantizations for `CohereLabs/cohere-transcribe-2.0-nano` (450M FastConformer
+ * encoder-decoder across 14 languages with Clean / Verbatim modes).
+ */
+enum class CohereTranscribeVariant(
+    val id: String,
+    val shortLabel: String,
+    val displayLabel: String,
+    val estimatedSizeMb: Int,
+    val approxSizeLabel: String,
+    val summary: String
+) {
+    ONNX_INT8(
+        id = "onnx_int8",
+        shortLabel = "INT8",
+        displayLabel = "ONNX INT8",
+        estimatedSizeMb = 613,
+        approxSizeLabel = "~613 MB",
+        summary = "Balanced · default"
+    ),
+    ONNX_W4A8(
+        id = "onnx_w4a8",
+        shortLabel = "W4A8",
+        displayLabel = "ONNX W4A8 (4-bit)",
+        estimatedSizeMb = 459,
+        approxSizeLabel = "~459 MB",
+        summary = "4-bit · smallest"
+    ),
+    ONNX_FP16(
+        id = "onnx_fp16",
+        shortLabel = "FP16",
+        displayLabel = "ONNX FP16",
+        estimatedSizeMb = 1055,
+        approxSizeLabel = "~1.03 GB",
+        summary = "FP16 encoder"
+    );
+
+    companion object {
+        fun fromId(id: String?): CohereTranscribeVariant {
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: ONNX_INT8
+        }
+    }
+}
+
+/**
+ * Output transcript style control for `CohereLabs/cohere-transcribe-2.0-nano`.
+ */
+enum class CohereTranscriptMode(
+    val id: String,
+    val label: String,
+    val summary: String,
+    val controlToken: String
+) {
+    CLEAN(id = "clean", label = "Clean", summary = "Polished", controlToken = "<|clean|>"),
+    VERBATIM(id = "verbatim", label = "Verbatim", summary = "Exact words", controlToken = "<|verbatim|>");
+
+    val shortLabel: String
+        get() = label
+
+    companion object {
+        fun fromId(id: String?): CohereTranscriptMode {
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: CLEAN
+        }
+    }
+}
+
+val COHERE_SUPPORTED_LANGUAGES: List<String> = listOf(
+    "en", "de", "es", "fr", "it", "pt", "nl", "pl", "el", "ar", "zh", "ja", "ko", "vi"
+)
+
+fun defaultCohereLanguage(): String {
+    val sys = Locale.getDefault().language.lowercase(Locale.ROOT)
+    return if (sys in COHERE_SUPPORTED_LANGUAGES) sys else "en"
 }
 
 /**
@@ -1073,7 +1159,12 @@ data class ModelSettings(
     val nemotronAutoLanguage: Boolean = true,
     val nemotronLivePreviewInBubble: Boolean = false,
     val parakeetUltraModeEnabled: Boolean = false,
-    val parakeetUltraVariant: ParakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU
+    val parakeetUltraVariant: ParakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU,
+    val cohereTranscribeModeEnabled: Boolean = false,
+    val cohereTranscribeVariant: CohereTranscribeVariant = CohereTranscribeVariant.ONNX_INT8,
+    val cohereTranscriptMode: CohereTranscriptMode = CohereTranscriptMode.CLEAN,
+    val cohereAutoLanguage: Boolean = true,
+    val cohereLanguage: String = defaultCohereLanguage()
 ) {
     /**
      * `Voz` is the core STT engine (on-device unless [isRemoteVozActive] is true) and cannot be disabled.
@@ -1147,9 +1238,9 @@ data class ModelSettings(
     val hasAnyRemoteApiActive: Boolean
         get() = isRemoteVozActive || isRemoteEarActive || isOpenAiApiEnabled
 
-    /** `true` when local `Punct` is enabled and not bypassed by an active AI post-processor or Nemotron Live Mode. */
+    /** `true` when local `Punct` is enabled and not bypassed by an active AI post-processor or Nemotron/Cohere mode. */
     val isPunctEffectivelyActive: Boolean
-        get() = !nemotronLiveModeEnabled && punctEnabled && !isAiPostProcessingActive
+        get() = !nemotronLiveModeEnabled && !cohereTranscribeModeEnabled && punctEnabled && !isAiPostProcessingActive
 
     val aiSectionSummaryLabel: String
         get() = when {
@@ -1186,6 +1277,9 @@ data class ModelSettings(
                 parakeetUltraVariant.estimatedSizeMb +
                     (if (punctEnabled) selectedPunctModel.desertAntModel.sizeMb else 0) +
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
+            cohereTranscribeModeEnabled ->
+                cohereTranscribeVariant.estimatedSizeMb +
+                    (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
             else ->
                 (if (isRemoteVozActive) 0 else DesertAntModel.VOZ.sizeMb) +
                     (if (earEnabled && !isRemoteEarActive) DesertAntModel.EAR.sizeMb else 0) +
@@ -1197,6 +1291,7 @@ data class ModelSettings(
      * Estimated peak app RAM in MB based on models that can ever co-reside in RAM:
      * - Nemotron Live Mode (CPU-only ONNX INT8, solo): 850 MB (+ local LLM when co-resident/staged)
      * - Parakeet Ultra (0.6B NPU / LiteRT / ONNX): scaled by quantization + optional `Punct`/`MiniLM V2` or local LLM
+     * - Cohere Transcribe 2 Nano (450M ONNX CPU): scaled by quantization + optional local LLM
      * - Local `Voz` (1,187 MB weights + runtime buffers): 1,400 MB (0 MB when [isRemoteVozActive])
      * - Local `Ear` (10 MB weights + runtime buffers): +50 MB (0 MB when [isRemoteEarActive])
      * - Text cleanup stage (strictly mutually exclusive in RAM — punctuation restorers never load alongside an active LLM):
@@ -1216,6 +1311,9 @@ data class ModelSettings(
                         punctEnabled -> selectedPunctModel.estimatedIncrementalRamMb
                         else -> 0
                     }
+            cohereTranscribeModeEnabled ->
+                cohereTranscribeVariant.estimatedSizeMb + 200 +
+                    (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
             else ->
                 (if (isRemoteVozActive) 0 else 1400) +
                     (if (earEnabled && !isRemoteEarActive) 50 else 0) +
@@ -1235,6 +1333,9 @@ data class ModelSettings(
             model == DesertAntModel.PARAKEET_ULTRA ||
                 (model.isPunctuationModel && punctEnabled && model == selectedPunctModel.desertAntModel) ||
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
+        cohereTranscribeModeEnabled ->
+            model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO ||
+                (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
         else -> when (model) {
             DesertAntModel.VOZ -> !isRemoteVozActive
             DesertAntModel.EAR -> earEnabled && !isRemoteEarActive
@@ -1244,17 +1345,22 @@ data class ModelSettings(
             DesertAntModel.CLEANUP_1,
             DesertAntModel.GEMMA_4_E2B -> isLocalLlmEnabled && model == selectedLlmModel.desertAntModel
             DesertAntModel.NEMOTRON_3_5_INT8,
-            DesertAntModel.PARAKEET_ULTRA -> false
+            DesertAntModel.PARAKEET_ULTRA,
+            DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> false
         }
     }
 
     /**
      * `true` when [model] is currently required locally (`Voz` when Remote Voz API, Nemotron Live Mode,
-     * and Parakeet Ultra Mode are not active). When another STT backend is active, local `Voz` is no longer
-     * required and can be deleted cleanly to reclaim 1.18 GB.
+     * Parakeet Ultra Mode, and Cohere Transcribe Mode are not active). When another STT backend is active,
+     * local `Voz` is no longer required and can be deleted cleanly to reclaim 1.18 GB.
      */
     fun isModelLocallyRequired(model: DesertAntModel): Boolean =
-        model == DesertAntModel.VOZ && !isRemoteVozActive && !nemotronLiveModeEnabled && !parakeetUltraModeEnabled
+        model == DesertAntModel.VOZ &&
+            !isRemoteVozActive &&
+            !nemotronLiveModeEnabled &&
+            !parakeetUltraModeEnabled &&
+            !cohereTranscribeModeEnabled
 
     /**
      * `true` when any cached files for [model] can safely be deleted without breaking the active
@@ -1296,6 +1402,13 @@ data class ModelSettings(
         return true
     }
 
+    /**
+     * `true` when the individual Cohere Transcribe 2 Nano ONNX quantization [variant] can be deleted cleanly
+     * without removing the currently active variant when Cohere Transcribe Mode is enabled.
+     */
+    fun canDeleteCohereVariant(variant: CohereTranscribeVariant): Boolean =
+        !cohereTranscribeModeEnabled || cohereTranscribeVariant != variant
+
     val autoUnloadSummary: String
         get() = autoUnloadSummary(modelAutoUnloadMinutes)
 
@@ -1307,6 +1420,10 @@ data class ModelSettings(
         parakeetUltraModeEnabled -> buildList {
             add(DesertAntModel.PARAKEET_ULTRA)
             if (punctEnabled) add(selectedPunctModel.desertAntModel)
+            if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
+        }
+        cohereTranscribeModeEnabled -> buildList {
+            add(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
             if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
         }
         else -> buildList {
@@ -1332,6 +1449,12 @@ data class ModelSettings(
         parakeetUltraModeEnabled -> buildList {
             add(DesertAntModel.PARAKEET_ULTRA)
             if (punctEnabled) add(selectedPunctModel.desertAntModel)
+            if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                add(selectedLlmModel.desertAntModel)
+            }
+        }
+        cohereTranscribeModeEnabled -> buildList {
+            add(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
             if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 add(selectedLlmModel.desertAntModel)
             }
@@ -1363,6 +1486,13 @@ data class ModelSettings(
                         selectedLlmModel.estimatedIncrementalRamMb
                     punctEnabled && !gemmaEnabled -> selectedPunctModel.estimatedIncrementalRamMb
                     else -> 0
+                }
+        cohereTranscribeModeEnabled ->
+            cohereTranscribeVariant.estimatedSizeMb + 200 +
+                if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                    selectedLlmModel.estimatedIncrementalRamMb
+                } else {
+                    0
                 }
         else ->
             (if (!remoteVozEnabled) 1400 else 0) +
@@ -1422,6 +1552,11 @@ data class ModelSettings(
         const val KEY_NEMOTRON_LIVE_PREVIEW_IN_BUBBLE = "nemotron_live_preview_in_bubble"
         const val KEY_PARAKEET_ULTRA_MODE_ENABLED = "parakeet_ultra_mode_enabled"
         const val KEY_PARAKEET_ULTRA_VARIANT = "parakeet_ultra_variant"
+        const val KEY_COHERE_TRANSCRIBE_MODE_ENABLED = "cohere_transcribe_mode_enabled"
+        const val KEY_COHERE_TRANSCRIBE_VARIANT = "cohere_transcribe_variant"
+        const val KEY_COHERE_TRANSCRIPT_MODE = "cohere_transcript_mode"
+        const val KEY_COHERE_AUTO_LANGUAGE = "cohere_auto_language"
+        const val KEY_COHERE_LANGUAGE = "cohere_language"
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 
         const val DEFAULT_MODEL_AUTO_UNLOAD_MINUTES = 5
@@ -1602,6 +1737,10 @@ data class ModelSettings(
 
             val nemotronEnabled = prefs.getBoolean(KEY_NEMOTRON_LIVE_MODE_ENABLED, false)
             val parakeetEnabled = !nemotronEnabled && prefs.getBoolean(KEY_PARAKEET_ULTRA_MODE_ENABLED, false)
+            val cohereEnabled = !nemotronEnabled && !parakeetEnabled &&
+                prefs.getBoolean(KEY_COHERE_TRANSCRIBE_MODE_ENABLED, false)
+            val rawCohereLang = prefs.getString(KEY_COHERE_LANGUAGE, defaultCohereLanguage()) ?: defaultCohereLanguage()
+            val sanitizedCohereLang = if (rawCohereLang in COHERE_SUPPORTED_LANGUAGES) rawCohereLang else defaultCohereLanguage()
             val s1MiniStyling = S1MiniStyling.fromId(
                 prefs.getString(KEY_S1_MINI_STYLING, S1MiniStyling.SEMI_FORMAL.id)
             )
@@ -1665,7 +1804,16 @@ data class ModelSettings(
                 parakeetUltraModeEnabled = parakeetEnabled,
                 parakeetUltraVariant = ParakeetUltraVariant.fromId(
                     prefs.getString(KEY_PARAKEET_ULTRA_VARIANT, ParakeetUltraVariant.LITERT_NPU.id)
-                )
+                ),
+                cohereTranscribeModeEnabled = cohereEnabled,
+                cohereTranscribeVariant = CohereTranscribeVariant.fromId(
+                    prefs.getString(KEY_COHERE_TRANSCRIBE_VARIANT, CohereTranscribeVariant.ONNX_INT8.id)
+                ),
+                cohereTranscriptMode = CohereTranscriptMode.fromId(
+                    prefs.getString(KEY_COHERE_TRANSCRIPT_MODE, CohereTranscriptMode.CLEAN.id)
+                ),
+                cohereAutoLanguage = prefs.getBoolean(KEY_COHERE_AUTO_LANGUAGE, true),
+                cohereLanguage = sanitizedCohereLang
             )
         }
 
@@ -1683,7 +1831,15 @@ data class ModelSettings(
             } else {
                 defaultPreferredLanguage()
             }
+            val validCohereLang = if (settings.cohereLanguage in COHERE_SUPPORTED_LANGUAGES) {
+                settings.cohereLanguage
+            } else {
+                defaultCohereLanguage()
+            }
             val validAutoUnload = sanitizeAutoUnloadMinutes(settings.modelAutoUnloadMinutes)
+            val nemotronActive = settings.nemotronLiveModeEnabled
+            val parakeetActive = !nemotronActive && settings.parakeetUltraModeEnabled
+            val cohereActive = !nemotronActive && !parakeetActive && settings.cohereTranscribeModeEnabled
 
             getPreferences(context).edit()
                 .putBoolean(KEY_EAR_ENABLED, settings.earEnabled)
@@ -1725,12 +1881,17 @@ data class ModelSettings(
                 .putString(KEY_CUSTOM_VOCABULARY, jsonArray.toString())
                 .putString(KEY_HARDWARE_ACCELERATOR, settings.hardwareAccelerator.id)
                 .putInt(KEY_MODEL_AUTO_UNLOAD_MINUTES, validAutoUnload)
-                .putBoolean(KEY_NEMOTRON_LIVE_MODE_ENABLED, settings.nemotronLiveModeEnabled)
+                .putBoolean(KEY_NEMOTRON_LIVE_MODE_ENABLED, nemotronActive)
                 .putString(KEY_NEMOTRON_CHUNK_SIZE, settings.nemotronChunkSize.id)
                 .putBoolean(KEY_NEMOTRON_AUTO_LANGUAGE, settings.nemotronAutoLanguage)
                 .putBoolean(KEY_NEMOTRON_LIVE_PREVIEW_IN_BUBBLE, settings.nemotronLivePreviewInBubble)
-                .putBoolean(KEY_PARAKEET_ULTRA_MODE_ENABLED, settings.parakeetUltraModeEnabled && !settings.nemotronLiveModeEnabled)
+                .putBoolean(KEY_PARAKEET_ULTRA_MODE_ENABLED, parakeetActive)
                 .putString(KEY_PARAKEET_ULTRA_VARIANT, settings.parakeetUltraVariant.id)
+                .putBoolean(KEY_COHERE_TRANSCRIBE_MODE_ENABLED, cohereActive)
+                .putString(KEY_COHERE_TRANSCRIBE_VARIANT, settings.cohereTranscribeVariant.id)
+                .putString(KEY_COHERE_TRANSCRIPT_MODE, settings.cohereTranscriptMode.id)
+                .putBoolean(KEY_COHERE_AUTO_LANGUAGE, settings.cohereAutoLanguage)
+                .putString(KEY_COHERE_LANGUAGE, validCohereLang)
                 .apply()
         }
 
@@ -1760,6 +1921,9 @@ data class ModelSettings(
                 emptyList()
             }
         }
+
+        val COHERE_SUPPORTED_LANGUAGES: List<String>
+            get() = com.voicebubble.openflow.settings.COHERE_SUPPORTED_LANGUAGES
 
         fun languageDisplayName(isoCode: String): String {
             val locale = Locale(isoCode)
@@ -1791,7 +1955,8 @@ object DesertAntModelStorage {
         DesertAntModel.CLEANUP_1 to "v1.0.0",
         DesertAntModel.GEMMA_4_E2B to "v1.0.0",
         DesertAntModel.NEMOTRON_3_5_INT8 to "v1.0.0",
-        DesertAntModel.PARAKEET_ULTRA to "v1.0.0"
+        DesertAntModel.PARAKEET_ULTRA to "v1.0.0",
+        DesertAntModel.COHERE_TRANSCRIBE_2_NANO to "v1.0.0"
     )
 
     // In-memory cache of (targetDir.absolutePath -> (lastModifiedSum, sizeSum)) for verified model directories
@@ -2167,6 +2332,8 @@ object DesertAntModelStorage {
                     isNemotronChunkDownloaded(context, settings.nemotronChunkSize)
                 DesertAntModel.PARAKEET_ULTRA ->
                     isParakeetVariantDownloaded(context, settings.parakeetUltraVariant)
+                DesertAntModel.COHERE_TRANSCRIBE_2_NANO ->
+                    isCohereVariantDownloaded(context, settings.cohereTranscribeVariant)
                 else ->
                     isModelDownloaded(context, model)
             }
@@ -2571,6 +2738,207 @@ object DesertAntModelStorage {
     }
 
     /**
+     * Checks whether a specific Cohere Transcribe 2 Nano ONNX [variant] is completely present
+     * on disk inside `desert-ant-models/cohere_transcribe_2_nano/v1.0.0`.
+     */
+    fun isCohereVariantDownloaded(
+        context: Context,
+        variant: CohereTranscribeVariant
+    ): Boolean {
+        val appContext = context.applicationContext
+        ensureBundledModelsExtracted(appContext)
+        return try {
+            val revision = modelRevision(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+            val targetDir = File(modelCacheRoot(appContext, DesertAntModel.COHERE_TRANSCRIBE_2_NANO), revision)
+            isModelDirectoryComplete(
+                targetDir,
+                ModelDownloadManager.artifactsForCohereTranscribe(variant)
+            )
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Checks whether a specific Cohere Transcribe 2 Nano ONNX [variant] is present and SHA-256 verified.
+     */
+    fun isCohereVariantVerified(
+        context: Context,
+        variant: CohereTranscribeVariant
+    ): Boolean {
+        val appContext = context.applicationContext
+        ensureBundledModelsExtracted(appContext)
+        return try {
+            val revision = modelRevision(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+            val targetDir = File(modelCacheRoot(appContext, DesertAntModel.COHERE_TRANSCRIBE_2_NANO), revision)
+            areAllArtifactsVerified(
+                targetDir,
+                ModelDownloadManager.artifactsForCohereTranscribe(variant)
+            )
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun downloadedCohereVariants(context: Context): Set<CohereTranscribeVariant> {
+        return CohereTranscribeVariant.entries.filterTo(LinkedHashSet()) { variant ->
+            isCohereVariantDownloaded(context, variant)
+        }
+    }
+
+    private val COHERE_SHARED_FILES = listOf("tokenizer.json")
+
+    internal fun cohereVariantOwnFiles(variant: CohereTranscribeVariant): List<String> = when (variant) {
+        CohereTranscribeVariant.ONNX_INT8 -> listOf(
+            "encoder_model_int8.onnx",
+            "encoder_model_int8.onnx_data",
+            "decoder_model_merged_int8.onnx",
+            "decoder_model_merged_int8.onnx_data"
+        )
+        CohereTranscribeVariant.ONNX_W4A8 -> listOf(
+            "encoder/model.onnx",
+            "encoder/model.onnx.data",
+            "cache_init/model.onnx",
+            "cache_init/model.onnx.data",
+            "decoder/model.onnx",
+            "decoder/model.onnx.data",
+            "frontend.f32"
+        )
+        CohereTranscribeVariant.ONNX_FP16 -> listOf(
+            "encoder_model_fp16.onnx",
+            "encoder_model_fp16.onnx_data",
+            "decoder_model_merged_fp16.onnx",
+            "decoder_model_merged_fp16.onnx_data"
+        )
+    }
+
+    internal fun cohereVariantDiskBytesInDir(
+        revisionDir: File,
+        variant: CohereTranscribeVariant
+    ): Long {
+        if (!revisionDir.exists() || !revisionDir.isDirectory) return 0L
+        var bytes = 0L
+        for (name in cohereVariantOwnFiles(variant)) {
+            val file = File(revisionDir, name)
+            if (file.isFile) bytes += file.length()
+            val part = File(revisionDir, "$name.part")
+            if (part.isFile) bytes += part.length()
+        }
+        return bytes
+    }
+
+    fun cohereVariantDiskBytes(
+        context: Context,
+        variant: CohereTranscribeVariant
+    ): Long {
+        return cohereVariantDiskBytesInDir(
+            modelRevisionDir(context, DesertAntModel.COHERE_TRANSCRIBE_2_NANO),
+            variant
+        )
+    }
+
+    internal fun cohereSharedCoreBytesInDir(revisionDir: File): Long {
+        if (!revisionDir.exists() || !revisionDir.isDirectory) return 0L
+        var bytes = 0L
+        for (name in COHERE_SHARED_FILES) {
+            val file = File(revisionDir, name)
+            if (file.isFile) bytes += file.length()
+            val part = File(revisionDir, "$name.part")
+            if (part.isFile) bytes += part.length()
+        }
+        return bytes
+    }
+
+    fun cohereSharedCoreBytes(context: Context): Long {
+        return cohereSharedCoreBytesInDir(
+            modelRevisionDir(context, DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+        )
+    }
+
+    internal fun cachedOrPartialCohereVariantsInDir(revisionDir: File): Set<CohereTranscribeVariant> {
+        return CohereTranscribeVariant.entries.filterTo(LinkedHashSet()) { variant ->
+            cohereVariantDiskBytesInDir(revisionDir, variant) > 0L
+        }
+    }
+
+    fun cachedOrPartialCohereVariants(context: Context): Set<CohereTranscribeVariant> {
+        return cachedOrPartialCohereVariantsInDir(
+            modelRevisionDir(context, DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+        )
+    }
+
+    /**
+     * Deletes cached files for a single Cohere Transcribe 2 Nano [variant] inside [revisionDir] while keeping
+     * shared `tokenizer.json` if another cached variant remains. Deletes the entire [modelRootDir] when
+     * no Cohere variants remain. Returns total freed bytes.
+     */
+    internal fun deleteCohereVariantInDir(
+        modelRootDir: File,
+        revisionDir: File,
+        variant: CohereTranscribeVariant
+    ): Long {
+        val ownFiles = cohereVariantOwnFiles(variant)
+        val remainingAfter = cachedOrPartialCohereVariantsInDir(revisionDir).filterNot { it == variant }
+        if (remainingAfter.isEmpty()) {
+            val totalBefore = computeDirectoryBytes(modelRootDir)
+            return if (deleteModelDirectoryTree(modelRootDir)) totalBefore else 0L
+        }
+
+        var freedBytes = 0L
+        for (name in ownFiles) {
+            val finalFile = File(revisionDir, name)
+            val partFile = File(revisionDir, "$name.part")
+            for (target in listOf(finalFile, partFile)) {
+                if (target.exists() && target.isFile) {
+                    val len = target.length()
+                    val removed = runCatching {
+                        target.setWritable(true)
+                        target.delete()
+                    }.getOrDefault(false)
+                    if (removed) freedBytes += len
+                }
+            }
+        }
+        if (variant == CohereTranscribeVariant.ONNX_W4A8) {
+            for (subName in listOf("encoder", "cache_init", "decoder")) {
+                val subDir = File(revisionDir, subName)
+                if (subDir.isDirectory && (subDir.listFiles()?.isEmpty() == true)) {
+                    runCatching { subDir.delete() }
+                }
+            }
+        }
+
+        val stampFile = File(revisionDir, VERIFIED_STAMP_FILE)
+        if (stampFile.exists() && stampFile.isFile) {
+            runCatching {
+                val prefixes = ownFiles.map { "$it\t" }
+                val remainingLines = stampFile.readLines().filter { line ->
+                    line.isNotBlank() && prefixes.none { prefix -> line.startsWith(prefix) }
+                }
+                if (remainingLines.isEmpty()) {
+                    stampFile.delete()
+                } else {
+                    stampFile.writeText(remainingLines.joinToString("\n") + "\n")
+                }
+            }
+        }
+        invalidateDirectoryCache(revisionDir)
+        if (freedBytes > 0L) {
+            notifyStorageChanged()
+        }
+        return freedBytes
+    }
+
+    fun deleteCohereVariantCache(
+        context: Context,
+        variant: CohereTranscribeVariant
+    ): Long {
+        val root = modelCacheRoot(context, DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+        val revisionDir = modelRevisionDir(context, DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+        return deleteCohereVariantInDir(root, revisionDir, variant)
+    }
+
+    /**
      * Deletes cached files for a single Parakeet Ultra [variant] inside [revisionDir] while keeping
      * files still required by other cached variants (e.g. LiteRT mel/decoder/tokenizer or ONNX
      * preprocessor/vocab/shared int8 decoder). Automatically deletes the entire [modelRootDir]
@@ -2677,6 +3045,15 @@ object DesertAntModelStorage {
             for (variant in cachedOrPartialParakeetVariants(context, aotSoc)) {
                 if (settings.canDeleteParakeetVariant(variant, aotSoc) &&
                     deleteParakeetVariantCache(context, variant, aotSoc) > 0L
+                ) {
+                    deletedCount++
+                }
+            }
+        }
+        if (settings.cohereTranscribeModeEnabled) {
+            for (variant in cachedOrPartialCohereVariants(context)) {
+                if (settings.canDeleteCohereVariant(variant) &&
+                    deleteCohereVariantCache(context, variant) > 0L
                 ) {
                     deletedCount++
                 }
