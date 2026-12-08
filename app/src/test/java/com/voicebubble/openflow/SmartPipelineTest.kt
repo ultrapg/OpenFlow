@@ -2781,19 +2781,22 @@ class SmartPipelineTest {
     @Test
     fun `NPU support aligns with model export capabilities and resolveBestModelFile prefers NPU bundle when present`() {
         val npuModels = setOf(
+            com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_1,
             com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B
         )
         for (choice in com.voicebubble.openflow.settings.LlmModelChoice.entries) {
             if (choice in npuModels) {
                 assertTrue("${choice.id} must allow NPU backend probing", choice.supportsNpuBackend)
-                assertTrue(choice.hasDynamicKvCache)
             } else {
                 assertFalse(
-                    "Standard CPU/GPU ${choice.id} bundle must disable NPU JIT probing unless a custom *_npu.litertlm file is side-loaded",
+                    "Standard CPU/GPU ${choice.id} bundle must disable NPU JIT probing unless a custom *_npu.litertlm file or compiled NPU cache is present",
                     choice.supportsNpuBackend
                 )
-                assertFalse(choice.hasDynamicKvCache)
             }
+            assertEquals(
+                choice == com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B,
+                choice.hasDynamicKvCache
+            )
         }
 
         val tempDir = kotlin.io.path.createTempDirectory("npu_model_test").toFile()

@@ -54,9 +54,6 @@ import com.voicebubble.openflow.settings.LlmThinkingEffort
 import com.voicebubble.openflow.settings.S1MiniContextMode
 import com.voicebubble.openflow.settings.S1MiniStructure
 import com.voicebubble.openflow.settings.S1MiniStyling
-import dev.ffmpegkit.llama.Llama
-import dev.ffmpegkit.llama.LlamaConfig
-import dev.ffmpegkit.llama.LlamaModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -215,7 +212,8 @@ class GemmaTextProcessor(
     private val modelDir: File,
     private val accelerator: HardwareAccelerator,
     private val memoryMode: GemmaMemoryMode = GemmaMemoryMode.HIGH_HEADROOM,
-    val llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B
+    val llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
+    private val experimentalOnDeviceNpuCompiler: Boolean = false
 ) : AutoCloseable {
 
     constructor(
@@ -223,13 +221,15 @@ class GemmaTextProcessor(
         modelDir: File,
         accelerator: HardwareAccelerator,
         lowMemoryPressure: Boolean,
-        llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B
+        llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
+        experimentalOnDeviceNpuCompiler: Boolean = false
     ) : this(
         context = context,
         modelDir = modelDir,
         accelerator = accelerator,
         memoryMode = if (lowMemoryPressure) GemmaMemoryMode.LOW_MEMORY else GemmaMemoryMode.HIGH_HEADROOM,
-        llmChoice = llmChoice
+        llmChoice = llmChoice,
+        experimentalOnDeviceNpuCompiler = experimentalOnDeviceNpuCompiler
     )
 
     companion object {
@@ -2495,9 +2495,14 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             llmChoice: LlmModelChoice,
             accelerator: HardwareAccelerator,
             hasHardwareNpu: Boolean,
-            hasCustomNpuModelFile: Boolean
+            hasCustomNpuModelFile: Boolean,
+            experimentalOnDeviceNpuCompiler: Boolean = false,
+            hasCompiledNpuCache: Boolean = false
         ): Boolean {
-            val modelSupportsNpu = llmChoice.supportsNpuBackend || hasCustomNpuModelFile
+            val modelSupportsNpu = llmChoice.supportsNpuBackend ||
+                hasCustomNpuModelFile ||
+                (llmChoice.runtimeBackend == LlmRuntimeBackend.LITERT_LM &&
+                    (experimentalOnDeviceNpuCompiler || hasCompiledNpuCache))
             if (!modelSupportsNpu) return false
             return accelerator == HardwareAccelerator.NPU ||
                 (accelerator == HardwareAccelerator.AUTO && hasHardwareNpu)
@@ -2943,7 +2948,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
     private var cachedPromptKey: SystemPromptCacheKey? = null
     private var supportsPrefacePrefill: Boolean = llmChoice.supportsPrefaceKvPrefill
     private var loraDisabledAfterError: Boolean = false
-    private var llamaModel: LlamaModel? = null
+    private var llamaModel: OpenFlowLlamaModel? = null
     private val llamaMutex = Mutex()
 
     @Volatile
@@ -2986,20 +2991,51 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             GemmaMemoryMode.MODERATE_HEADROOM -> FALLBACK_MAX_CONTEXT_TOKENS
             GemmaMemoryMode.HIGH_HEADROOM -> DEFAULT_MAX_CONTEXT_TOKENS
         }
+
+        val wantHexagon = LlamaHexagonManager.shouldAttemptHexagonNpu(accelerator, profile)
+        val hexGuardPlan = if (wantHexagon) {
+            prepareBackendInitAttempt(
+                cacheDir = cacheDirectory,
+                backendKey = "hexagon_llama",
+                isCpuBackend = false
+            )
+        } else {
+            null
+        }
+        val attemptHexagon = wantHexagon && hexGuardPlan?.skipBackend != true
+        if (hexGuardPlan?.detectedPriorNativeCrash == true) {
+            DebugLogManager.logWarn(
+                TAG,
+                "Detected prior Hexagon llama.cpp crash (count=${hexGuardPlan.totalNativeCrashes});" +
+                    if (attemptHexagon) " retrying." else " falling back to CPU."
+            )
+        }
+
         val initStartMs = SystemClock.elapsedRealtime()
-        val loaded = runBlocking(Dispatchers.IO) {
-            Llama.loadModel(
-                modelPath = modelFile.absolutePath,
-                config = LlamaConfig(
+        val loaded = try {
+            runBlocking(Dispatchers.IO) {
+                LlamaHexagonManager.prepareAndInitBackends(
+                    context = appContext,
+                    accelerator = accelerator,
+                    lowMemory = isLowMem,
+                    allowHexagon = attemptHexagon
+                )
+                OpenFlowLlamaJni.loadModel(
+                    modelPath = modelFile.absolutePath,
                     contextSize = nCtx,
                     threads = cpuThreads,
-                    gpuLayers = 0,
-                    temperature = 0.0f,
-                    topP = 1.0f,
-                    topK = 1,
-                    seed = 42
+                    preferHexagon = attemptHexagon
                 )
-            )
+            }.also {
+                if (attemptHexagon) {
+                    markBackendInitSuccess(cacheDirectory, "hexagon_llama")
+                }
+            }
+        } catch (t: Throwable) {
+            if (attemptHexagon) {
+                clearBackendInitInflightLock(cacheDirectory, "hexagon_llama")
+            }
+            throw t
         }
         synchronized(engineLock) {
             runBlocking {
@@ -3007,15 +3043,19 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                     val stale = llamaModel
                     llamaModel = loaded
                     if (stale != null) {
-                        runCatching { Llama.releaseModel(stale) }
+                        runCatching { OpenFlowLlamaJni.releaseModel(stale) }
                     }
                 }
             }
             activeMaxContextTokens = nCtx
             effectiveSupportsThinking = false
             supportsPrefacePrefill = false
-            isRunningOnNpu = false
-            activeBackendSummary = "CPU ($cpuThreads-thread llama.cpp)"
+            isRunningOnNpu = loaded.usingHexagon
+            activeBackendSummary = if (loaded.usingHexagon) {
+                "Hexagon NPU (${loaded.backendLabel} · llama.cpp)"
+            } else {
+                "CPU ($cpuThreads-thread llama.cpp)"
+            }
         }
         val elapsedMs = SystemClock.elapsedRealtime() - initStartMs
         DebugLogManager.logInfo(
@@ -3034,6 +3074,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
 
             val profile = NpuHardwareManager.detectHardwareProfile()
             val metadata = detectModelMetadata(modelFile)
+            val hasCompiledNpuCache = OnDeviceNpuCompiler.hasValidCompiledCache(appContext, llmChoice, modelFile)
             effectiveSupportsThinking = metadata.supportsThinking
             if (candidates.isEmpty()) {
                 candidates = buildBackendCandidates(profile, metadata)
@@ -3072,8 +3113,17 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                     }
                 }
 
+                val candidateCacheDir = if (candidate.isNpu &&
+                    llmChoice.runtimeBackend == LlmRuntimeBackend.LITERT_LM &&
+                    (hasCompiledNpuCache || experimentalOnDeviceNpuCompiler)
+                ) {
+                    OnDeviceNpuCompiler.compiledCacheDir(appContext, llmChoice).apply { mkdirs() }
+                } else {
+                    cacheDirectory
+                }
+
                 val guardPlan = prepareBackendInitAttempt(
-                    cacheDir = cacheDirectory,
+                    cacheDir = candidateCacheDir,
                     backendKey = backendKey,
                     isCpuBackend = isCpuCandidate
                 )
@@ -3095,7 +3145,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 for (maxTokens in tokenWindowCandidates) {
                     val initStartMs = SystemClock.elapsedRealtime()
                     var createdEngine: Engine? = null
-                    writeBackendInitInflightLock(cacheDirectory, backendKey)
+                    writeBackendInitInflightLock(candidateCacheDir, backendKey)
                     try {
                         val preferredActivationType = preferredActivationDataType(
                             llmChoice = llmChoice,
@@ -3144,7 +3194,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                             ExperimentalFlags.enableBenchmark = false
                         }
 
-                        markBackendInitSuccess(cacheDirectory, backendKey)
+                        markBackendInitSuccess(candidateCacheDir, backendKey)
                         val elapsedMs = SystemClock.elapsedRealtime() - initStartMs
                         engine = createdEngine
                         activeCandidateIndex = idx
@@ -3159,7 +3209,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                         )
                         return
                     } catch (t: Throwable) {
-                        clearBackendInitInflightLock(cacheDirectory, backendKey)
+                        clearBackendInitInflightLock(candidateCacheDir, backendKey)
                         createdEngine?.let { runCatching { it.close() } }
                         lastError = t
                         Log.w(
@@ -3209,14 +3259,22 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         val list = mutableListOf<BackendCandidate>()
 
         val hasCustomNpuModelFile = modelFile.name != llmChoice.modelFileName
+        val hasCompiledNpuCache = OnDeviceNpuCompiler.hasValidCompiledCache(appContext, llmChoice, modelFile)
         val allowNpu = shouldAllowNpuBackend(
             llmChoice = llmChoice,
             accelerator = accelerator,
             hasHardwareNpu = profile.hasHardwareNpu,
-            hasCustomNpuModelFile = hasCustomNpuModelFile
+            hasCustomNpuModelFile = hasCustomNpuModelFile,
+            experimentalOnDeviceNpuCompiler = experimentalOnDeviceNpuCompiler,
+            hasCompiledNpuCache = hasCompiledNpuCache
         )
 
         if (allowNpu) {
+            val isolatedNpuDir = LiteRtNpuLibraryManager.resolveNpuDispatchDir(
+                context = appContext,
+                vendor = profile.vendor,
+                includeCompilerPlugin = true
+            )?.absolutePath ?: nativeLibDir
             if (profile.vendor == NpuVendor.GOOGLE_TENSOR) {
                 list.add(
                     BackendCandidate(
@@ -3229,7 +3287,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             }
             list.add(
                 BackendCandidate(
-                    backend = Backend.NPU(nativeLibraryDir = nativeLibDir),
+                    backend = Backend.NPU(nativeLibraryDir = isolatedNpuDir),
                     label = "${profile.vendor.displayName} (LiteRT NPU)",
                     isNpu = true,
                     enableMtp = false
@@ -3918,7 +3976,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 val result = llamaMutex.withLock {
                     val activeModel = llamaModel
                         ?: throw IllegalStateException("${llmChoice.title} engine is not initialized")
-                    Llama.complete(
+                    OpenFlowLlamaJni.complete(
                         model = activeModel,
                         prompt = promptText,
                         systemPrompt = "",
@@ -5340,7 +5398,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         val result = llamaMutex.withLock {
             val activeModel = llamaModel
                 ?: throw IllegalStateException("${llmChoice.title} engine is not initialized")
-            Llama.complete(
+            OpenFlowLlamaJni.complete(
                 model = activeModel,
                 prompt = prompt,
                 systemPrompt = "",
@@ -5396,7 +5454,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 val currentLlama = llamaModel
                 llamaModel = null
                 if (currentLlama != null) {
-                    runCatching { Llama.releaseModel(currentLlama) }
+                    runCatching { OpenFlowLlamaJni.releaseModel(currentLlama) }
                 }
             }
         }

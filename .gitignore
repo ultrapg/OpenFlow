@@ -9,3 +9,5 @@ jdk-17.0.2/
 gradle-8.9/
 gradle-8.9-bin.zip
 openflow_desert_ant_migration_spec.md
+.cxx/
+.kotlin/

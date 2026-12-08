@@ -2,6 +2,17 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.40.0] - 2026-12-08
+
+### Added
+- **`llama.cpp` Qualcomm Hexagon HTP NPU Backend (`OpenFlowLlamaJni`, `LlamaHexagonManager`, `openflow_llama_jni.cpp`):**
+  - Replaced the CPU-only `llama-android:0.1.1` AAR with a custom NDK/CMake JNI bridge (`libopenflow_llama_jni.so`) built against `llama.cpp v1.1.1` + Hexagon SDK `6.7.0.0` binaries (`leehack/llamadart-native`, MIT) bundling `libggml-hexagon.so` and compressed Hexagon CDSP skeletons (`libggml-htp-v73.so` / `v75` / `v79` / `v81` / `v85`).
+  - Enabled **`Spokenly Cleanup 1` (`cleanup-1-q8_0.gguf`)** to offload layers directly to Qualcomm Hexagon **`HTP0`** NPU when Acceleration is `Auto` or `NPU` (with crash-sentinel tracking and automatic CPU fallback), and enabled the Hardware Acceleration selector whenever any Local AI model is active.
+- **Experimental One-Time On-Device NPU Compiler (`OnDeviceNpuCompiler`, `GemmaTextProcessor`, `SpeechRecognitionSettingsSection`, `ModelSettings`):**
+  - Added an **On-Device NPU Compiler (`Experimental · Compile once after download`)** toggle and persistent binary cache (`noBackupFilesDir/openflow_npu_compiled/<modelId>`) for LiteRT-LM models (**`S1-mini`** and **`Gemma 4 E2B`**) using isolated vendor NPU dispatch/compiler plugin libraries (`LiteRtNpuLibraryManager`).
+  - Compiles once automatically after model download (when enabled) or manually via **`Compile for NPU` / `Recompile` / `Clear`**, tracks compiled status (`Not compiled` / `Compiling...` / `Compiled` / `Stale` / `Failed` with OS/model-size invalidation and native crash recovery), and reuses the compiled NPU binary on future loads.
+  - Added `HexagonAndNpuCompilerTest` and updated `Cleanup1LlmTest` and `SmartPipelineTest`.
+
 ## [2.39.0] - 2026-12-08
 
 ### Added

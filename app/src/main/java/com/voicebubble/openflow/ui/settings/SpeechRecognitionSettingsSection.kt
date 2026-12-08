@@ -104,11 +104,16 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.voicebubble.openflow.core.speech.CompiledNpuModelInfo
 import com.voicebubble.openflow.core.speech.FlowFieldContext
 import com.voicebubble.openflow.core.speech.GemmaTextProcessor
 import com.voicebubble.openflow.core.speech.LlmBenchmarkResult
 import com.voicebubble.openflow.core.speech.LlmSinglePassMetrics
 import com.voicebubble.openflow.core.speech.ModelLoadState
+import com.voicebubble.openflow.core.speech.NpuCompileState
+import com.voicebubble.openflow.core.speech.NpuHardwareManager
+import com.voicebubble.openflow.core.speech.NpuVendor
+import com.voicebubble.openflow.core.speech.OnDeviceNpuCompiler
 import com.voicebubble.openflow.core.speech.OpenAiCompatibleClient
 import com.voicebubble.openflow.core.speech.PipelinePhase
 import com.voicebubble.openflow.core.speech.SmartPipeline
@@ -157,6 +162,7 @@ fun SpeechRecognitionSettingsSection(
     val scope = rememberCoroutineScope()
     val smartPipeline = remember { SmartPipeline.getInstance(context) }
     val downloadState by ModelDownloadManager.sessionState.collectAsState()
+    val npuCompileState by OnDeviceNpuCompiler.compileState.collectAsState()
     val pipelineStatus by smartPipeline.pipelineStatus.collectAsState()
     val storageVersion by DesertAntModelStorage.storageVersion.collectAsState()
 
@@ -870,6 +876,18 @@ fun SpeechRecognitionSettingsSection(
                             val latest = ModelSettings.load(context)
                             onSettingsChanged(latest)
                             smartPipeline.reloadSettingsAsync(latest)
+                            if (model.isLlmModel &&
+                                latest.experimentalOnDeviceNpuCompilerEnabled &&
+                                latest.selectedLlmModel.desertAntModel == model &&
+                                latest.selectedLlmModel.runtimeBackend == LlmRuntimeBackend.LITERT_LM &&
+                                !OnDeviceNpuCompiler.hasValidCompiledCache(context, latest.selectedLlmModel)
+                            ) {
+                                OnDeviceNpuCompiler.compileModelOnceAsync(
+                                    context = context,
+                                    llmChoice = latest.selectedLlmModel,
+                                    smartPipeline = smartPipeline
+                                )
+                            }
                         }
                     )
                 }
@@ -2788,6 +2806,178 @@ fun SpeechRecognitionSettingsSection(
                                         Text("Resume")
                                     }
                                 }
+
+                                // Experimental One-Time On-Device NPU Compiler (S1-mini / Gemma 4 E2B) & Hexagon HTP Status (Cleanup 1)
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (selectedLlm.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) {
+                                            val npuProfile = remember { NpuHardwareManager.detectHardwareProfile() }
+                                            val hexagonEnabled = npuProfile.vendor == NpuVendor.QUALCOMM_HEXAGON &&
+                                                (settings.hardwareAccelerator == HardwareAccelerator.AUTO ||
+                                                    settings.hardwareAccelerator == HardwareAccelerator.NPU)
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "On-Device NPU",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                CapabilityBadge(
+                                                    text = if (hexagonEnabled) "Hexagon HTP" else "CPU Only",
+                                                    emphasized = hexagonEnabled
+                                                )
+                                            }
+                                            Text(
+                                                text = if (hexagonEnabled) {
+                                                    "Runs GGUF Q8_0 directly on Qualcomm Hexagon HTP (no compile needed)."
+                                                } else {
+                                                    "Hexagon HTP activates on Snapdragon devices with Acceleration set to Auto or NPU."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        } else {
+                                            SettingToggleRow(
+                                                title = "On-Device NPU Compiler",
+                                                subtitle = "Experimental · Compile once after download",
+                                                checked = settings.experimentalOnDeviceNpuCompilerEnabled,
+                                                onCheckedChange = { enabled ->
+                                                    persistAndReload(
+                                                        settings.copy(experimentalOnDeviceNpuCompilerEnabled = enabled)
+                                                    )
+                                                }
+                                            )
+
+                                            if (isSelectedLlmDownloaded) {
+                                                var compiledInfo by remember(selectedLlm) {
+                                                    mutableStateOf(
+                                                        CompiledNpuModelInfo(
+                                                            state = NpuCompileState.NOT_COMPILED,
+                                                            cacheBytes = 0L,
+                                                            backendLabel = null,
+                                                            compileDurationMs = 0L,
+                                                            errorMessage = null
+                                                        )
+                                                    )
+                                                }
+                                                LaunchedEffect(
+                                                    selectedLlm,
+                                                    isSelectedLlmDownloaded,
+                                                    npuCompileState.isCompiling,
+                                                    npuCompileState.lastResultMessage,
+                                                    npuCompileState.lastError,
+                                                    storageVersion,
+                                                    storageRefreshTick
+                                                ) {
+                                                    compiledInfo = withContext(Dispatchers.IO) {
+                                                        OnDeviceNpuCompiler.inspectStatus(context, selectedLlm)
+                                                    }
+                                                }
+
+                                                val isCompilingThis = npuCompileState.isCompiling &&
+                                                    npuCompileState.activeModel == selectedLlm
+                                                val (badgeLabel, badgeEmphasized) = when {
+                                                    isCompilingThis || compiledInfo.state == NpuCompileState.COMPILING ->
+                                                        "Compiling..." to true
+                                                    compiledInfo.state == NpuCompileState.COMPILED ->
+                                                        "Compiled · ${formatStorageBytesLabel(compiledInfo.cacheBytes)}" to true
+                                                    compiledInfo.state == NpuCompileState.STALE ->
+                                                        "Stale" to false
+                                                    compiledInfo.state == NpuCompileState.FAILED ->
+                                                        "Failed" to false
+                                                    else ->
+                                                        "Not compiled" to false
+                                                }
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = compiledInfo.backendLabel ?: "NPU Binary Cache",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    CapabilityBadge(
+                                                        text = badgeLabel,
+                                                        emphasized = badgeEmphasized
+                                                    )
+                                                }
+
+                                                if (isCompilingThis && npuCompileState.statusMessage.isNotBlank()) {
+                                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                                    Text(
+                                                        text = npuCompileState.statusMessage,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                } else if (compiledInfo.state == NpuCompileState.FAILED &&
+                                                    !compiledInfo.errorMessage.isNullOrBlank()
+                                                ) {
+                                                    Text(
+                                                        text = compiledInfo.errorMessage ?: "",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
+
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    OutlinedButton(
+                                                        enabled = !npuCompileState.isCompiling,
+                                                        onClick = {
+                                                            OnDeviceNpuCompiler.compileModelOnceAsync(
+                                                                context = context,
+                                                                llmChoice = selectedLlm,
+                                                                smartPipeline = smartPipeline
+                                                            ) {
+                                                                storageRefreshTick++
+                                                            }
+                                                        },
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Text(
+                                                            when (compiledInfo.state) {
+                                                                NpuCompileState.COMPILED, NpuCompileState.STALE -> "Recompile"
+                                                                else -> "Compile for NPU"
+                                                            }
+                                                        )
+                                                    }
+                                                    if (compiledInfo.cacheBytes > 0L ||
+                                                        compiledInfo.state == NpuCompileState.FAILED
+                                                    ) {
+                                                        OutlinedButton(
+                                                            enabled = !npuCompileState.isCompiling,
+                                                            onClick = {
+                                                                scope.launch(Dispatchers.IO) {
+                                                                    smartPipeline.evictAllModels("clearing compiled NPU cache")
+                                                                    OnDeviceNpuCompiler.clearCompiledCache(context, selectedLlm)
+                                                                    storageRefreshTick++
+                                                                }
+                                                            }
+                                                        ) {
+                                                            Text("Clear")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             else -> {
                                 key("openai_llm_endpoint") {
@@ -3436,11 +3626,10 @@ fun SpeechRecognitionSettingsSection(
         // 5. Hardware Acceleration Selector (Auto / NPU / GPU / CPU)
         val parakeetUsesHwAccel = settings.parakeetUltraVariant == ParakeetUltraVariant.LITERT_NPU ||
             settings.parakeetUltraVariant == ParakeetUltraVariant.LITERT_FP16
-        val localLlmUsesLitertDelegate = settings.isLocalLlmEnabled &&
-            settings.selectedLlmModel.runtimeBackend == LlmRuntimeBackend.LITERT_LM
+        val localLlmUsesHwAccel = settings.isLocalLlmEnabled
         val accelEnabled = (!isNemotronSelected && !isParakeetSelected && !isCohereSelected && !isParakeetReduxSelected) ||
             (isParakeetSelected && parakeetUsesHwAccel) ||
-            localLlmUsesLitertDelegate
+            localLlmUsesHwAccel
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -3470,7 +3659,7 @@ fun SpeechRecognitionSettingsSection(
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                             if ((isNemotronSelected || isCohereSelected || isParakeetReduxSelected || (isParakeetSelected && !parakeetUsesHwAccel)) &&
-                                localLlmUsesLitertDelegate
+                                localLlmUsesHwAccel
                             ) {
                                 CapabilityBadge(text = settings.selectedLlmModel.shortLabel)
                             } else if (!accelEnabled) {

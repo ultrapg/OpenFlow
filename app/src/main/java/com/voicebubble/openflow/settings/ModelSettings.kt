@@ -751,7 +751,7 @@ enum class LlmModelChoice(
         estimatedStandaloneRamMb = 950,
         estimatedIncrementalRamMb = 420,
         supportsThinking = false,
-        supportsNpuBackend = false,
+        supportsNpuBackend = true,
         promptTier = LlmPromptTier.SPOKENLY_CLEANUP_1,
         preferredMaxContextTokens = 4_096,
         thinkingTokenBudgetCap = 0,
@@ -1176,7 +1176,8 @@ data class ModelSettings(
     val cohereTranscriptMode: CohereTranscriptMode = CohereTranscriptMode.VERBATIM,
     val cohereAutoLanguage: Boolean = true,
     val cohereLanguage: String = defaultCohereLanguage(),
-    val parakeetReduxModeEnabled: Boolean = false
+    val parakeetReduxModeEnabled: Boolean = false,
+    val experimentalOnDeviceNpuCompilerEnabled: Boolean = false
 ) {
     /**
      * `Voz` is the core STT engine (on-device unless [isRemoteVozActive] is true) and cannot be disabled.
@@ -1609,6 +1610,7 @@ data class ModelSettings(
         const val KEY_COHERE_AUTO_LANGUAGE = "cohere_auto_language"
         const val KEY_COHERE_LANGUAGE = "cohere_language"
         const val KEY_PARAKEET_REDUX_MODE_ENABLED = "parakeet_redux_mode_enabled"
+        const val KEY_EXPERIMENTAL_ON_DEVICE_NPU_COMPILER = "experimental_on_device_npu_compiler"
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 
         const val DEFAULT_MODEL_AUTO_UNLOAD_MINUTES = 5
@@ -1877,7 +1879,11 @@ data class ModelSettings(
                 cohereTranscriptMode = cohereTranscriptMode,
                 cohereAutoLanguage = prefs.getBoolean(KEY_COHERE_AUTO_LANGUAGE, true),
                 cohereLanguage = sanitizedCohereLang,
-                parakeetReduxModeEnabled = parakeetReduxEnabled
+                parakeetReduxModeEnabled = parakeetReduxEnabled,
+                experimentalOnDeviceNpuCompilerEnabled = prefs.getBoolean(
+                    KEY_EXPERIMENTAL_ON_DEVICE_NPU_COMPILER,
+                    false
+                )
             )
         }
 
@@ -1959,6 +1965,7 @@ data class ModelSettings(
                 .putBoolean(KEY_COHERE_AUTO_LANGUAGE, settings.cohereAutoLanguage)
                 .putString(KEY_COHERE_LANGUAGE, validCohereLang)
                 .putBoolean(KEY_PARAKEET_REDUX_MODE_ENABLED, parakeetReduxActive)
+                .putBoolean(KEY_EXPERIMENTAL_ON_DEVICE_NPU_COMPILER, settings.experimentalOnDeviceNpuCompilerEnabled)
                 .apply()
         }
 
@@ -2497,6 +2504,8 @@ object DesertAntModelStorage {
             if (llmChoice != null) {
                 val compilerCacheDir = File(context.applicationContext.cacheDir, "litert_llm_cache/${llmChoice.id}")
                 totalBytes += computeDirectoryBytes(compilerCacheDir)
+                val compiledNpuDir = File(context.applicationContext.noBackupFilesDir, "openflow_npu_compiled/${llmChoice.id}")
+                totalBytes += computeDirectoryBytes(compiledNpuDir)
             }
         }
         return totalBytes
@@ -2514,11 +2523,15 @@ object DesertAntModelStorage {
     }
 
     /**
-     * Reliably deletes [targetDir] and (if provided) [extraCacheDir], clearing cached directory-check
+     * Reliably deletes [targetDir] and (if provided) [extraCacheDir] / [extraNpuCacheDir], clearing cached directory-check
      * state and recovering from read-only files if needed. Returns `true` only once [targetDir]
      * no longer exists on disk.
      */
-    internal fun deleteModelDirectoryTree(targetDir: File, extraCacheDir: File? = null): Boolean {
+    internal fun deleteModelDirectoryTree(
+        targetDir: File,
+        extraCacheDir: File? = null,
+        extraNpuCacheDir: File? = null
+    ): Boolean {
         val targetPrefix = targetDir.absolutePath
         directoryCompleteCache.keys.removeAll { it == targetPrefix || it.startsWith("$targetPrefix/") || it.startsWith("$targetPrefix\\") }
 
@@ -2543,6 +2556,9 @@ object DesertAntModelStorage {
         if (extraCacheDir != null) {
             forceDelete(extraCacheDir)
         }
+        if (extraNpuCacheDir != null) {
+            forceDelete(extraNpuCacheDir)
+        }
         val deleted = primaryDeleted && !targetDir.exists()
         if (deleted) {
             notifyStorageChanged()
@@ -2551,7 +2567,7 @@ object DesertAntModelStorage {
     }
 
     /**
-     * Deletes cached files on disk for [model] (plus compiled LiteRT-LM cache for LLMs).
+     * Deletes cached files on disk for [model] (plus compiled LiteRT-LM & NPU caches for LLMs).
      * Local `Voz` is blocked unless [allowRequired] is `true` (e.g. when Remote Voz API is active).
      */
     fun deleteModelCache(
@@ -2561,14 +2577,14 @@ object DesertAntModelStorage {
     ): Boolean {
         if (model.isRequired && !allowRequired) return false
         val root = modelCacheRoot(context, model)
-        val extraCompilerCache = if (model.isLlmModel) {
-            LlmModelChoice.fromDesertAntModel(model)?.let {
-                File(context.applicationContext.cacheDir, "litert_llm_cache/${it.id}")
-            }
-        } else {
-            null
+        val llmChoice = if (model.isLlmModel) LlmModelChoice.fromDesertAntModel(model) else null
+        val extraCompilerCache = llmChoice?.let {
+            File(context.applicationContext.cacheDir, "litert_llm_cache/${it.id}")
         }
-        return deleteModelDirectoryTree(root, extraCompilerCache)
+        val extraNpuCache = llmChoice?.let {
+            File(context.applicationContext.noBackupFilesDir, "openflow_npu_compiled/${it.id}")
+        }
+        return deleteModelDirectoryTree(root, extraCompilerCache, extraNpuCache)
     }
 
     /**

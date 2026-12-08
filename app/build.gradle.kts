@@ -14,6 +14,12 @@
  * limitations under the License.
  */
 
+import java.net.HttpURLConnection
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -33,8 +39,8 @@ android {
         applicationId = "com.voicebubble.openflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 81
-        versionName = "2.39.0"
+        versionCode = 82
+        versionName = "2.40.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -49,6 +55,25 @@ android {
                 abiFilters += listOf("arm64-v8a")
             }
         }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags("-std=c++17", "-O3")
+                arguments(
+                    "-DANDROID_STL=c++_static",
+                    "-DOPENFLOW_LLAMA_GEN_DIR=${layout.buildDirectory.dir("generated/llama_hexagon").get().asFile.absolutePath}"
+                )
+            }
+        }
+    }
+
+    ndkVersion = "28.0.12433566"
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     sourceSets {
@@ -59,6 +84,8 @@ android {
                 assets.srcDirs("src/main/assets", bundledCacheDir.absolutePath)
             }
             assets.srcDir(layout.buildDirectory.dir("generated/qnnlibs_litert_assets"))
+            assets.srcDir(layout.buildDirectory.dir("generated/llama_hexagon/assets"))
+            jniLibs.srcDir(layout.buildDirectory.dir("generated/llama_hexagon/jniLibs"))
         }
     }
 
@@ -188,8 +215,7 @@ dependencies {
     implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.3.2")
     implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.3.2")
 
-    // Lightweight prebuilt llama.cpp Android runtime (arm64-v8a, 16KB aligned, Qwen3 GGUF) for Spokenly Cleanup 1
-    implementation("dev.ffmpegkit-maintained:llama-android:0.1.1")
+    // Note: llama.cpp v1.1.1 + Qualcomm Hexagon HTP NPU native runtime is staged by `prepareLlamaHexagonNative`
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
@@ -235,12 +261,144 @@ val extractLitertQnnLibs = tasks.register<Sync>("extractLitertQnnLibs") {
     into(layout.buildDirectory.dir("generated/qnnlibs_litert_assets/qnnlibs_litert"))
 }
 
+val prepareLlamaHexagonNative = tasks.register("prepareLlamaHexagonNative") {
+    val genDir = layout.buildDirectory.dir("generated/llama_hexagon")
+    val cacheDir = File(gradle.gradleUserHomeDir, "caches/openflow-llama-hexagon-v1.1.1-1")
+    outputs.dir(genDir)
+
+    doLast {
+        data class TarSpec(val name: String, val sha256: String, val url: String)
+        val specs = listOf(
+            TarSpec(
+                name = "llamadart-native-android-arm64-hexagon-v1.1.1-1.tar.gz",
+                sha256 = "2fb875aac13b0eb953fa49d28c25436d040e71d2f1e51b09c06b503e3831cb21",
+                url = "https://github.com/leehack/llamadart-native/releases/download/v1.1.1-1/llamadart-native-android-arm64-hexagon-v1.1.1-1.tar.gz"
+            ),
+            TarSpec(
+                name = "llamadart-native-android-arm64-v1.1.1-1.tar.gz",
+                sha256 = "07a2e4ca10168da5c3ddfce87e120618a2610f1610aa9433d993b322ecb6018f",
+                url = "https://github.com/leehack/llamadart-native/releases/download/v1.1.1-1/llamadart-native-android-arm64-v1.1.1-1.tar.gz"
+            ),
+            TarSpec(
+                name = "llamadart-native-headers-v1.1.1-1.tar.gz",
+                sha256 = "7f8e3032d1eed97930b6371cefe3bb820733cc4de0d7622bd28845b63f615605",
+                url = "https://github.com/leehack/llamadart-native/releases/download/v1.1.1-1/llamadart-native-headers-v1.1.1-1.tar.gz"
+            )
+        )
+
+        fun sha256Hex(file: File): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            return md.digest().joinToString("") { b -> "%02x".format(b) }
+        }
+
+        fun runTar(vararg args: String) {
+            val proc = ProcessBuilder(listOf("tar") + args)
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader().readText()
+            val code = proc.waitFor()
+            if (code != 0) {
+                throw GradleException("tar ${args.joinToString(" ")} failed ($code): $out")
+            }
+        }
+
+        val outRoot = genDir.get().asFile
+        val stampFile = File(outRoot, ".v1.1.1-1.stamp")
+        val incDir = File(outRoot, "include")
+        val jniDir = File(outRoot, "jniLibs/arm64-v8a")
+        val assetDir = File(outRoot, "assets/llama_hexagon")
+        val expectedStamp = specs.joinToString("|") { it.sha256 }
+        if (stampFile.isFile &&
+            stampFile.readText() == expectedStamp &&
+            File(jniDir, "libllama.so").isFile &&
+            File(jniDir, "libggml-hexagon.so").isFile &&
+            File(incDir, "llama_cpp/include/llama.h").isFile &&
+            File(assetDir, "libggml-htp-v75.so").isFile
+        ) {
+            return@doLast
+        }
+
+        cacheDir.mkdirs()
+        for (spec in specs) {
+            val target = File(cacheDir, spec.name)
+            if (target.isFile && sha256Hex(target) == spec.sha256) {
+                continue
+            }
+            val tmp = File(cacheDir, "${spec.name}.tmp")
+            logger.lifecycle("Downloading ${spec.name} for llama.cpp + Hexagon HTP...")
+            val conn = URI(spec.url).toURL().openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 30_000
+            conn.readTimeout = 120_000
+            conn.inputStream.use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output, bufferSize = 64 * 1024) }
+            }
+            val actual = sha256Hex(tmp)
+            if (actual != spec.sha256) {
+                tmp.delete()
+                throw GradleException("SHA-256 mismatch for ${spec.name}: expected ${spec.sha256}, got $actual")
+            }
+            Files.move(
+                tmp.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING
+            )
+        }
+
+        outRoot.deleteRecursively()
+        incDir.mkdirs()
+        jniDir.mkdirs()
+        assetDir.mkdirs()
+
+        val hexTar = File(cacheDir, specs[0].name).absolutePath
+        val coreTar = File(cacheDir, specs[1].name).absolutePath
+        val hdrTar = File(cacheDir, specs[2].name).absolutePath
+
+        runTar("-xzf", hdrTar, "-C", incDir.absolutePath, "llama_cpp/include", "llama_cpp/ggml/include")
+        runTar(
+            "-xzf", coreTar, "-C", jniDir.absolutePath,
+            "./libllama.so",
+            "./libggml.so",
+            "./libggml-base.so",
+            "./libggml-cpu-android_armv8.0_1.so",
+            "./libggml-cpu-android_armv8.2_2.so",
+            "./libggml-cpu-android_armv8.6_1.so"
+        )
+        runTar("-xzf", hexTar, "-C", jniDir.absolutePath, "libggml-hexagon.so")
+        runTar(
+            "-xzf", hexTar, "-C", assetDir.absolutePath, "--strip-components=2",
+            "assets/hexagon/libggml-htp-v73.so",
+            "assets/hexagon/libggml-htp-v75.so",
+            "assets/hexagon/libggml-htp-v79.so",
+            "assets/hexagon/libggml-htp-v81.so",
+            "assets/hexagon/libggml-htp-v85.so"
+        )
+        stampFile.writeText(expectedStamp)
+    }
+}
+
 tasks.configureEach {
     if ((name.startsWith("merge") && name.contains("Assets")) ||
         (name.startsWith("generate") && name.contains("Assets")) ||
         name.contains("lint", ignoreCase = true)
     ) {
         dependsOn(extractLitertQnnLibs)
+        dependsOn(prepareLlamaHexagonNative)
+    }
+    if (name == "preBuild" ||
+        name.startsWith("configureCMake") ||
+        name.startsWith("buildCMake") ||
+        (name.startsWith("merge") && name.contains("JniLib"))
+    ) {
+        dependsOn(prepareLlamaHexagonNative)
     }
 }
 

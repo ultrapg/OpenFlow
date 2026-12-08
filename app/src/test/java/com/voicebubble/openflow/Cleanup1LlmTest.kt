@@ -59,7 +59,7 @@ class Cleanup1LlmTest {
         assertFalse(choice.supportsThinking)
         assertTrue(choice.defaultDisableThinking)
         assertFalse(choice.supportsPrefaceKvPrefill)
-        assertFalse(choice.supportsNpuBackend)
+        assertTrue(choice.supportsNpuBackend)
         assertFalse(choice.hasDynamicKvCache)
         assertTrue(LlmModelChoice.isSupportedId("cleanup_1"))
         assertEquals(LlmModelChoice.CLEANUP_1, LlmModelChoice.fromId("cleanup_1"))
