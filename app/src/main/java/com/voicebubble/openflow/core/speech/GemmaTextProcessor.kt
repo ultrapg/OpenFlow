@@ -212,8 +212,7 @@ class GemmaTextProcessor(
     private val modelDir: File,
     private val accelerator: HardwareAccelerator,
     private val memoryMode: GemmaMemoryMode = GemmaMemoryMode.HIGH_HEADROOM,
-    val llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
-    private val experimentalOnDeviceNpuCompiler: Boolean = false
+    val llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B
 ) : AutoCloseable {
 
     constructor(
@@ -221,15 +220,13 @@ class GemmaTextProcessor(
         modelDir: File,
         accelerator: HardwareAccelerator,
         lowMemoryPressure: Boolean,
-        llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
-        experimentalOnDeviceNpuCompiler: Boolean = false
+        llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B
     ) : this(
         context = context,
         modelDir = modelDir,
         accelerator = accelerator,
         memoryMode = if (lowMemoryPressure) GemmaMemoryMode.LOW_MEMORY else GemmaMemoryMode.HIGH_HEADROOM,
-        llmChoice = llmChoice,
-        experimentalOnDeviceNpuCompiler = experimentalOnDeviceNpuCompiler
+        llmChoice = llmChoice
     )
 
     companion object {
@@ -2495,14 +2492,9 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             llmChoice: LlmModelChoice,
             accelerator: HardwareAccelerator,
             hasHardwareNpu: Boolean,
-            hasCustomNpuModelFile: Boolean,
-            experimentalOnDeviceNpuCompiler: Boolean = false,
-            hasCompiledNpuCache: Boolean = false
+            hasCustomNpuModelFile: Boolean
         ): Boolean {
-            val modelSupportsNpu = llmChoice.supportsNpuBackend ||
-                hasCustomNpuModelFile ||
-                (llmChoice.runtimeBackend == LlmRuntimeBackend.LITERT_LM &&
-                    (experimentalOnDeviceNpuCompiler || hasCompiledNpuCache))
+            val modelSupportsNpu = llmChoice.supportsNpuBackend || hasCustomNpuModelFile
             if (!modelSupportsNpu) return false
             return accelerator == HardwareAccelerator.NPU ||
                 (accelerator == HardwareAccelerator.AUTO && hasHardwareNpu)
@@ -3074,7 +3066,6 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
 
             val profile = NpuHardwareManager.detectHardwareProfile()
             val metadata = detectModelMetadata(modelFile)
-            val hasCompiledNpuCache = OnDeviceNpuCompiler.hasValidCompiledCache(appContext, llmChoice, modelFile)
             effectiveSupportsThinking = metadata.supportsThinking
             if (candidates.isEmpty()) {
                 candidates = buildBackendCandidates(profile, metadata)
@@ -3113,17 +3104,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                     }
                 }
 
-                val candidateCacheDir = if (candidate.isNpu &&
-                    llmChoice.runtimeBackend == LlmRuntimeBackend.LITERT_LM &&
-                    (hasCompiledNpuCache || experimentalOnDeviceNpuCompiler)
-                ) {
-                    OnDeviceNpuCompiler.compiledCacheDir(appContext, llmChoice).apply { mkdirs() }
-                } else {
-                    cacheDirectory
-                }
-
                 val guardPlan = prepareBackendInitAttempt(
-                    cacheDir = candidateCacheDir,
+                    cacheDir = cacheDirectory,
                     backendKey = backendKey,
                     isCpuBackend = isCpuCandidate
                 )
@@ -3145,7 +3127,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 for (maxTokens in tokenWindowCandidates) {
                     val initStartMs = SystemClock.elapsedRealtime()
                     var createdEngine: Engine? = null
-                    writeBackendInitInflightLock(candidateCacheDir, backendKey)
+                    writeBackendInitInflightLock(cacheDirectory, backendKey)
                     try {
                         val preferredActivationType = preferredActivationDataType(
                             llmChoice = llmChoice,
@@ -3194,7 +3176,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                             ExperimentalFlags.enableBenchmark = false
                         }
 
-                        markBackendInitSuccess(candidateCacheDir, backendKey)
+                        markBackendInitSuccess(cacheDirectory, backendKey)
                         val elapsedMs = SystemClock.elapsedRealtime() - initStartMs
                         engine = createdEngine
                         activeCandidateIndex = idx
@@ -3209,7 +3191,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                         )
                         return
                     } catch (t: Throwable) {
-                        clearBackendInitInflightLock(candidateCacheDir, backendKey)
+                        clearBackendInitInflightLock(cacheDirectory, backendKey)
                         createdEngine?.let { runCatching { it.close() } }
                         lastError = t
                         Log.w(
@@ -3259,14 +3241,11 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         val list = mutableListOf<BackendCandidate>()
 
         val hasCustomNpuModelFile = modelFile.name != llmChoice.modelFileName
-        val hasCompiledNpuCache = OnDeviceNpuCompiler.hasValidCompiledCache(appContext, llmChoice, modelFile)
         val allowNpu = shouldAllowNpuBackend(
             llmChoice = llmChoice,
             accelerator = accelerator,
             hasHardwareNpu = profile.hasHardwareNpu,
-            hasCustomNpuModelFile = hasCustomNpuModelFile,
-            experimentalOnDeviceNpuCompiler = experimentalOnDeviceNpuCompiler,
-            hasCompiledNpuCache = hasCompiledNpuCache
+            hasCustomNpuModelFile = hasCustomNpuModelFile
         )
 
         if (allowNpu) {

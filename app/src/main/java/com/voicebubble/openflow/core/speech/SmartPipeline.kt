@@ -1451,8 +1451,7 @@ class SmartPipeline(
                                     modelDir = modelDir,
                                     accelerator = activeSnap.hardwareAccelerator,
                                     memoryMode = memBeforeLlm.gemmaMemoryMode,
-                                    llmChoice = selectedLlm,
-                                    experimentalOnDeviceNpuCompiler = activeSnap.experimentalOnDeviceNpuCompilerEnabled
+                                    llmChoice = selectedLlm
                                 )
                                 loadedLlmChoice = selectedLlm
                                 gemmaWarmedUp = false
@@ -2069,7 +2068,6 @@ class SmartPipeline(
                 appliedSettingsSnapshot?.isRemoteVozActive == snapshot.isRemoteVozActive &&
                 appliedSettingsSnapshot?.isRemoteEarActive == snapshot.isRemoteEarActive &&
                 appliedSettingsSnapshot?.hardwareAccelerator == snapshot.hardwareAccelerator &&
-                appliedSettingsSnapshot?.experimentalOnDeviceNpuCompilerEnabled == snapshot.experimentalOnDeviceNpuCompilerEnabled &&
                 appliedSettingsSnapshot?.nemotronLivePreviewInBubble == snapshot.nemotronLivePreviewInBubble
             val parakeetSelectionUnchanged = appliedSettingsSnapshot != null &&
                 appliedSettingsSnapshot?.parakeetUltraModeEnabled == snapshot.parakeetUltraModeEnabled &&
@@ -2118,7 +2116,6 @@ class SmartPipeline(
                 closeParakeetReduxLocked()
                 val shouldCloseLocalGemma = !snapshot.isLocalLlmEnabled ||
                     (loadedLlmChoice != null && loadedLlmChoice != snapshot.selectedLlmModel) ||
-                    (appliedSettingsSnapshot?.experimentalOnDeviceNpuCompilerEnabled != snapshot.experimentalOnDeviceNpuCompilerEnabled) ||
                     (accelChanged && gemmaProcessor != null)
                 if (shouldCloseLocalGemma && gemmaProcessor != null) {
                     closeGemmaLocked()
@@ -2487,8 +2484,7 @@ class SmartPipeline(
                     closePunctLocked()
                 }
                 val shouldCloseLocalGemma = !snapshot.isLocalLlmEnabled ||
-                    (loadedLlmChoice != null && loadedLlmChoice != snapshot.selectedLlmModel) ||
-                    (appliedSettingsSnapshot?.experimentalOnDeviceNpuCompilerEnabled != snapshot.experimentalOnDeviceNpuCompilerEnabled)
+                    (loadedLlmChoice != null && loadedLlmChoice != snapshot.selectedLlmModel)
                 if (shouldCloseLocalGemma && gemmaProcessor != null) {
                     closeGemmaLocked()
                     System.gc()
@@ -3574,8 +3570,7 @@ class SmartPipeline(
                         modelDir = modelDir,
                         accelerator = activeSettings.hardwareAccelerator,
                         memoryMode = memNow.gemmaMemoryMode,
-                        llmChoice = selectedLlm,
-                        experimentalOnDeviceNpuCompiler = activeSettings.experimentalOnDeviceNpuCompilerEnabled
+                        llmChoice = selectedLlm
                     ).also {
                         gemmaProcessor = it
                         loadedLlmChoice = selectedLlm
@@ -4934,8 +4929,7 @@ class SmartPipeline(
                         modelDir = modelDir,
                         accelerator = activeSettings.hardwareAccelerator,
                         memoryMode = llmMem.gemmaMemoryMode,
-                        llmChoice = selectedLlm,
-                        experimentalOnDeviceNpuCompiler = activeSettings.experimentalOnDeviceNpuCompilerEnabled
+                        llmChoice = selectedLlm
                     )
                     loadedLlmChoice = selectedLlm
                     gemmaWarmedUp = false
@@ -5353,8 +5347,7 @@ class SmartPipeline(
                     modelDir = modelDir,
                     accelerator = activeSettings.hardwareAccelerator,
                     memoryMode = memNow.gemmaMemoryMode,
-                    llmChoice = selectedLlm,
-                    experimentalOnDeviceNpuCompiler = activeSettings.experimentalOnDeviceNpuCompilerEnabled
+                    llmChoice = selectedLlm
                 ).also {
                     gemmaProcessor = it
                     loadedLlmChoice = selectedLlm

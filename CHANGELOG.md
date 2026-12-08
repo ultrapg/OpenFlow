@@ -2,6 +2,13 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.41.0] - 2026-12-08
+
+### Removed
+- **Experimental On-Device NPU Compiler (`OnDeviceNpuCompiler`):**
+  - Removed the opt-in on-device LiteRT-LM NPU compiler toggle, persistent `openflow_npu_compiled` cache, and Compile/Clear settings controls for `S1-mini` and `Gemma 4 E2B`.
+  - Retained the **`llama.cpp` Qualcomm Hexagon HTP NPU backend** (`OpenFlowLlamaJni`, `LlamaHexagonManager`, `libggml-hexagon.so`, and Hexagon CDSP skeletons) for **`Spokenly Cleanup 1`** with automatic CPU fallback.
+
 ## [2.40.0] - 2026-12-08
 
 ### Added

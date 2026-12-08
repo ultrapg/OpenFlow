@@ -2789,7 +2789,7 @@ class SmartPipelineTest {
                 assertTrue("${choice.id} must allow NPU backend probing", choice.supportsNpuBackend)
             } else {
                 assertFalse(
-                    "Standard CPU/GPU ${choice.id} bundle must disable NPU JIT probing unless a custom *_npu.litertlm file or compiled NPU cache is present",
+                    "Standard CPU/GPU ${choice.id} bundle must disable NPU JIT probing unless a custom *_npu.litertlm file is side-loaded",
                     choice.supportsNpuBackend
                 )
             }

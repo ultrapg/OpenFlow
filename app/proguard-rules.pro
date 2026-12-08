@@ -31,7 +31,7 @@
 }
 -dontwarn ai.onnxruntime.**
 
-# OpenFlow Native llama.cpp + Qualcomm Hexagon HTP JNI & On-Device NPU Compiler
+# OpenFlow Native llama.cpp + Qualcomm Hexagon HTP JNI
 -keep class com.voicebubble.openflow.core.speech.OpenFlowLlamaJni { *; }
 -keepclassmembers class com.voicebubble.openflow.core.speech.OpenFlowLlamaJni {
     native <methods>;
@@ -40,7 +40,6 @@
 -keep class com.voicebubble.openflow.core.speech.OpenFlowLlamaModel { *; }
 -keep class com.voicebubble.openflow.core.speech.OpenFlowLlamaResult { *; }
 -keep class com.voicebubble.openflow.core.speech.LlamaHexagonManager { *; }
--keep class com.voicebubble.openflow.core.speech.OnDeviceNpuCompiler { *; }
 
 # OpenFlow Core & Persistence
 -keep class com.voicebubble.openflow.core.database.** { *; }
