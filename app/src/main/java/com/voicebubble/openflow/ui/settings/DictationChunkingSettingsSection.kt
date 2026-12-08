@@ -49,7 +49,8 @@ fun DictationChunkingSettingsSection(
     isParakeetUltraMode: Boolean = false,
     parakeetUltraVariant: ParakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU,
     isCohereTranscribeMode: Boolean = false,
-    cohereTranscribeVariant: CohereTranscribeVariant = CohereTranscribeVariant.ONNX_INT8
+    cohereTranscribeVariant: CohereTranscribeVariant = CohereTranscribeVariant.ONNX_INT8,
+    isParakeetReduxMode: Boolean = false
 ) {
     val context = LocalContext.current
     var settings by remember { mutableStateOf(DictationChunkSettings.load(context)) }
@@ -114,6 +115,19 @@ fun DictationChunkingSettingsSection(
                     ) {
                         Text(
                             text = "Cohere · ${cohereTranscribeVariant.shortLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                } else if (isParakeetReduxMode) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = "Redux · 199 MB",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,

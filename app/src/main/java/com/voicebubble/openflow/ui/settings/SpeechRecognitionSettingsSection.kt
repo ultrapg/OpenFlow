@@ -328,12 +328,18 @@ fun SpeechRecognitionSettingsSection(
                     } else {
                         settings.cohereTranscribeModeEnabled
                     }
+                    val nextRedux = if (DesertAntModel.PARAKEET_REDUX in deletedModels) {
+                        false
+                    } else {
+                        settings.parakeetReduxModeEnabled
+                    }
                     if (nextEar != settings.earEnabled ||
                         nextPunct != settings.punctEnabled ||
                         nextGemma != settings.gemmaEnabled ||
                         nextNemotron != settings.nemotronLiveModeEnabled ||
                         nextParakeet != settings.parakeetUltraModeEnabled ||
-                        nextCohere != settings.cohereTranscribeModeEnabled
+                        nextCohere != settings.cohereTranscribeModeEnabled ||
+                        nextRedux != settings.parakeetReduxModeEnabled
                     ) {
                         persistAndReload(
                             settings.copy(
@@ -342,7 +348,8 @@ fun SpeechRecognitionSettingsSection(
                                 gemmaEnabled = nextGemma,
                                 nemotronLiveModeEnabled = nextNemotron,
                                 parakeetUltraModeEnabled = nextParakeet,
-                                cohereTranscribeModeEnabled = nextCohere
+                                cohereTranscribeModeEnabled = nextCohere,
+                                parakeetReduxModeEnabled = nextRedux
                             )
                         )
                     } else {
@@ -694,6 +701,7 @@ fun SpeechRecognitionSettingsSection(
                     DesertAntModel.NEMOTRON_3_5_INT8 -> settings.copy(nemotronLiveModeEnabled = false)
                     DesertAntModel.PARAKEET_ULTRA -> settings.copy(parakeetUltraModeEnabled = false)
                     DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> settings.copy(cohereTranscribeModeEnabled = false)
+                    DesertAntModel.PARAKEET_REDUX -> settings.copy(parakeetReduxModeEnabled = false)
                     else -> settings
                 }
                 persistAndReload(updated)
@@ -701,6 +709,7 @@ fun SpeechRecognitionSettingsSection(
         } else if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+            ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
             triggerNemotronChunkSelection(
                 context = context,
                 scope = scope,
@@ -717,6 +726,7 @@ fun SpeechRecognitionSettingsSection(
         } else if (model == DesertAntModel.PARAKEET_ULTRA) {
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+            ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
             startParakeetVariantDownload(
                 context = context,
                 scope = scope,
@@ -733,6 +743,7 @@ fun SpeechRecognitionSettingsSection(
         } else if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) {
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
+            ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
             startCohereVariantDownload(
                 context = context,
                 scope = scope,
@@ -785,24 +796,51 @@ fun SpeechRecognitionSettingsSection(
                             DesertAntModel.NEMOTRON_3_5_INT8 -> settings.copy(
                                 nemotronLiveModeEnabled = true,
                                 parakeetUltraModeEnabled = false,
-                                cohereTranscribeModeEnabled = false
+                                cohereTranscribeModeEnabled = false,
+                                parakeetReduxModeEnabled = false
                             )
                             DesertAntModel.PARAKEET_ULTRA -> settings.copy(
                                 parakeetUltraModeEnabled = true,
                                 nemotronLiveModeEnabled = false,
-                                cohereTranscribeModeEnabled = false
+                                cohereTranscribeModeEnabled = false,
+                                parakeetReduxModeEnabled = false
                             )
                             DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> settings.copy(
                                 cohereTranscribeModeEnabled = true,
                                 nemotronLiveModeEnabled = false,
-                                parakeetUltraModeEnabled = false
+                                parakeetUltraModeEnabled = false,
+                                parakeetReduxModeEnabled = false
+                            )
+                            DesertAntModel.PARAKEET_REDUX -> settings.copy(
+                                parakeetReduxModeEnabled = true,
+                                nemotronLiveModeEnabled = false,
+                                parakeetUltraModeEnabled = false,
+                                cohereTranscribeModeEnabled = false
                             )
                             else -> settings
                         }
                         persistAndReload(updated)
                     }
                 } else {
-                    if (model.isLlmModel) {
+                    if (model == DesertAntModel.PARAKEET_REDUX) {
+                        ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
+                        ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
+                        ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+                        if (!settings.parakeetReduxModeEnabled ||
+                            settings.nemotronLiveModeEnabled ||
+                            settings.parakeetUltraModeEnabled ||
+                            settings.cohereTranscribeModeEnabled
+                        ) {
+                            persistAndReload(
+                                settings.copy(
+                                    parakeetReduxModeEnabled = true,
+                                    nemotronLiveModeEnabled = false,
+                                    parakeetUltraModeEnabled = false,
+                                    cohereTranscribeModeEnabled = false
+                                )
+                            )
+                        }
+                    } else if (model.isLlmModel) {
                         val llmChoice = LlmModelChoice.fromDesertAntModel(model) ?: settings.selectedLlmModel
                         val nextDisableThinking = if (llmChoice != settings.selectedLlmModel) {
                             llmChoice.defaultDisableThinking
@@ -855,6 +893,11 @@ fun SpeechRecognitionSettingsSection(
     val isCohereSelected = (settings.cohereTranscribeModeEnabled || isCoherePendingDownload) &&
         !isNemotronSelected &&
         !isParakeetSelected
+    val isParakeetReduxPendingDownload = DesertAntModel.PARAKEET_REDUX in downloadState.pendingAutoEnableModels
+    val isParakeetReduxSelected = (settings.parakeetReduxModeEnabled || isParakeetReduxPendingDownload) &&
+        !isNemotronSelected &&
+        !isParakeetSelected &&
+        !isCohereSelected
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -917,6 +960,7 @@ fun SpeechRecognitionSettingsSection(
                                             isNemotronSelected -> "Nemotron 3.5 Live"
                                             isParakeetSelected -> "Parakeet Ultra"
                                             isCohereSelected -> "Cohere Transcribe 2 Nano"
+                                            isParakeetReduxSelected -> "Parakeet Redux"
                                             else -> "Voz + Ear"
                                         },
                                         style = MaterialTheme.typography.bodyLarge,
@@ -938,6 +982,10 @@ fun SpeechRecognitionSettingsSection(
                                             text = "ONNX · 14 langs",
                                             emphasized = true
                                         )
+                                        isParakeetReduxSelected -> CapabilityBadge(
+                                            text = "Low RAM · 199 MB",
+                                            emphasized = true
+                                        )
                                         else -> CapabilityBadge(text = "Standard")
                                     }
                                 }
@@ -949,6 +997,8 @@ fun SpeechRecognitionSettingsSection(
                                             "${activeParakeetVariantDisplay.displayLabel} · 25 langs"
                                         isCohereSelected ->
                                             "${settings.cohereTranscribeVariant.shortLabel} · ${settings.cohereTranscriptMode.shortLabel} · ${if (settings.cohereAutoLanguage) "Auto" else settings.cohereLanguage.uppercase(Locale.ROOT)}"
+                                        isParakeetReduxSelected ->
+                                            "1.58-bit CPU · 25 langs"
                                         settings.isRemoteVozActive ->
                                             "Remote API"
                                         else ->
@@ -975,7 +1025,7 @@ fun SpeechRecognitionSettingsSection(
                                 Column {
                                     Text(
                                         text = "Voz + Ear",
-                                        fontWeight = if (!isNemotronSelected && !isParakeetSelected && !isCohereSelected) FontWeight.Bold else FontWeight.Medium
+                                        fontWeight = if (!isNemotronSelected && !isParakeetSelected && !isCohereSelected && !isParakeetReduxSelected) FontWeight.Bold else FontWeight.Medium
                                     )
                                     Text(
                                         text = "25 langs · Default",
@@ -989,15 +1039,18 @@ fun SpeechRecognitionSettingsSection(
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
                                 if (settings.nemotronLiveModeEnabled ||
                                     settings.parakeetUltraModeEnabled ||
-                                    settings.cohereTranscribeModeEnabled
+                                    settings.cohereTranscribeModeEnabled ||
+                                    settings.parakeetReduxModeEnabled
                                 ) {
                                     persistAndReload(
                                         settings.copy(
                                             nemotronLiveModeEnabled = false,
                                             parakeetUltraModeEnabled = false,
-                                            cohereTranscribeModeEnabled = false
+                                            cohereTranscribeModeEnabled = false,
+                                            parakeetReduxModeEnabled = false
                                         )
                                     )
                                 }
@@ -1022,14 +1075,53 @@ fun SpeechRecognitionSettingsSection(
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
                                 if (!settings.parakeetUltraModeEnabled ||
                                     settings.nemotronLiveModeEnabled ||
-                                    settings.cohereTranscribeModeEnabled
+                                    settings.cohereTranscribeModeEnabled ||
+                                    settings.parakeetReduxModeEnabled
                                 ) {
                                     persistAndReload(
                                         settings.copy(
                                             parakeetUltraModeEnabled = true,
                                             nemotronLiveModeEnabled = false,
+                                            cohereTranscribeModeEnabled = false,
+                                            parakeetReduxModeEnabled = false
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        text = "Parakeet Redux",
+                                        fontWeight = if (isParakeetReduxSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "199 MB · 25 langs · Low RAM",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            onClick = {
+                                engineDropdownExpanded = false
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
+                                if (!settings.parakeetReduxModeEnabled ||
+                                    settings.nemotronLiveModeEnabled ||
+                                    settings.parakeetUltraModeEnabled ||
+                                    settings.cohereTranscribeModeEnabled
+                                ) {
+                                    persistAndReload(
+                                        settings.copy(
+                                            parakeetReduxModeEnabled = true,
+                                            nemotronLiveModeEnabled = false,
+                                            parakeetUltraModeEnabled = false,
                                             cohereTranscribeModeEnabled = false
                                         )
                                     )
@@ -1055,15 +1147,18 @@ fun SpeechRecognitionSettingsSection(
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
                                 if (!settings.cohereTranscribeModeEnabled ||
                                     settings.nemotronLiveModeEnabled ||
-                                    settings.parakeetUltraModeEnabled
+                                    settings.parakeetUltraModeEnabled ||
+                                    settings.parakeetReduxModeEnabled
                                 ) {
                                     persistAndReload(
                                         settings.copy(
                                             cohereTranscribeModeEnabled = true,
                                             nemotronLiveModeEnabled = false,
-                                            parakeetUltraModeEnabled = false
+                                            parakeetUltraModeEnabled = false,
+                                            parakeetReduxModeEnabled = false
                                         )
                                     )
                                 }
@@ -1087,6 +1182,7 @@ fun SpeechRecognitionSettingsSection(
                                 engineDropdownExpanded = false
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
                                 if (!isNemotronSelected) {
                                     handleOptionalToggle(DesertAntModel.NEMOTRON_3_5_INT8, true)
                                 }
@@ -1303,17 +1399,20 @@ fun SpeechRecognitionSettingsSection(
                             onSelectVariant = { targetVariant ->
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
                                 if (!settings.parakeetUltraModeEnabled ||
                                     settings.parakeetUltraVariant != targetVariant ||
                                     settings.nemotronLiveModeEnabled ||
-                                    settings.cohereTranscribeModeEnabled
+                                    settings.cohereTranscribeModeEnabled ||
+                                    settings.parakeetReduxModeEnabled
                                 ) {
                                     persistAndReload(
                                         settings.copy(
                                             parakeetUltraModeEnabled = true,
                                             parakeetUltraVariant = targetVariant,
                                             nemotronLiveModeEnabled = false,
-                                            cohereTranscribeModeEnabled = false
+                                            cohereTranscribeModeEnabled = false,
+                                            parakeetReduxModeEnabled = false
                                         )
                                     )
                                 }
@@ -1464,17 +1563,20 @@ fun SpeechRecognitionSettingsSection(
                             onSelectVariant = { targetVariant ->
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
                                 ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
                                 if (!settings.cohereTranscribeModeEnabled ||
                                     settings.cohereTranscribeVariant != targetVariant ||
                                     settings.nemotronLiveModeEnabled ||
-                                    settings.parakeetUltraModeEnabled
+                                    settings.parakeetUltraModeEnabled ||
+                                    settings.parakeetReduxModeEnabled
                                 ) {
                                     persistAndReload(
                                         settings.copy(
                                             cohereTranscribeModeEnabled = true,
                                             cohereTranscribeVariant = targetVariant,
                                             nemotronLiveModeEnabled = false,
-                                            parakeetUltraModeEnabled = false
+                                            parakeetUltraModeEnabled = false,
+                                            parakeetReduxModeEnabled = false
                                         )
                                     )
                                 }
@@ -1682,6 +1784,101 @@ fun SpeechRecognitionSettingsSection(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                } else if (isParakeetReduxSelected) {
+                    val reduxDownloadState = if (downloadState.activeModel == DesertAntModel.PARAKEET_REDUX &&
+                        (downloadState.isRunning || downloadState.isPaused)
+                    ) {
+                        downloadState
+                    } else {
+                        null
+                    }
+                    val reduxDownloaded = downloadedStatusMap[DesertAntModel.PARAKEET_REDUX] == true
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (reduxDownloadState != null) {
+                            ModelDownloadProgressSection(
+                                activeDownloadState = reduxDownloadState,
+                                onPause = { ModelDownloadManager.pauseDownloads() },
+                                onResume = { handleOptionalToggle(DesertAntModel.PARAKEET_REDUX, true) }
+                            )
+                        }
+                        if (!reduxDownloaded && reduxDownloadState == null) {
+                            OutlinedButton(
+                                onClick = { handleOptionalToggle(DesertAntModel.PARAKEET_REDUX, true) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudDownload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Download Parakeet Redux (~199 MB)")
+                            }
+                        }
+
+                        if (downloadState.errorMessage != null &&
+                            downloadState.activeModel == DesertAntModel.PARAKEET_REDUX
+                        ) {
+                            Text(
+                                text = downloadState.errorMessage ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Button(
+                                onClick = { handleOptionalToggle(DesertAntModel.PARAKEET_REDUX, true) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Resume")
+                            }
+                        }
+
+                        Text(
+                            text = "Parakeet Redux (1.58-bit) by Moondream (CC-BY-4.0) · Low-RAM ONNX CPU",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        HorizontalDivider()
+
+                        PunctuationFormatterPickerSection(
+                            settings = settings,
+                            selectedLoadState = pipelineStatus.modelStates[settings.selectedPunctModel.desertAntModel],
+                            downloadState = downloadState,
+                            downloadedStatusMap = downloadedStatusMap,
+                            onSelectOff = {
+                                ModelDownloadManager.cancelAllPunctAutoEnables()
+                                if (settings.punctEnabled) {
+                                    persistAndReload(settings.copy(punctEnabled = false))
+                                }
+                            },
+                            onSelectChoice = { choice ->
+                                val targetDesert = choice.desertAntModel
+                                val otherModel = PunctuationModelChoice.entries
+                                    .firstOrNull { it != choice }
+                                    ?.desertAntModel
+                                if (otherModel != null) {
+                                    ModelDownloadManager.cancelAutoEnable(otherModel)
+                                }
+                                persistAndReload(
+                                    settings.copy(
+                                        punctEnabled = true,
+                                        selectedPunctModel = choice
+                                    )
+                                )
+                            },
+                            onStartDownload = { model ->
+                                handleOptionalToggle(model, true)
+                            },
+                            onPauseDownload = { ModelDownloadManager.pauseDownloads() }
+                        )
+                    }
                 } else {
                     // Voz (Local or Remote API)
                     val vozTitle = if (settings.isRemoteVozActive) {
@@ -1803,6 +2000,7 @@ fun SpeechRecognitionSettingsSection(
                         downloadState.activeModel != DesertAntModel.NEMOTRON_3_5_INT8 &&
                         downloadState.activeModel != DesertAntModel.PARAKEET_ULTRA &&
                         downloadState.activeModel != DesertAntModel.COHERE_TRANSCRIBE_2_NANO &&
+                        downloadState.activeModel != DesertAntModel.PARAKEET_REDUX &&
                         downloadState.activeModel?.isPunctuationModel != true
                     ) {
                         Text(
@@ -1815,6 +2013,7 @@ fun SpeechRecognitionSettingsSection(
                                 it == DesertAntModel.NEMOTRON_3_5_INT8 ||
                                     it == DesertAntModel.PARAKEET_ULTRA ||
                                     it == DesertAntModel.COHERE_TRANSCRIBE_2_NANO ||
+                                    it == DesertAntModel.PARAKEET_REDUX ||
                                     it.isPunctuationModel
                             }
                             .distinct()
@@ -1935,6 +2134,11 @@ fun SpeechRecognitionSettingsSection(
                         if (settings.isLocalLlmEnabled || downloadedStatusMap[selectedLlmModel] == true) {
                             add(selectedLlmModel)
                         }
+                    }
+                    isParakeetReduxSelected -> buildList {
+                        add(DesertAntModel.PARAKEET_REDUX)
+                        add(settings.selectedPunctModel.desertAntModel)
+                        add(settings.selectedLlmModel.desertAntModel)
                     }
                     else -> listOf(
                         DesertAntModel.VOZ,
@@ -2120,7 +2324,12 @@ fun SpeechRecognitionSettingsSection(
                     .alpha(if (languageSelectorEnabled) 1f else DISABLED_SECTION_ALPHA),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val selectorTitle = if (!isNemotronSelected && !isParakeetSelected && !isCohereSelected && settings.earEnabled) {
+                val selectorTitle = if (!isNemotronSelected &&
+                    !isParakeetSelected &&
+                    !isCohereSelected &&
+                    !isParakeetReduxSelected &&
+                    settings.earEnabled
+                ) {
                     "Fallback Language"
                 } else {
                     "Language"
@@ -2130,7 +2339,7 @@ fun SpeechRecognitionSettingsSection(
                         "Auto-detected (disable above to pick)"
                     isCohereSelected && settings.cohereAutoLanguage ->
                         "Auto-detected (disable above to pick)"
-                    isParakeetSelected ->
+                    isParakeetSelected || isParakeetReduxSelected ->
                         "Formatting & fallback hint"
                     else ->
                         null
@@ -2156,7 +2365,7 @@ fun SpeechRecognitionSettingsSection(
                             Spacer(modifier = Modifier.width(8.dp))
                             CapabilityBadge(text = "Auto · 14")
                         }
-                        isParakeetSelected -> {
+                        isParakeetSelected || isParakeetReduxSelected -> {
                             Spacer(modifier = Modifier.width(8.dp))
                             CapabilityBadge(text = "Auto · 25")
                         }
@@ -3229,7 +3438,7 @@ fun SpeechRecognitionSettingsSection(
             settings.parakeetUltraVariant == ParakeetUltraVariant.LITERT_FP16
         val localLlmUsesLitertDelegate = settings.isLocalLlmEnabled &&
             settings.selectedLlmModel.runtimeBackend == LlmRuntimeBackend.LITERT_LM
-        val accelEnabled = (!isNemotronSelected && !isParakeetSelected && !isCohereSelected) ||
+        val accelEnabled = (!isNemotronSelected && !isParakeetSelected && !isCohereSelected && !isParakeetReduxSelected) ||
             (isParakeetSelected && parakeetUsesHwAccel) ||
             localLlmUsesLitertDelegate
         Card(
@@ -3260,7 +3469,7 @@ fun SpeechRecognitionSettingsSection(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if ((isNemotronSelected || isCohereSelected || (isParakeetSelected && !parakeetUsesHwAccel)) &&
+                            if ((isNemotronSelected || isCohereSelected || isParakeetReduxSelected || (isParakeetSelected && !parakeetUsesHwAccel)) &&
                                 localLlmUsesLitertDelegate
                             ) {
                                 CapabilityBadge(text = settings.selectedLlmModel.shortLabel)
@@ -3275,7 +3484,7 @@ fun SpeechRecognitionSettingsSection(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = if (isNemotronSelected || isCohereSelected || (isParakeetSelected && !parakeetUsesHwAccel)) {
+                                text = if (isNemotronSelected || isCohereSelected || isParakeetReduxSelected || (isParakeetSelected && !parakeetUsesHwAccel)) {
                                     "Applies to ${settings.selectedLlmModel.shortLabel}"
                                 } else {
                                     pipelineStatus.detectedNpuSummary
@@ -3464,6 +3673,7 @@ fun SpeechRecognitionSettingsSection(
                 isNemotronSelected -> {
                     add(DesertAntModel.NEMOTRON_3_5_INT8)
                     add(DesertAntModel.PARAKEET_ULTRA)
+                    add(DesertAntModel.PARAKEET_REDUX)
                     add(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
                     add(DesertAntModel.VOZ)
                     add(DesertAntModel.EAR)
@@ -3478,6 +3688,19 @@ fun SpeechRecognitionSettingsSection(
                     add(otherPunctStorageModel)
                     add(activeLlmStorageModel)
                     addAll(otherLlmStorageModels)
+                    add(DesertAntModel.PARAKEET_REDUX)
+                    add(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+                    add(DesertAntModel.VOZ)
+                    add(DesertAntModel.EAR)
+                    add(DesertAntModel.NEMOTRON_3_5_INT8)
+                }
+                isParakeetReduxSelected -> {
+                    add(DesertAntModel.PARAKEET_REDUX)
+                    add(activePunctStorageModel)
+                    add(otherPunctStorageModel)
+                    add(activeLlmStorageModel)
+                    addAll(otherLlmStorageModels)
+                    add(DesertAntModel.PARAKEET_ULTRA)
                     add(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
                     add(DesertAntModel.VOZ)
                     add(DesertAntModel.EAR)
@@ -3488,6 +3711,7 @@ fun SpeechRecognitionSettingsSection(
                     add(activeLlmStorageModel)
                     addAll(otherLlmStorageModels)
                     add(DesertAntModel.PARAKEET_ULTRA)
+                    add(DesertAntModel.PARAKEET_REDUX)
                     add(DesertAntModel.VOZ)
                     add(DesertAntModel.EAR)
                     add(activePunctStorageModel)
@@ -3502,6 +3726,7 @@ fun SpeechRecognitionSettingsSection(
                     add(activeLlmStorageModel)
                     addAll(otherLlmStorageModels)
                     add(DesertAntModel.PARAKEET_ULTRA)
+                    add(DesertAntModel.PARAKEET_REDUX)
                     add(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
                     add(DesertAntModel.NEMOTRON_3_5_INT8)
                 }
@@ -3735,7 +3960,7 @@ fun SpeechRecognitionSettingsSection(
                             MaterialTheme.colorScheme.primaryContainer,
                             MaterialTheme.colorScheme.onPrimaryContainer
                         )
-                        isBypassedByAi || ((settings.nemotronLiveModeEnabled || settings.parakeetUltraModeEnabled || settings.cohereTranscribeModeEnabled) && !isEnabled) -> Triple(
+                        isBypassedByAi || ((settings.nemotronLiveModeEnabled || settings.parakeetUltraModeEnabled || settings.cohereTranscribeModeEnabled || settings.parakeetReduxModeEnabled) && !isEnabled) -> Triple(
                             "Bypassed",
                             statusAmberBg(),
                             statusAmberText()
@@ -5291,6 +5516,7 @@ internal fun triggerNemotronChunkSelection(
     scope.launch {
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+        ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
         val chunkDownloaded = withContext(Dispatchers.IO) {
             DesertAntModelStorage.isNemotronChunkDownloaded(context, targetChunk)
         }
@@ -5301,7 +5527,8 @@ internal fun triggerNemotronChunkSelection(
                     nemotronLiveModeEnabled = true,
                     nemotronChunkSize = targetChunk,
                     parakeetUltraModeEnabled = false,
-                    cohereTranscribeModeEnabled = false
+                    cohereTranscribeModeEnabled = false,
+                    parakeetReduxModeEnabled = false
                 )
             )
         } else {
@@ -5326,6 +5553,7 @@ internal fun startParakeetVariantDownload(
     scope.launch {
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+        ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
         val variantDownloaded = withContext(Dispatchers.IO) {
             DesertAntModelStorage.isParakeetVariantDownloaded(context, targetVariant)
         }
@@ -5336,21 +5564,24 @@ internal fun startParakeetVariantDownload(
                     parakeetUltraModeEnabled = true,
                     parakeetUltraVariant = targetVariant,
                     nemotronLiveModeEnabled = false,
-                    cohereTranscribeModeEnabled = false
+                    cohereTranscribeModeEnabled = false,
+                    parakeetReduxModeEnabled = false
                 )
             )
         } else {
             if (!settings.parakeetUltraModeEnabled ||
                 settings.parakeetUltraVariant != targetVariant ||
                 settings.nemotronLiveModeEnabled ||
-                settings.cohereTranscribeModeEnabled
+                settings.cohereTranscribeModeEnabled ||
+                settings.parakeetReduxModeEnabled
             ) {
                 persistAndReload(
                     settings.copy(
                         parakeetUltraModeEnabled = true,
                         parakeetUltraVariant = targetVariant,
                         nemotronLiveModeEnabled = false,
-                        cohereTranscribeModeEnabled = false
+                        cohereTranscribeModeEnabled = false,
+                        parakeetReduxModeEnabled = false
                     )
                 )
             }
@@ -5375,6 +5606,7 @@ internal fun startCohereVariantDownload(
     scope.launch {
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
+        ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
         val variantDownloaded = withContext(Dispatchers.IO) {
             DesertAntModelStorage.isCohereVariantDownloaded(context, targetVariant)
         }
@@ -5385,21 +5617,24 @@ internal fun startCohereVariantDownload(
                     cohereTranscribeModeEnabled = true,
                     cohereTranscribeVariant = targetVariant,
                     nemotronLiveModeEnabled = false,
-                    parakeetUltraModeEnabled = false
+                    parakeetUltraModeEnabled = false,
+                    parakeetReduxModeEnabled = false
                 )
             )
         } else {
             if (!settings.cohereTranscribeModeEnabled ||
                 settings.cohereTranscribeVariant != targetVariant ||
                 settings.nemotronLiveModeEnabled ||
-                settings.parakeetUltraModeEnabled
+                settings.parakeetUltraModeEnabled ||
+                settings.parakeetReduxModeEnabled
             ) {
                 persistAndReload(
                     settings.copy(
                         cohereTranscribeModeEnabled = true,
                         cohereTranscribeVariant = targetVariant,
                         nemotronLiveModeEnabled = false,
-                        parakeetUltraModeEnabled = false
+                        parakeetUltraModeEnabled = false,
+                        parakeetReduxModeEnabled = false
                     )
                 )
             }

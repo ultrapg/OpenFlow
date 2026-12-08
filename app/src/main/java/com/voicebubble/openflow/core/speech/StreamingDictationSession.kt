@@ -212,7 +212,12 @@ class StreamingDictationSession(
     private fun maybeScheduleEarlyLanguagePreDetect(bufferedSamples: Int) {
         if (!config.reuseLanguage || language != null || stopRequested.get()) return
         val activeSnap = pipeline.currentSettings()
-        if (activeSnap.parakeetUltraModeEnabled || activeSnap.cohereTranscribeModeEnabled || !pipeline.isVozReady || inFlightChunks.get() > 0) return
+        if (activeSnap.parakeetUltraModeEnabled ||
+            activeSnap.cohereTranscribeModeEnabled ||
+            activeSnap.parakeetReduxModeEnabled ||
+            !pipeline.isVozReady ||
+            inFlightChunks.get() > 0
+        ) return
         val attempts = preDetectAttempts.get()
         val threshold = when (attempts) {
             0 -> PRE_DETECT_FIRST_TRY_SAMPLES

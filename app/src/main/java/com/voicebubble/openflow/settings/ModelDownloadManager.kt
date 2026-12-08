@@ -528,6 +528,33 @@ object ModelDownloadManager {
         return artifactsForCohereTranscribe(variant).sumOf { it.sizeBytes }
     }
 
+    private val PARAKEET_REDUX_ARTIFACTS: List<ModelFileArtifact> = listOf(
+        ModelFileArtifact(
+            relativePath = "nemo128.onnx",
+            sizeBytes = 139_764L,
+            sha256 = "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f",
+            downloadUrl = "https://huggingface.co/Olicorne/parakeet-tdt-0.6b-v3-redux-onnx/resolve/main/nemo128.onnx"
+        ),
+        ModelFileArtifact(
+            relativePath = "encoder-model.w2a8.onnx",
+            sizeBytes = 189_893_007L,
+            sha256 = "7cf42a2785f1d009bdff79d2e9f57165a372923bbfd46c3d65bbd0e332225353",
+            downloadUrl = "https://huggingface.co/Olicorne/parakeet-tdt-0.6b-v3-redux-onnx/resolve/main/w2a8/encoder-model.w2a8.onnx"
+        ),
+        ModelFileArtifact(
+            relativePath = "decoder_joint-model.int8.onnx",
+            sizeBytes = 18_203_490L,
+            sha256 = "c729ceaebd43ef6581890079505d04ab5b40c0b7a87ca1f78ad6054c1eae3144",
+            downloadUrl = "https://huggingface.co/Olicorne/parakeet-tdt-0.6b-v3-redux-onnx/resolve/main/int8/decoder_joint-model.int8.onnx"
+        ),
+        ModelFileArtifact(
+            relativePath = "vocab.txt",
+            sizeBytes = 93_939L,
+            sha256 = "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+            downloadUrl = "https://huggingface.co/Olicorne/parakeet-tdt-0.6b-v3-redux-onnx/resolve/main/vocab.txt"
+        )
+    )
+
     val MODEL_SPECS: Map<DesertAntModel, Pair<String, List<ModelFileArtifact>>> = mapOf(
         DesertAntModel.EAR to (
             "v0.2.0" to listOf(
@@ -657,6 +684,9 @@ object ModelDownloadManager {
             ),
         DesertAntModel.COHERE_TRANSCRIBE_2_NANO to (
             "v1.0.0" to artifactsForCohereTranscribe(CohereTranscribeVariant.ONNX_INT8)
+            ),
+        DesertAntModel.PARAKEET_REDUX to (
+            "v1.0.0" to PARAKEET_REDUX_ARTIFACTS
             )
     )
 
@@ -853,19 +883,28 @@ object ModelDownloadManager {
                     nemotronLiveModeEnabled = true,
                     parakeetUltraModeEnabled = false,
                     cohereTranscribeModeEnabled = false,
+                    parakeetReduxModeEnabled = false,
                     nemotronChunkSize = nemotronChunk ?: current.nemotronChunkSize
                 )
                 model == DesertAntModel.PARAKEET_ULTRA -> current.copy(
                     parakeetUltraModeEnabled = true,
                     nemotronLiveModeEnabled = false,
                     cohereTranscribeModeEnabled = false,
+                    parakeetReduxModeEnabled = false,
                     parakeetUltraVariant = parakeetVariant ?: current.parakeetUltraVariant
                 )
                 model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> current.copy(
                     cohereTranscribeModeEnabled = true,
                     nemotronLiveModeEnabled = false,
                     parakeetUltraModeEnabled = false,
+                    parakeetReduxModeEnabled = false,
                     cohereTranscribeVariant = cohereVariant ?: current.cohereTranscribeVariant
+                )
+                model == DesertAntModel.PARAKEET_REDUX -> current.copy(
+                    parakeetReduxModeEnabled = true,
+                    nemotronLiveModeEnabled = false,
+                    parakeetUltraModeEnabled = false,
+                    cohereTranscribeModeEnabled = false
                 )
                 model.isLlmModel -> {
                     val llmChoice = LlmModelChoice.fromDesertAntModel(model) ?: current.selectedLlmModel

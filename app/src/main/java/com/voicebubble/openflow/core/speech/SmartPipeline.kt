@@ -258,7 +258,9 @@ data class PipelineStatus(
             modelStates[DesertAntModel.PARAKEET_ULTRA] == ModelLoadState.LOADED ||
             modelStates[DesertAntModel.PARAKEET_ULTRA] == ModelLoadState.ACTIVE ||
             modelStates[DesertAntModel.COHERE_TRANSCRIBE_2_NANO] == ModelLoadState.LOADED ||
-            modelStates[DesertAntModel.COHERE_TRANSCRIBE_2_NANO] == ModelLoadState.ACTIVE
+            modelStates[DesertAntModel.COHERE_TRANSCRIBE_2_NANO] == ModelLoadState.ACTIVE ||
+            modelStates[DesertAntModel.PARAKEET_REDUX] == ModelLoadState.LOADED ||
+            modelStates[DesertAntModel.PARAKEET_REDUX] == ModelLoadState.ACTIVE
 }
 
 /**
@@ -411,6 +413,10 @@ class SmartPipeline(
     private var loadedCohereVariant: CohereTranscribeVariant? = null
     @Volatile
     private var lastCohereLoadError: String? = null
+    @Volatile
+    private var parakeetReduxRecognizer: ParakeetReduxRecognizer? = null
+    @Volatile
+    private var lastParakeetReduxLoadError: String? = null
 
     private var vozWarmedUp: Boolean = false
     private var earWarmedUp: Boolean = false
@@ -436,13 +442,18 @@ class SmartPipeline(
     val isCohereTranscribeReady: Boolean
         get() = cohereTranscribeRecognizer != null && loadedCohereVariant == settings.cohereTranscribeVariant
 
-    /** `true` when the active batch STT engine (`Voz`, `Parakeet Ultra`, or `Cohere Transcribe 2 Nano`) is ready in RAM (lock-free check). */
+    /** `true` when Parakeet Redux is loaded in RAM (lock-free check). */
+    val isParakeetReduxReady: Boolean
+        get() = parakeetReduxRecognizer != null
+
+    /** `true` when the active batch STT engine (`Voz`, `Parakeet Ultra`, `Cohere Transcribe 2 Nano`, or `Parakeet Redux`) is ready in RAM (lock-free check). */
     val isActiveBatchSttReady: Boolean
         get() {
             val snap = settings
             return when {
                 snap.parakeetUltraModeEnabled -> isParakeetUltraReady
                 snap.cohereTranscribeModeEnabled -> isCohereTranscribeReady
+                snap.parakeetReduxModeEnabled -> isParakeetReduxReady
                 else -> snap.isRemoteVozActive || isVozReady
             }
         }
@@ -530,6 +541,7 @@ class SmartPipeline(
                     voz == null &&
                     parakeetUltraRecognizer == null &&
                     cohereTranscribeRecognizer == null &&
+                    parakeetReduxRecognizer == null &&
                     (!currentSettings.isLocalLlmEnabled || loadedLlmChoice == null || loadedLlmChoice == currentSettings.selectedLlmModel)
                 if (nemotronAlreadyReady) {
                     val msg = readyStatusMessageLocked(currentSettings)
@@ -555,6 +567,7 @@ class SmartPipeline(
                 closeVozLocked()
                 closeParakeetUltraLocked()
                 closeCohereTranscribeLocked()
+                closeParakeetReduxLocked()
                 if (!currentSettings.isLocalLlmEnabled ||
                     (loadedLlmChoice != null && loadedLlmChoice != currentSettings.selectedLlmModel)
                 ) {
@@ -633,6 +646,7 @@ class SmartPipeline(
                     voz == null &&
                     ear == null &&
                     cohereTranscribeRecognizer == null &&
+                    parakeetReduxRecognizer == null &&
                     areEnabledModelsReadyOrStandbyLocked(currentSettings)
                 if (parakeetAlreadyReady) {
                     val msg = readyStatusMessageLocked(currentSettings)
@@ -654,6 +668,7 @@ class SmartPipeline(
                 closeEarLocked()
                 closeVozLocked()
                 closeCohereTranscribeLocked()
+                closeParakeetReduxLocked()
                 if (accelChangedForParakeet ||
                     (loadedParakeetVariant != null && loadedParakeetVariant != activeVariant)
                 ) {
@@ -718,6 +733,7 @@ class SmartPipeline(
                     voz == null &&
                     ear == null &&
                     punctRestorer == null &&
+                    parakeetReduxRecognizer == null &&
                     areEnabledModelsReadyOrStandbyLocked(currentSettings)
                 if (cohereAlreadyReady) {
                     val msg = readyStatusMessageLocked(currentSettings)
@@ -741,6 +757,7 @@ class SmartPipeline(
                 closeEarLocked()
                 closePunctLocked()
                 closeVozLocked()
+                closeParakeetReduxLocked()
                 if (loadedCohereVariant != null && loadedCohereVariant != activeVariant) {
                     closeCohereTranscribeLocked()
                 }
@@ -794,6 +811,84 @@ class SmartPipeline(
             }
             if (cohereTranscribeRecognizer != null) {
                 closeCohereTranscribeLocked()
+            }
+            if (currentSettings.parakeetReduxModeEnabled) {
+                val reduxAlreadyReady = !forceReload &&
+                    parakeetReduxRecognizer != null &&
+                    voz == null &&
+                    ear == null &&
+                    areEnabledModelsReadyOrStandbyLocked(currentSettings)
+                if (reduxAlreadyReady) {
+                    val msg = readyStatusMessageLocked(currentSettings)
+                    updateStatusSnapshot(
+                        activeSettings = currentSettings,
+                        phaseOverride = PipelinePhase.READY,
+                        messageOverride = msg
+                    )
+                    resetIdleEvictionTimerLocked()
+                    return@withLock true
+                }
+
+                val startMs = SystemClock.elapsedRealtime()
+                if (startupPrepJob.isActive) {
+                    startupPrepJob.join()
+                }
+                val memReport = evaluateMemoryPressure()
+                if (currentSettings.isLocalLlmEnabled) {
+                    applyHardwareAcceleratorSettingsLocked(currentSettings.hardwareAccelerator, memReport.isAnyMemoryTight)
+                }
+                closeEarLocked()
+                closeVozLocked()
+
+                updateStatusSnapshot(
+                    activeSettings = currentSettings,
+                    phaseOverride = PipelinePhase.LOADING,
+                    messageOverride = "Loading Parakeet Redux (Low RAM)..."
+                )
+
+                val reduxDownloaded = DesertAntModelStorage.isModelDownloaded(
+                    appContext,
+                    DesertAntModel.PARAKEET_REDUX
+                )
+                val ready = if (reduxDownloaded) {
+                    if (forceReload && parakeetReduxRecognizer != null) {
+                        closeParakeetReduxLocked()
+                    }
+                    ensureParakeetReduxLocked(currentSettings)
+                } else {
+                    lastParakeetReduxLoadError = null
+                    false
+                }
+                ensureAuxiliaryModelsLocked(
+                    activeSettings = currentSettings,
+                    warmUp = warmUp && !memReport.isAnyMemoryTight,
+                    preloadLlmIfCoResident = warmUp && !memReport.isAnyMemoryTight
+                )
+                appliedSettingsSnapshot = currentSettings
+                resetIdleEvictionTimerLocked()
+                val elapsedMs = SystemClock.elapsedRealtime() - startMs
+                val finalPhase = when {
+                    ready -> PipelinePhase.READY
+                    !reduxDownloaded -> PipelinePhase.UNINITIALIZED
+                    else -> PipelinePhase.ERROR
+                }
+                val finalMsg = when (finalPhase) {
+                    PipelinePhase.READY -> readyStatusMessageLocked(currentSettings)
+                    PipelinePhase.UNINITIALIZED -> "Parakeet Redux not downloaded yet"
+                    else -> "Parakeet Redux failed: ${lastParakeetReduxLoadError ?: "Unable to initialize"}"
+                }
+                _pipelineStatus.value = _pipelineStatus.value.copy(
+                    lastWarmupMs = if (ready) elapsedMs else _pipelineStatus.value.lastWarmupMs
+                )
+                updateStatusSnapshot(
+                    activeSettings = currentSettings,
+                    phaseOverride = finalPhase,
+                    messageOverride = finalMsg
+                )
+                return@withLock ready
+            }
+            if (parakeetReduxRecognizer != null) {
+                closeParakeetReduxLocked()
             }
             val accelUnchanged = appliedAccelerator == currentSettings.hardwareAccelerator
             val alreadyReady = !forceReload &&
@@ -1009,6 +1104,7 @@ class SmartPipeline(
                     closeEarLocked()
                     closeVozLocked()
                     closeCohereTranscribeLocked()
+                    closeParakeetReduxLocked()
                     val activeVariant = activeSnap.parakeetUltraVariant
                     if (!DesertAntModelStorage.isParakeetVariantDownloaded(appContext, activeVariant)) {
                         updateStatusSnapshot(
@@ -1075,6 +1171,7 @@ class SmartPipeline(
                     closeEarLocked()
                     closePunctLocked()
                     closeVozLocked()
+                    closeParakeetReduxLocked()
                     val activeVariant = activeSnap.cohereTranscribeVariant
                     if (!DesertAntModelStorage.isCohereVariantDownloaded(appContext, activeVariant)) {
                         updateStatusSnapshot(
@@ -1136,6 +1233,68 @@ class SmartPipeline(
                 }
                 if (cohereTranscribeRecognizer != null) {
                     closeCohereTranscribeLocked()
+                }
+                if (activeSnap.parakeetReduxModeEnabled) {
+                    closeEarLocked()
+                    closeVozLocked()
+                    if (!DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PARAKEET_REDUX)) {
+                        updateStatusSnapshot(
+                            activeSettings = activeSnap,
+                            phaseOverride = PipelinePhase.UNINITIALIZED,
+                            messageOverride = "Parakeet Redux not downloaded yet"
+                        )
+                        return@withLock
+                    }
+                    val mem = evaluateMemoryPressure()
+                    if (activeSnap.isLocalLlmEnabled) {
+                        applyHardwareAcceleratorSettingsLocked(activeSnap.hardwareAccelerator, mem.isAnyMemoryTight)
+                    }
+                    if (parakeetReduxRecognizer == null) {
+                        updateStatusSnapshot(
+                            activeSettings = activeSnap,
+                            phaseOverride = PipelinePhase.LOADING,
+                            messageOverride = "Loading Parakeet Redux (Low RAM)..."
+                        )
+                        val loaded = ensureParakeetReduxLocked(activeSnap)
+                        if (!loaded) {
+                            updateStatusSnapshot(
+                                activeSettings = activeSnap,
+                                phaseOverride = PipelinePhase.ERROR,
+                                messageOverride = "Parakeet Redux failed: ${lastParakeetReduxLoadError ?: "Unable to initialize"}"
+                            )
+                            return@withLock
+                        }
+                    }
+                    if (!isRecordingActive || hasPendingOrActiveInference) {
+                        updateStatusSnapshot(
+                            activeSettings = activeSnap,
+                            phaseOverride = PipelinePhase.READY,
+                            messageOverride = readyStatusMessageLocked(activeSnap)
+                        )
+                        return@withLock
+                    }
+                    appliedSettingsSnapshot = activeSnap
+                    updateStatusSnapshot(
+                        activeSettings = activeSnap,
+                        phaseOverride = PipelinePhase.READY,
+                        messageOverride = readyStatusMessageLocked(activeSnap)
+                    )
+                    val needsLlm = activeSnap.isLocalLlmEnabled && isActiveLlmReadyOnDisk(activeSnap)
+                    val needsPunct = !needsLlm && isActivePunctDownloaded(activeSnap)
+                    val postProcAlreadyLoaded = (needsLlm && gemmaProcessor != null && loadedLlmChoice == activeSnap.selectedLlmModel) ||
+                        (needsPunct && isActivePunctLoadedLocked(activeSnap))
+                    targetPostProcOverlapMs = when {
+                        postProcAlreadyLoaded -> 0L
+                        needsPunct -> FAST_POST_PROC_OVERLAP_MS
+                        else -> DEFERRED_POST_PROC_OVERLAP_MS
+                    }
+                    shouldPreparePostProcessor = isRecordingActive &&
+                        !hasPendingOrActiveInference &&
+                        (needsLlm || needsPunct)
+                    return@withLock
+                }
+                if (parakeetReduxRecognizer != null) {
+                    closeParakeetReduxLocked()
                 }
                 if (!activeSnap.isRemoteVozActive &&
                     !DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)
@@ -1282,7 +1441,7 @@ class SmartPipeline(
                                 safeLiveOverlapHeadroom &&
                                 memBeforeLlm.canKeepVozAndLlmCoResident(
                                     llmChoice = selectedLlm,
-                                    vozAlreadyLoaded = (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null),
+                                    vozAlreadyLoaded = (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null),
                                     llmAlreadyLoaded = false
                                 )
                             ) {
@@ -1393,7 +1552,7 @@ class SmartPipeline(
         } else {
             ModelSettings.defaultPreferredLanguage()
         }
-        if (activeSnap.parakeetUltraModeEnabled || !activeSnap.earEnabled) {
+        if (activeSnap.parakeetUltraModeEnabled || activeSnap.parakeetReduxModeEnabled || !activeSnap.earEnabled) {
             return@withContext fallbackLanguage
         }
         val useRemoteEar = activeSnap.isRemoteEarActive
@@ -1529,6 +1688,7 @@ class SmartPipeline(
                 closeVozLocked()
                 closeParakeetUltraLocked()
                 closeCohereTranscribeLocked()
+                closeParakeetReduxLocked()
                 if (!snap.isLocalLlmEnabled ||
                     (loadedLlmChoice != null && loadedLlmChoice != snap.selectedLlmModel)
                 ) {
@@ -1866,6 +2026,11 @@ class SmartPipeline(
                 ) {
                     lastCohereLoadError = null
                 }
+                if (!snapshot.parakeetReduxModeEnabled ||
+                    appliedSettingsSnapshot?.parakeetReduxModeEnabled != snapshot.parakeetReduxModeEnabled
+                ) {
+                    lastParakeetReduxLoadError = null
+                }
                 applyHardwareAcceleratorSettingsLocked(snapshot.hardwareAccelerator, memReport.isAnyMemoryTight)
                 appliedSettingsSnapshot = snapshot
                 idleEvictionJob?.cancel()
@@ -1909,7 +2074,8 @@ class SmartPipeline(
                 appliedSettingsSnapshot?.parakeetUltraVariant == snapshot.parakeetUltraVariant
             val cohereSelectionUnchanged = appliedSettingsSnapshot != null &&
                 appliedSettingsSnapshot?.cohereTranscribeModeEnabled == snapshot.cohereTranscribeModeEnabled &&
-                appliedSettingsSnapshot?.cohereTranscribeVariant == snapshot.cohereTranscribeVariant
+                appliedSettingsSnapshot?.cohereTranscribeVariant == snapshot.cohereTranscribeVariant &&
+                appliedSettingsSnapshot?.parakeetReduxModeEnabled == snapshot.parakeetReduxModeEnabled
             val selectionUnchanged = modelSelectionUnchanged && parakeetSelectionUnchanged && cohereSelectionUnchanged
             if (snapshot.nemotronLiveModeEnabled) {
                 val activeChunkSize = snapshot.nemotronChunkSize
@@ -1947,6 +2113,7 @@ class SmartPipeline(
                 closeVozLocked()
                 closeParakeetUltraLocked()
                 closeCohereTranscribeLocked()
+                closeParakeetReduxLocked()
                 val shouldCloseLocalGemma = !snapshot.isLocalLlmEnabled ||
                     (loadedLlmChoice != null && loadedLlmChoice != snapshot.selectedLlmModel) ||
                     (accelChanged && gemmaProcessor != null)
@@ -2026,6 +2193,7 @@ class SmartPipeline(
                 closeEarLocked()
                 closeVozLocked()
                 closeCohereTranscribeLocked()
+                closeParakeetReduxLocked()
                 if (accelChangedForParakeet ||
                     (loadedParakeetVariant != null && loadedParakeetVariant != activeVariant)
                 ) {
@@ -2117,6 +2285,7 @@ class SmartPipeline(
                 closeEarLocked()
                 closePunctLocked()
                 closeVozLocked()
+                closeParakeetReduxLocked()
                 if (loadedCohereVariant != null && loadedCohereVariant != activeVariant) {
                     closeCohereTranscribeLocked()
                 }
@@ -2171,6 +2340,90 @@ class SmartPipeline(
             }
             if (cohereTranscribeRecognizer != null) {
                 closeCohereTranscribeLocked()
+            }
+            if (snapshot.parakeetReduxModeEnabled) {
+                if (!accelChanged && selectionUnchanged && areEnabledModelsReadyOrStandbyLocked(snapshot)) {
+                    appliedSettingsSnapshot = snapshot
+                    val currentGemma = gemmaProcessor
+                    if (snapshot.isLocalLlmEnabled && currentGemma != null && loadedLlmChoice == snapshot.selectedLlmModel) {
+                        val mem = evaluateMemoryPressure()
+                        if (mem.canPrewarmLlmPromptCache(snapshot.selectedLlmModel)) {
+                            currentGemma.prewarmSystemPrompt(
+                                preset = snapshot.gemmaPromptPreset,
+                                customPrompt = snapshot.gemmaCustomPrompt,
+                                customVocabulary = snapshot.customVocabulary,
+                                disableThinking = snapshot.gemmaDisableThinking,
+                                adaptiveThinking = snapshot.gemmaAdaptiveThinking
+                            )
+                        } else {
+                            currentGemma.evictCachedSystemPrompt()
+                        }
+                    }
+                    val ready = parakeetReduxRecognizer != null
+                    updateStatusSnapshot(
+                        activeSettings = snapshot,
+                        phaseOverride = if (ready) PipelinePhase.READY else PipelinePhase.UNINITIALIZED,
+                        messageOverride = if (ready) readyStatusMessageLocked(snapshot) else standbyStatusMessageLocked(snapshot)
+                    )
+                    resetIdleEvictionTimerLocked()
+                    return@withLock
+                }
+                if (snapshot.isLocalLlmEnabled) {
+                    applyHardwareAcceleratorSettingsLocked(snapshot.hardwareAccelerator, memReport.isAnyMemoryTight)
+                }
+                closeEarLocked()
+                closeVozLocked()
+                val reduxDownloaded = DesertAntModelStorage.isModelDownloaded(
+                    appContext,
+                    DesertAntModel.PARAKEET_REDUX
+                )
+                if (reduxDownloaded && parakeetReduxRecognizer == null) {
+                    if (gemmaProcessor != null && (memReport.isAnyMemoryTight || memReport.systemAvailMb < 1_600L)) {
+                        closeGemmaLocked()
+                        System.gc()
+                    }
+                    updateStatusSnapshot(
+                        activeSettings = snapshot,
+                        phaseOverride = PipelinePhase.LOADING,
+                        messageOverride = "Loading Parakeet Redux (Low RAM)..."
+                    )
+                    try {
+                        ensureParakeetReduxLocked(snapshot)
+                    } catch (t: Throwable) {
+                        lastParakeetReduxLoadError = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                        DebugLogManager.logError(TAG, "reloadSettings Parakeet Redux load failed", t)
+                        closeParakeetReduxLocked(clearLastError = false)
+                    }
+                } else if (!reduxDownloaded) {
+                    lastParakeetReduxLoadError = null
+                }
+                ensureAuxiliaryModelsLocked(
+                    activeSettings = snapshot,
+                    warmUp = !memReport.isAnyMemoryTight,
+                    preloadLlmIfCoResident = !memReport.isAnyMemoryTight
+                )
+                appliedSettingsSnapshot = snapshot
+                resetIdleEvictionTimerLocked()
+                val ready = parakeetReduxRecognizer != null
+                val loadFailed = reduxDownloaded && !ready
+                updateStatusSnapshot(
+                    activeSettings = snapshot,
+                    phaseOverride = when {
+                        ready -> PipelinePhase.READY
+                        loadFailed -> PipelinePhase.ERROR
+                        else -> PipelinePhase.UNINITIALIZED
+                    },
+                    messageOverride = when {
+                        ready -> readyStatusMessageLocked(snapshot)
+                        loadFailed ->
+                            "Parakeet Redux failed: ${lastParakeetReduxLoadError ?: "Unable to initialize"}"
+                        else -> standbyStatusMessageLocked(snapshot)
+                    }
+                )
+                return@withLock
+            }
+            if (parakeetReduxRecognizer != null) {
+                closeParakeetReduxLocked()
             }
 
             if (!accelChanged &&
@@ -2387,10 +2640,14 @@ class SmartPipeline(
                 // User-configurable chunk limit (default 18 s). With chunking switched off only the 60 s safety
                 // ceiling applies; low-memory devices are always additionally capped to protect the native models.
                 val chunkSettings = DictationChunkSettings.load(appContext)
-                val maxChunkSamples = if (initialMem.isAnyMemoryTight) {
-                    min(chunkSettings.effectiveMaxChunkSamples, LOW_MEM_MAX_CHUNK_SAMPLES)
-                } else {
-                    chunkSettings.effectiveMaxChunkSamples
+                val maxChunkSamples = when {
+                    initialMem.isAnyMemoryTight ||
+                        (activeSettings.parakeetReduxModeEnabled && initialMem.systemTotalMb <= 4_500L) ->
+                        min(chunkSettings.effectiveMaxChunkSamples, LOW_MEM_MAX_CHUNK_SAMPLES)
+                    activeSettings.parakeetReduxModeEnabled ->
+                        min(chunkSettings.effectiveMaxChunkSamples, DEFAULT_MAX_CHUNK_SAMPLES)
+                    else ->
+                        chunkSettings.effectiveMaxChunkSamples
                 }
                 val minChunkSamples = if (initialMem.isAnyMemoryTight) {
                     min(chunkSettings.effectiveOfflineMinChunkSamples, LOW_MEM_MIN_CHUNK_SAMPLES)
@@ -2428,6 +2685,10 @@ class SmartPipeline(
                         throw IllegalStateException(
                             "Cohere Transcribe 2 Nano (${activeVariant.shortLabel}) speech model is not downloaded."
                         )
+                    }
+                } else if (activeSettings.parakeetReduxModeEnabled) {
+                    if (!DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PARAKEET_REDUX)) {
+                        throw IllegalStateException("Parakeet Redux speech model is not downloaded.")
                     }
                 } else if (!activeSettings.isRemoteVozActive &&
                     !DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)
@@ -2596,6 +2857,46 @@ class SmartPipeline(
                             )
                         )
                         DebugLogManager.logMemorySnapshot("Before CohereTranscribe.transcribe (${activeVariant.shortLabel})$chunkSuffix")
+                    } else if (activeSettings.parakeetReduxModeEnabled) {
+                        ensureMemoryHeadroomForFfiLocked(conditionedChunk.size)
+                        if (parakeetReduxRecognizer == null) {
+                            updateSingleModelStateLocked(
+                                activeSettings = activeSettings,
+                                model = DesertAntModel.PARAKEET_REDUX,
+                                state = ModelLoadState.LOADING,
+                                message = "Loading Parakeet Redux (Low RAM)..."
+                            )
+                            onStageProgress?.invoke("Loading Redux...")
+                            onProgress?.invoke(
+                                ProcessingProgress(
+                                    label = "Loading Redux",
+                                    detail = "W2A8",
+                                    stage = ProcessingStageKind.LOADING_MODEL,
+                                    chunkCurrent = if (totalChunks > 1) chunkNumber else null,
+                                    chunkTotal = if (totalChunks > 1) totalChunks else null
+                                )
+                            )
+                            if (!ensureParakeetReduxLocked(activeSettings)) {
+                                val errDetail = lastParakeetReduxLoadError?.let { ": $it" } ?: "."
+                                throw IllegalStateException("Failed to load Parakeet Redux$errDetail")
+                            }
+                        }
+                        setModelActiveStatusLocked(
+                            activeSettings,
+                            DesertAntModel.PARAKEET_REDUX,
+                            "Transcribing with Parakeet Redux$chunkSuffix..."
+                        )
+                        onStageProgress?.invoke("Parakeet Redux ($langDetail)$chunkSuffix")
+                        onProgress?.invoke(
+                            ProcessingProgress(
+                                label = "Transcribing",
+                                detail = "W2A8 · $langDetail",
+                                stage = ProcessingStageKind.TRANSCRIBING,
+                                chunkCurrent = if (totalChunks > 1) chunkNumber else null,
+                                chunkTotal = if (totalChunks > 1) totalChunks else null
+                            )
+                        )
+                        DebugLogManager.logMemorySnapshot("Before ParakeetRedux.transcribe$chunkSuffix")
                     } else if (activeSettings.isRemoteVozActive) {
                         setModelActiveStatusLocked(
                             activeSettings,
@@ -2661,6 +2962,12 @@ class SmartPipeline(
                     } else if (activeSettings.cohereTranscribeModeEnabled) {
                         runCohereTranscribeWithRetryLocked(
                             samples = conditionedChunk,
+                            activeSettings = activeSettings
+                        )
+                    } else if (activeSettings.parakeetReduxModeEnabled) {
+                        runParakeetReduxWithRetryLocked(
+                            samples = conditionedChunk,
+                            customVocabulary = activeSettings.customVocabulary,
                             activeSettings = activeSettings
                         )
                     } else {
@@ -2778,6 +3085,25 @@ class SmartPipeline(
                             }
                             ensureCohereTranscribeLocked(activeSettings)
                         }
+                    } else if (activeSettings.parakeetReduxModeEnabled) {
+                        if (parakeetReduxRecognizer == null && !postMem.isCriticalPressure) {
+                            val activeLlm = loadedLlmChoice ?: activeSettings.selectedLlmModel
+                            if (gemmaProcessor != null &&
+                                !postMem.canKeepVozAndLlmCoResident(
+                                    llmChoice = activeLlm,
+                                    vozAlreadyLoaded = false,
+                                    llmAlreadyLoaded = true
+                                )
+                            ) {
+                                DebugLogManager.logInfo(
+                                    TAG,
+                                    "Unloading ${activeLlm.title} before reloading Parakeet Redux so low-RAM device stays OOM-safe (sysAvail=${postMem.systemAvailMb}MB)"
+                                )
+                                closeGemmaLocked()
+                                System.gc()
+                            }
+                            ensureParakeetReduxLocked(activeSettings)
+                        }
                     } else if (!activeSettings.isRemoteVozActive && voz == null && !postMem.isCriticalPressure) {
                         val activeLlm = loadedLlmChoice ?: activeSettings.selectedLlmModel
                         if (gemmaProcessor != null &&
@@ -2846,6 +3172,7 @@ class SmartPipeline(
                     val isReadyNow = when {
                         snap.parakeetUltraModeEnabled -> parakeetUltraRecognizer != null
                         snap.cohereTranscribeModeEnabled -> cohereTranscribeRecognizer != null
+                        snap.parakeetReduxModeEnabled -> parakeetReduxRecognizer != null
                         snap.nemotronLiveModeEnabled -> nemotronRecognizer != null
                         else -> snap.isRemoteVozActive || voz != null
                     }
@@ -2877,7 +3204,7 @@ class SmartPipeline(
         if (isActiveLlmReadyOnDisk(snap)) {
             return mem.canKeepVozAndLlmCoResident(
                 llmChoice = snap.selectedLlmModel,
-                vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null,
+                vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null,
                 llmAlreadyLoaded = gemmaProcessor != null && loadedLlmChoice == snap.selectedLlmModel
             )
         }
@@ -2916,7 +3243,7 @@ class SmartPipeline(
                     val selectedLlm = activeSettings.selectedLlmModel
                     val canOverlap = mem.canKeepVozAndLlmCoResident(
                         llmChoice = selectedLlm,
-                        vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null,
+                        vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null,
                         llmAlreadyLoaded = gemmaProcessor != null && loadedLlmChoice == selectedLlm
                     )
                     if (!canOverlap) return@withLock null
@@ -2966,6 +3293,7 @@ class SmartPipeline(
                     val isReadyNow = when {
                         snap.parakeetUltraModeEnabled -> parakeetUltraRecognizer != null
                         snap.cohereTranscribeModeEnabled -> cohereTranscribeRecognizer != null
+                        snap.parakeetReduxModeEnabled -> parakeetReduxRecognizer != null
                         snap.nemotronLiveModeEnabled -> nemotronRecognizer != null
                         else -> snap.isRemoteVozActive || voz != null
                     }
@@ -3076,9 +3404,30 @@ class SmartPipeline(
                                 System.gc()
                             }
                             ensureCohereTranscribeLocked(activeSettings)
+                        } else if (activeSettings.parakeetReduxModeEnabled &&
+                            parakeetReduxRecognizer == null &&
+                            !postMem.isCriticalPressure
+                        ) {
+                            val activeLlm = loadedLlmChoice ?: activeSettings.selectedLlmModel
+                            if (gemmaProcessor != null &&
+                                !postMem.canKeepVozAndLlmCoResident(
+                                    llmChoice = activeLlm,
+                                    vozAlreadyLoaded = false,
+                                    llmAlreadyLoaded = true
+                                )
+                            ) {
+                                DebugLogManager.logInfo(
+                                    TAG,
+                                    "Unloading ${activeLlm.title} before reloading Parakeet Redux after streaming session (sysAvail=${postMem.systemAvailMb}MB)"
+                                )
+                                closeGemmaLocked()
+                                System.gc()
+                            }
+                            ensureParakeetReduxLocked(activeSettings)
                         } else if (!activeSettings.nemotronLiveModeEnabled &&
                             !activeSettings.parakeetUltraModeEnabled &&
                             !activeSettings.cohereTranscribeModeEnabled &&
+                            !activeSettings.parakeetReduxModeEnabled &&
                             !activeSettings.isRemoteVozActive &&
                             voz == null &&
                             !postMem.isCriticalPressure
@@ -3120,6 +3469,8 @@ class SmartPipeline(
                                 parakeetUltraRecognizer != null || (snap.isLocalLlmEnabled && gemmaProcessor != null)
                             snap.cohereTranscribeModeEnabled ->
                                 cohereTranscribeRecognizer != null || (snap.isLocalLlmEnabled && gemmaProcessor != null)
+                            snap.parakeetReduxModeEnabled ->
+                                parakeetReduxRecognizer != null || (snap.isLocalLlmEnabled && gemmaProcessor != null)
                             else ->
                                 snap.isRemoteVozActive || voz != null
                         }
@@ -3182,7 +3533,7 @@ class SmartPipeline(
                         closeEarLocked()
                     }
                     val memAfterAux = evaluateMemoryPressure()
-                    val primarySttLoaded = voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null
+                    val primarySttLoaded = voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null
                     if (primarySttLoaded &&
                         !memAfterAux.canKeepVozAndLlmCoResident(
                             llmChoice = selectedLlm,
@@ -3199,6 +3550,7 @@ class SmartPipeline(
                         closeNemotronLocked()
                         closeParakeetUltraLocked()
                         closeCohereTranscribeLocked()
+                        closeParakeetReduxLocked()
                         System.gc()
                     }
                 }
@@ -3252,7 +3604,7 @@ class SmartPipeline(
                     val postMem = evaluateMemoryPressure()
                     val cannotKeepWithVoz = !postMem.canKeepVozAndLlmCoResident(
                         llmChoice = selectedLlm,
-                        vozAlreadyLoaded = voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null,
+                        vozAlreadyLoaded = voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null,
                         llmAlreadyLoaded = true
                     )
                     val minPostPassAvailMb = when (selectedLlm) {
@@ -3289,6 +3641,8 @@ class SmartPipeline(
                             parakeetUltraRecognizer != null || (snap.isLocalLlmEnabled && gemmaProcessor != null)
                         snap.cohereTranscribeModeEnabled ->
                             cohereTranscribeRecognizer != null || (snap.isLocalLlmEnabled && gemmaProcessor != null)
+                        snap.parakeetReduxModeEnabled ->
+                            parakeetReduxRecognizer != null || (snap.isLocalLlmEnabled && gemmaProcessor != null)
                         else ->
                             snap.isRemoteVozActive || voz != null
                     }
@@ -3352,6 +3706,10 @@ class SmartPipeline(
                 }
                 model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO && cohereTranscribeRecognizer != null -> {
                     closeCohereTranscribeLocked()
+                    closedAny = true
+                }
+                model == DesertAntModel.PARAKEET_REDUX && parakeetReduxRecognizer != null -> {
+                    closeParakeetReduxLocked()
                     closedAny = true
                 }
                 model.isLlmModel && gemmaProcessor != null && loadedLlmChoice?.desertAntModel == model -> {
@@ -3473,6 +3831,7 @@ class SmartPipeline(
                     snap.nemotronLiveModeEnabled -> nemotronRecognizer != null
                     snap.parakeetUltraModeEnabled -> parakeetUltraRecognizer != null
                     snap.cohereTranscribeModeEnabled -> cohereTranscribeRecognizer != null
+                    snap.parakeetReduxModeEnabled -> parakeetReduxRecognizer != null
                     else -> snap.isRemoteVozActive || voz != null
                 }
                 updateStatusSnapshot(
@@ -3506,12 +3865,14 @@ class SmartPipeline(
                         snap.nemotronLiveModeEnabled && nemotronRecognizer != null -> PipelinePhase.READY
                         snap.parakeetUltraModeEnabled && parakeetUltraRecognizer != null -> PipelinePhase.READY
                         snap.cohereTranscribeModeEnabled && cohereTranscribeRecognizer != null -> PipelinePhase.READY
+                        snap.parakeetReduxModeEnabled && parakeetReduxRecognizer != null -> PipelinePhase.READY
                         else -> PipelinePhase.UNINITIALIZED
                     },
                     messageOverride = when {
                         snap.nemotronLiveModeEnabled && nemotronRecognizer != null -> readyStatusMessageLocked(snap)
                         snap.parakeetUltraModeEnabled && parakeetUltraRecognizer != null -> readyStatusMessageLocked(snap)
                         snap.cohereTranscribeModeEnabled && cohereTranscribeRecognizer != null -> readyStatusMessageLocked(snap)
+                        snap.parakeetReduxModeEnabled && parakeetReduxRecognizer != null -> readyStatusMessageLocked(snap)
                         voz != null -> "Voz loaded in RAM • Optional models on dynamic standby"
                         else -> standbyStatusMessageLocked(snap)
                     }
@@ -3559,6 +3920,7 @@ class SmartPipeline(
                             closeNemotronLocked()
                             closeParakeetUltraLocked()
                             closeCohereTranscribeLocked()
+                            closeParakeetReduxLocked()
                         }
                         System.gc()
                         val snap = settings
@@ -3569,12 +3931,14 @@ class SmartPipeline(
                                 snap.nemotronLiveModeEnabled && nemotronRecognizer != null -> PipelinePhase.READY
                                 snap.parakeetUltraModeEnabled && parakeetUltraRecognizer != null -> PipelinePhase.READY
                                 snap.cohereTranscribeModeEnabled && cohereTranscribeRecognizer != null -> PipelinePhase.READY
+                                snap.parakeetReduxModeEnabled && parakeetReduxRecognizer != null -> PipelinePhase.READY
                                 else -> PipelinePhase.UNINITIALIZED
                             },
                             messageOverride = when {
                                 snap.nemotronLiveModeEnabled && nemotronRecognizer != null -> readyStatusMessageLocked(snap)
                                 snap.parakeetUltraModeEnabled && parakeetUltraRecognizer != null -> readyStatusMessageLocked(snap)
                                 snap.cohereTranscribeModeEnabled && cohereTranscribeRecognizer != null -> readyStatusMessageLocked(snap)
+                                snap.parakeetReduxModeEnabled && parakeetReduxRecognizer != null -> readyStatusMessageLocked(snap)
                                 voz != null -> "Voz loaded in RAM • Optional models on dynamic standby"
                                 else -> standbyStatusMessageLocked(snap)
                             }
@@ -3590,7 +3954,7 @@ class SmartPipeline(
     }
 
     /**
-     * Releases all native LiteRT/ONNX/LiteRT-LM sessions (`Ear`, `Punct`, active LLM, `Voz`, `Nemotron`, `Parakeet Ultra`).
+     * Releases all native LiteRT/ONNX/LiteRT-LM sessions (`Ear`, `Punct`, active LLM, `Voz`, `Nemotron`, `Parakeet Ultra`, `Cohere Transcribe`, `Parakeet Redux`).
      */
     suspend fun shutdown() = withContext(Dispatchers.Default) {
         pipelineMutex.withLock {
@@ -3607,6 +3971,7 @@ class SmartPipeline(
             closeNemotronLocked()
             closeParakeetUltraLocked()
             closeCohereTranscribeLocked()
+            closeParakeetReduxLocked()
             System.gc()
             val snap = settings
             updateStatusSnapshot(
@@ -3721,7 +4086,7 @@ class SmartPipeline(
 
     private fun areEnabledModelsReadyOrStandbyLocked(activeSettings: ModelSettings): Boolean {
         if (activeSettings.nemotronLiveModeEnabled) {
-            if (voz != null || ear != null || punctRestorer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null) {
+            if (voz != null || ear != null || punctRestorer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null) {
                 return false
             }
             if (!activeSettings.isLocalLlmEnabled && gemmaProcessor != null) {
@@ -3741,7 +4106,7 @@ class SmartPipeline(
             return true
         }
         if (activeSettings.parakeetUltraModeEnabled) {
-            if (voz != null || ear != null || nemotronRecognizer != null || cohereTranscribeRecognizer != null) {
+            if (voz != null || ear != null || nemotronRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null) {
                 return false
             }
             if (!activeSettings.isLocalLlmEnabled && gemmaProcessor != null) {
@@ -3788,7 +4153,7 @@ class SmartPipeline(
             return true
         }
         if (activeSettings.cohereTranscribeModeEnabled) {
-            if (voz != null || ear != null || punctRestorer != null || nemotronRecognizer != null || parakeetUltraRecognizer != null) {
+            if (voz != null || ear != null || punctRestorer != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || parakeetReduxRecognizer != null) {
                 return false
             }
             if (!activeSettings.isLocalLlmEnabled && gemmaProcessor != null) {
@@ -3807,7 +4172,45 @@ class SmartPipeline(
             }
             return true
         }
-        if (nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null) return false
+        if (activeSettings.parakeetReduxModeEnabled) {
+            if (voz != null || ear != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null) {
+                return false
+            }
+            if (!activeSettings.isLocalLlmEnabled && gemmaProcessor != null) {
+                return false
+            }
+            if (activeSettings.isLocalLlmEnabled && loadedLlmChoice != null && loadedLlmChoice != activeSettings.selectedLlmModel) {
+                return false
+            }
+            val activeLlmBypass = isActiveLlmReadyOnDisk(activeSettings) ||
+                isActiveRemoteLlmConfigured(activeSettings)
+            if (activeLlmBypass && punctRestorer != null) {
+                return false
+            }
+            if (!activeSettings.punctEnabled && punctRestorer != null) {
+                return false
+            }
+            if (loadedPunctModel != null && loadedPunctModel != activeSettings.selectedPunctModel) {
+                return false
+            }
+            if (DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PARAKEET_REDUX) &&
+                parakeetReduxRecognizer == null
+            ) {
+                return false
+            }
+            val mem = evaluateMemoryPressure()
+            if (!mem.isCriticalPressure &&
+                activeSettings.punctEnabled &&
+                !activeLlmBypass &&
+                !activeSettings.isAiPostProcessingActive &&
+                DesertAntModelStorage.isModelDownloaded(appContext, activeSettings.selectedPunctModel.desertAntModel) &&
+                !isActivePunctLoadedLocked(activeSettings)
+            ) {
+                return false
+            }
+            return true
+        }
+        if (nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null) return false
         if (!activeSettings.isRemoteVozActive && voz == null) return false
         if (activeSettings.isRemoteVozActive && voz != null) return false
         if (!activeSettings.isLocalLlmEnabled && gemmaProcessor != null) return false
@@ -3859,7 +4262,10 @@ class SmartPipeline(
         if (activeSettings.cohereTranscribeModeEnabled) {
             return activeSettings.cohereLanguage
         }
-        if (activeSettings.parakeetUltraModeEnabled || !activeSettings.earEnabled) {
+        if (activeSettings.parakeetUltraModeEnabled ||
+            activeSettings.parakeetReduxModeEnabled ||
+            !activeSettings.earEnabled
+        ) {
             return fallbackLanguage
         }
         // Very short utterances (< 0.9s) do not have enough acoustic context for reliable language ID
@@ -3983,6 +4389,13 @@ class SmartPipeline(
         if (activeSettings.cohereTranscribeModeEnabled) {
             return runCohereTranscribeWithRetryLocked(
                 samples = samples,
+                activeSettings = activeSettings
+            )
+        }
+        if (activeSettings.parakeetReduxModeEnabled) {
+            return runParakeetReduxWithRetryLocked(
+                samples = samples,
+                customVocabulary = customVocabulary,
                 activeSettings = activeSettings
             )
         }
@@ -4242,6 +4655,62 @@ class SmartPipeline(
         }
     }
 
+    private suspend fun runParakeetReduxWithRetryLocked(
+        samples: FloatArray,
+        customVocabulary: List<String>,
+        activeSettings: ModelSettings
+    ): Transcription {
+        val firstRecognizer = parakeetReduxRecognizer ?: run {
+            ensureParakeetReduxLocked(activeSettings)
+            parakeetReduxRecognizer
+        } ?: throw IllegalStateException(
+            "Parakeet Redux could not be initialized" +
+                (lastParakeetReduxLoadError?.let { ": $it" } ?: ".")
+        )
+
+        return try {
+            firstRecognizer.transcribe(
+                samples = samples,
+                customVocabulary = customVocabulary
+            )
+        } catch (firstError: Throwable) {
+            if (firstError is CancellationException) throw firstError
+            Log.w(
+                TAG,
+                "Parakeet Redux inference failed (${firstError.message}); freeing auxiliary RAM and retrying."
+            )
+            DebugLogManager.logWarn(
+                TAG,
+                "Parakeet Redux inference failed on first attempt; shedding sessions and retrying in safe memory mode",
+                firstError
+            )
+            closeEarLocked()
+            closePunctLocked()
+            closeGemmaLocked()
+            closeVozLocked()
+            closeNemotronLocked()
+            closeParakeetUltraLocked()
+            closeCohereTranscribeLocked()
+            closeParakeetReduxLocked()
+            System.gc()
+            System.runFinalization()
+
+            if (!ensureParakeetReduxLocked(activeSettings, forceLowMemory = true)) {
+                val retryDetail = lastParakeetReduxLoadError?.let { " ($it)" } ?: ""
+                throw IllegalStateException(
+                    "Parakeet Redux transcription failed after re-initialization$retryDetail: ${firstError.message}",
+                    firstError
+                )
+            }
+            val retryRecognizer = parakeetReduxRecognizer
+                ?: throw IllegalStateException("Parakeet Redux unavailable on retry.", firstError)
+            retryRecognizer.transcribe(
+                samples = samples,
+                customVocabulary = customVocabulary
+            )
+        }
+    }
+
     private suspend fun ensureVozLocked(activeSettings: ModelSettings, warmUp: Boolean): Boolean {
         if (activeSettings.isRemoteVozActive) {
             if (voz != null) closeVozLocked()
@@ -4316,8 +4785,12 @@ class SmartPipeline(
             )
         }
 
-        // Ear (skip native load when Ear runs remotely via API or Parakeet Ultra / Cohere handle language natively)
-        if (activeSettings.isRemoteEarActive || activeSettings.parakeetUltraModeEnabled || activeSettings.cohereTranscribeModeEnabled) {
+        // Ear (skip native load when Ear runs remotely via API or Parakeet Ultra / Cohere / Parakeet Redux handle language natively)
+        if (activeSettings.isRemoteEarActive ||
+            activeSettings.parakeetUltraModeEnabled ||
+            activeSettings.cohereTranscribeModeEnabled ||
+            activeSettings.parakeetReduxModeEnabled
+        ) {
             if (ear != null) closeEarLocked()
         } else if (activeSettings.earEnabled && DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)) {
             if (ear == null && !mem.isCriticalPressure) {
@@ -4434,7 +4907,7 @@ class SmartPipeline(
             val llmMem = evaluateMemoryPressure()
             val canKeepCoResident = llmMem.canKeepVozAndLlmCoResident(
                 llmChoice = selectedLlm,
-                vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null,
+                vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null,
                 llmAlreadyLoaded = gemmaProcessor != null
             )
             if (gemmaProcessor == null && preloadLlmIfCoResident && canKeepCoResident) {
@@ -4821,7 +5294,7 @@ class SmartPipeline(
                 closeEarLocked()
             }
             val memAfterAux = evaluateMemoryPressure()
-            val primarySttLoaded = voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null
+            val primarySttLoaded = voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null
             if (primarySttLoaded &&
                 !memAfterAux.canKeepVozAndLlmCoResident(
                     llmChoice = selectedLlm,
@@ -4842,6 +5315,7 @@ class SmartPipeline(
                 closeNemotronLocked()
                 closeParakeetUltraLocked()
                 closeCohereTranscribeLocked()
+                closeParakeetReduxLocked()
                 System.gc()
             }
         }
@@ -4933,7 +5407,7 @@ class SmartPipeline(
             val postGemmaMem = evaluateMemoryPressure()
             val cannotKeepAlongsideVoz = !postGemmaMem.canKeepVozAndLlmCoResident(
                 llmChoice = selectedLlm,
-                vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null,
+                vozAlreadyLoaded = voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null,
                 llmAlreadyLoaded = true
             )
             val minPostPassAvailMb = when (selectedLlm) {
@@ -4984,6 +5458,15 @@ class SmartPipeline(
         if (activeSettings.cohereTranscribeModeEnabled) {
             var count = 0
             if (cohereTranscribeRecognizer != null && loadedCohereVariant == activeSettings.cohereTranscribeVariant) count++
+            if (activeSettings.isLocalLlmEnabled && gemmaProcessor != null && loadedLlmChoice == activeSettings.selectedLlmModel) {
+                count++
+            }
+            return count
+        }
+        if (activeSettings.parakeetReduxModeEnabled) {
+            var count = 0
+            if (parakeetReduxRecognizer != null) count++
+            if (activeSettings.isPunctEffectivelyActive && isActivePunctLoadedLocked(activeSettings)) count++
             if (activeSettings.isLocalLlmEnabled && gemmaProcessor != null && loadedLlmChoice == activeSettings.selectedLlmModel) {
                 count++
             }
@@ -5040,6 +5523,21 @@ class SmartPipeline(
                     "Cohere Transcribe 2 ($variantLabel) + ${activeSettings.selectedLlmModel.title} ($loadedCount/$enabledCount ready)"
                 else ->
                     "Cohere Transcribe 2 Nano ($variantLabel • CPU) ready"
+            }
+        }
+        if (activeSettings.parakeetReduxModeEnabled) {
+            val backend = parakeetReduxRecognizer?.activeBackendSummary ?: "W2A8 Low-RAM"
+            val enabledCount = activeSettings.enabledModels().size
+            val loadedCount = countLoadedModelsLocked(activeSettings)
+            return when {
+                activeSettings.isOpenAiApiEnabled ->
+                    "Parakeet Redux + API (${activeSettings.openAiModel.trim()}) ready"
+                activeSettings.isLocalLlmEnabled ->
+                    "Parakeet Redux + ${activeSettings.selectedLlmModel.title} ($loadedCount/$enabledCount ready)"
+                activeSettings.isPunctEffectivelyActive ->
+                    "Parakeet Redux + ${activeSettings.selectedPunctModel.shortLabel} ($loadedCount/$enabledCount ready)"
+                else ->
+                    "Parakeet Redux ($backend) ready"
             }
         }
         val enabledLocalCount = activeSettings.enabledModels().size
@@ -5198,10 +5696,72 @@ class SmartPipeline(
             }
             return result
         }
+        if (activeSettings.parakeetReduxModeEnabled) {
+            for (model in DesertAntModel.entries) {
+                when {
+                    model == DesertAntModel.PARAKEET_REDUX -> {
+                        val downloaded = try {
+                            DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PARAKEET_REDUX)
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        result[model] = when {
+                            !downloaded -> ModelLoadState.NOT_DOWNLOADED
+                            activeStageModel == model -> ModelLoadState.ACTIVE
+                            loadingModel == model -> ModelLoadState.LOADING
+                            parakeetReduxRecognizer != null -> ModelLoadState.LOADED
+                            else -> ModelLoadState.STANDBY
+                        }
+                    }
+                    model.isPunctuationModel -> {
+                        when {
+                            !activeSettings.punctEnabled || activeSettings.selectedPunctModel.desertAntModel != model ->
+                                result[model] = ModelLoadState.DISABLED
+                            activeSettings.isAiPostProcessingActive ->
+                                result[model] = ModelLoadState.BYPASSED
+                            else -> {
+                                val downloaded = try {
+                                    DesertAntModelStorage.isModelDownloaded(appContext, model)
+                                } catch (_: Throwable) {
+                                    false
+                                }
+                                result[model] = when {
+                                    !downloaded -> ModelLoadState.NOT_DOWNLOADED
+                                    activeStageModel == model -> ModelLoadState.ACTIVE
+                                    loadingModel == model -> ModelLoadState.LOADING
+                                    punctRestorer != null && loadedPunctModel?.desertAntModel == model -> ModelLoadState.LOADED
+                                    else -> ModelLoadState.STANDBY
+                                }
+                            }
+                        }
+                    }
+                    model.isLlmModel && activeSettings.isLocalLlmEnabled && activeSettings.selectedLlmModel.desertAntModel == model -> {
+                        val downloaded = try {
+                            DesertAntModelStorage.isModelDownloaded(appContext, model)
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        val loaded = gemmaProcessor != null && loadedLlmChoice?.desertAntModel == model
+                        result[model] = when {
+                            !downloaded -> ModelLoadState.NOT_DOWNLOADED
+                            activeStageModel == model -> ModelLoadState.ACTIVE
+                            loadingModel == model -> ModelLoadState.LOADING
+                            loaded -> ModelLoadState.LOADED
+                            else -> ModelLoadState.STANDBY
+                        }
+                    }
+                    else -> {
+                        result[model] = ModelLoadState.DISABLED
+                    }
+                }
+            }
+            return result
+        }
         for (model in DesertAntModel.entries) {
             if (model == DesertAntModel.NEMOTRON_3_5_INT8 ||
                 model == DesertAntModel.PARAKEET_ULTRA ||
-                model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO
+                model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO ||
+                model == DesertAntModel.PARAKEET_REDUX
             ) {
                 result[model] = ModelLoadState.DISABLED
                 continue
@@ -5294,7 +5854,8 @@ class SmartPipeline(
             gemmaProcessor != null ||
             nemotronRecognizer != null ||
             parakeetUltraRecognizer != null ||
-            cohereTranscribeRecognizer != null
+            cohereTranscribeRecognizer != null ||
+            parakeetReduxRecognizer != null
     }
 
     private fun standbyStatusMessageLocked(activeSettings: ModelSettings): String {
@@ -5337,6 +5898,18 @@ class SmartPipeline(
                 "0 MB in RAM · Cohere $variantLabel"
             }
         }
+        if (activeSettings.parakeetReduxModeEnabled) {
+            val downloaded = try {
+                DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PARAKEET_REDUX)
+            } catch (_: Throwable) {
+                false
+            }
+            return if (!downloaded) {
+                "Parakeet Redux not downloaded"
+            } else {
+                "0 MB in RAM · Parakeet Redux"
+            }
+        }
         if (activeSettings.isRemoteVozActive) {
             return "Remote · ${activeSettings.remoteAudioSummaryLabel}"
         }
@@ -5371,6 +5944,7 @@ class SmartPipeline(
         closeNemotronLocked()
         closeParakeetUltraLocked()
         closeCohereTranscribeLocked()
+        closeParakeetReduxLocked()
         System.gc()
         updateStatusSnapshot(
             activeSettings = activeSettings,
@@ -5394,10 +5968,13 @@ class SmartPipeline(
         val hasCohereError = activeSettings.cohereTranscribeModeEnabled &&
             cohereTranscribeRecognizer == null &&
             !lastCohereLoadError.isNullOrBlank()
+        val hasReduxError = activeSettings.parakeetReduxModeEnabled &&
+            parakeetReduxRecognizer == null &&
+            !lastParakeetReduxLoadError.isNullOrBlank()
         val resolvedPhase = phaseOverride ?: when {
             isTranscribing || isNemotronSessionActive -> PipelinePhase.TRANSCRIBING
             anyLoaded -> PipelinePhase.READY
-            hasParakeetError || hasCohereError -> PipelinePhase.ERROR
+            hasParakeetError || hasCohereError || hasReduxError -> PipelinePhase.ERROR
             else -> PipelinePhase.UNINITIALIZED
         }
         val resolvedMsg = messageOverride ?: when {
@@ -5405,6 +5982,8 @@ class SmartPipeline(
                 "Parakeet Ultra (${activeSettings.parakeetUltraVariant.shortLabel}) failed: $lastParakeetLoadError"
             hasCohereError ->
                 "Cohere Transcribe 2 Nano (${activeSettings.cohereTranscribeVariant.shortLabel}) failed: $lastCohereLoadError"
+            hasReduxError ->
+                "Parakeet Redux failed: $lastParakeetReduxLoadError"
             !anyLoaded && !isTranscribing && !isNemotronSessionActive ->
                 standbyStatusMessageLocked(activeSettings)
             else -> _pipelineStatus.value.statusMessage
@@ -5662,6 +6241,57 @@ class SmartPipeline(
         loadedCohereVariant = null
         if (clearLastError) {
             lastCohereLoadError = null
+        }
+        if (instance != null) {
+            try {
+                instance.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun ensureParakeetReduxLocked(
+        activeSettings: ModelSettings,
+        forceLowMemory: Boolean = false
+    ): Boolean {
+        if (parakeetReduxRecognizer != null) {
+            lastParakeetReduxLoadError = null
+            return true
+        }
+        if (!DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.PARAKEET_REDUX)) {
+            lastParakeetReduxLoadError = null
+            return false
+        }
+        return try {
+            val mem = evaluateMemoryPressure()
+            val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.PARAKEET_REDUX)
+            val created = ParakeetReduxRecognizer(
+                modelDir = modelDir,
+                lowMemoryPressure = forceLowMemory || mem.isAnyMemoryTight || mem.systemTotalMb <= 4_500L
+            )
+            parakeetReduxRecognizer = created
+            lastParakeetReduxLoadError = null
+            DebugLogManager.logInfo(
+                TAG,
+                "Loaded Parakeet Redux [${created.activeBackendSummary}]",
+                includeMemory = true
+            )
+            true
+        } catch (t: Throwable) {
+            val errSummary = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+            lastParakeetReduxLoadError = errSummary
+            Log.e(TAG, "Failed to load Parakeet Redux: $errSummary", t)
+            DebugLogManager.logError(TAG, "Failed to load Parakeet Redux", t)
+            closeParakeetReduxLocked(clearLastError = false)
+            false
+        }
+    }
+
+    private fun closeParakeetReduxLocked(clearLastError: Boolean = true) {
+        val instance = parakeetReduxRecognizer
+        parakeetReduxRecognizer = null
+        if (clearLastError) {
+            lastParakeetReduxLoadError = null
         }
         if (instance != null) {
             try {

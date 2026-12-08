@@ -33,8 +33,8 @@ android {
         applicationId = "com.voicebubble.openflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 80
-        versionName = "2.38.0"
+        versionCode = 81
+        versionName = "2.39.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -179,8 +179,8 @@ dependencies {
     implementation("ai.desertant:voz:4.0.0")
     implementation("ai.desertant:ear:4.0.0")
 
-    // ONNX Runtime Android with NNAPI / QNN NPU & XNNPACK Execution Providers for Punctuation & Casing Restoration
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    // ONNX Runtime Android (1.27.0 adds 2-bit MatMulNBits for Parakeet Redux + NPU/XNNPACK EPs)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.27.0")
 
     // Google AI Edge LiteRT-LM 0.19.0 & NPU Compiler/Dispatch Runtimes (S1-mini & Gemma 4 E2B)
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.0")

@@ -2,6 +2,15 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.39.0] - 2026-12-08
+
+### Added
+- **Parakeet Redux (`moondream/parakeet-redux`, CC-BY-4.0) Ultra-Low-RAM On-Device STT (`ParakeetReduxRecognizer`, `SmartPipeline`, `ModelSettings`, `ModelDownloadManager`, `FloatingBubbleService`, `StreamingDictationSession`, `SpeechRecognitionSettingsSection`, `DictationChunkingSettingsSection`, `MainActivity`):**
+  - Added **Parakeet Redux** (`199 MB` / `208,330,200 B`, `290 MB` estimated peak RAM) to the top **Recognition Engine** dropdown (`199 MB · 25 langs · Low RAM`) with **zero auto-download on click** and explicit Download / Pause / Resume / Retry + Storage Management controls.
+  - Upgraded `com.microsoft.onnxruntime:onnxruntime-android` from `1.20.0` to **`1.27.0`** to enable 2-bit `MatMulNBits` ARM64 kernels for the pinned `Olicorne/parakeet-tdt-0.6b-v3-redux-onnx` artifacts (`nemo128.onnx`, `w2a8/encoder-model.w2a8.onnx`, `int8/decoder_joint-model.int8.onnx`, `vocab.txt`, all SHA-256 verified).
+  - Tuned `ParakeetReduxRecognizer` for low-RAM devices: CPU arena & memory pattern disabled, intra-op spinning disabled, optional weight prepacking disabled under memory pressure, `12s` / `18s` attention windows, `2` / `4` encoder threads, automatic low-memory retry on failure, `Ear` bypass, Custom Vocabulary biasing, optional `Punct` / `MiniLM V2`, Dictation Chunking, and Local AI / Cloud API formatting.
+  - Added `ParakeetReduxTest` covering catalog metadata, pinned artifact byte total & SHA-256 hashes, `ModelSettings` footprint/RAM/Punct bypass rules, and low-memory window/thread helpers.
+
 ## [2.38.0] - 2026-12-08
 
 ### Changed

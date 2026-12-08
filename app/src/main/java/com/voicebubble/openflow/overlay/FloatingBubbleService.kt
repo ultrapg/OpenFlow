@@ -833,6 +833,22 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                     }
                     return@launch
                 }
+                if (activeSettings.parakeetReduxModeEnabled) {
+                    val reduxDownloaded = DesertAntModelStorage.isModelDownloaded(
+                        this@FloatingBubbleService,
+                        DesertAntModel.PARAKEET_REDUX
+                    )
+                    if (!reduxDownloaded) {
+                        withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(
+                                this@FloatingBubbleService,
+                                "Please download Parakeet Redux in OpenFlow Settings first.",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                    return@launch
+                }
                 val vozDownloaded = DesertAntModelStorage.isModelDownloaded(
                     this@FloatingBubbleService,
                     DesertAntModel.VOZ
@@ -1270,6 +1286,34 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                             }
                                             return@launch
                                         }
+                                    } else if (activeModelSettings.parakeetReduxModeEnabled) {
+                                        val isDownloaded = withContext(Dispatchers.IO) {
+                                            DesertAntModelStorage.isModelDownloaded(
+                                                this@FloatingBubbleService,
+                                                DesertAntModel.PARAKEET_REDUX
+                                            )
+                                        }
+                                        if (!isDownloaded) {
+                                            if (recordingCycleId.get() == cycleId) {
+                                                smartPipeline.onRecordingStopped()
+                                                session?.cancel()
+                                                if (streamingSession === session) streamingSession = null
+                                                processingProgress.value = ""
+                                                processingProgressState.value = ProcessingProgress.EMPTY
+                                                bubbleState.value = OverlayBubbleState.IDLE
+                                                releaseDictationWakeLock()
+                                                syncBubbleVisibility()
+                                                syncScreenKeepAwakeState()
+                                            }
+                                            withContext(Dispatchers.Main) {
+                                                android.widget.Toast.makeText(
+                                                    this@FloatingBubbleService,
+                                                    "Please download Parakeet Redux in OpenFlow Settings first.",
+                                                    android.widget.Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                            return@launch
+                                        }
                                     }
                                     val started = audioController.startRecording(serviceScope)
                                     if (!started) {
@@ -1356,6 +1400,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                 val sttReady = when {
                                     activeSnap.parakeetUltraModeEnabled -> smartPipeline.isParakeetUltraReady
                                     activeSnap.cohereTranscribeModeEnabled -> smartPipeline.isCohereTranscribeReady
+                                    activeSnap.parakeetReduxModeEnabled -> smartPipeline.isParakeetReduxReady
                                     else -> activeSnap.isRemoteVozActive || smartPipeline.isVozReady
                                 }
                                 if (sttReady) {
@@ -1368,6 +1413,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                     val loadLabel = when {
                                         activeSnap.parakeetUltraModeEnabled -> "Loading Parakeet"
                                         activeSnap.cohereTranscribeModeEnabled -> "Loading Transcribe 2"
+                                        activeSnap.parakeetReduxModeEnabled -> "Loading Redux"
                                         else -> "Loading Voz"
                                     }
                                     processingProgress.value = loadLabel
@@ -1642,6 +1688,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                     val sttReady = when {
                         activeSnap.parakeetUltraModeEnabled -> smartPipeline.isParakeetUltraReady
                         activeSnap.cohereTranscribeModeEnabled -> smartPipeline.isCohereTranscribeReady
+                        activeSnap.parakeetReduxModeEnabled -> smartPipeline.isParakeetReduxReady
                         else -> activeSnap.isRemoteVozActive || smartPipeline.isVozReady
                     }
                     if (sttReady) {
@@ -1654,6 +1701,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                         val loadLabel = when {
                             activeSnap.parakeetUltraModeEnabled -> "Loading Parakeet"
                             activeSnap.cohereTranscribeModeEnabled -> "Loading Transcribe 2"
+                            activeSnap.parakeetReduxModeEnabled -> "Loading Redux"
                             else -> "Loading Voz"
                         }
                         processingProgress.value = loadLabel
@@ -1725,6 +1773,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                             append("parakeet-ultra-${activeModelSettings.parakeetUltraVariant.id}")
                         activeModelSettings.cohereTranscribeModeEnabled ->
                             append("Cohere Transcribe 2 Nano (${activeModelSettings.cohereTranscribeVariant.shortLabel})")
+                        activeModelSettings.parakeetReduxModeEnabled ->
+                            append("parakeet-redux-w2a8")
                         else ->
                             append("desert-ant-voz-4.0.0")
                     }

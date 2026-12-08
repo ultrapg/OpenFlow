@@ -163,6 +163,17 @@ enum class DesertAntModel(
         isRequired = false,
         isExperimental = false,
         isLlmModel = false
+    ),
+    PARAKEET_REDUX(
+        id = "parakeet_redux",
+        shortLabel = "Parakeet Redux",
+        displayName = "Parakeet Redux 0.6B (Low RAM)",
+        roleSummary = "199 MB · 25 langs · Low RAM",
+        sizeMb = 199,
+        expectedBytes = 208_330_200L,
+        isRequired = false,
+        isExperimental = false,
+        isLlmModel = false
     );
 
     val sizeGbLabel: String
@@ -1164,7 +1175,8 @@ data class ModelSettings(
     val cohereTranscribeVariant: CohereTranscribeVariant = CohereTranscribeVariant.ONNX_INT8,
     val cohereTranscriptMode: CohereTranscriptMode = CohereTranscriptMode.VERBATIM,
     val cohereAutoLanguage: Boolean = true,
-    val cohereLanguage: String = defaultCohereLanguage()
+    val cohereLanguage: String = defaultCohereLanguage(),
+    val parakeetReduxModeEnabled: Boolean = false
 ) {
     /**
      * `Voz` is the core STT engine (on-device unless [isRemoteVozActive] is true) and cannot be disabled.
@@ -1280,6 +1292,10 @@ data class ModelSettings(
             cohereTranscribeModeEnabled ->
                 cohereTranscribeVariant.estimatedSizeMb +
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
+            parakeetReduxModeEnabled ->
+                DesertAntModel.PARAKEET_REDUX.sizeMb +
+                    (if (punctEnabled) selectedPunctModel.desertAntModel.sizeMb else 0) +
+                    (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
             else ->
                 (if (isRemoteVozActive) 0 else DesertAntModel.VOZ.sizeMb) +
                     (if (earEnabled && !isRemoteEarActive) DesertAntModel.EAR.sizeMb else 0) +
@@ -1314,6 +1330,14 @@ data class ModelSettings(
             cohereTranscribeModeEnabled ->
                 cohereTranscribeVariant.estimatedSizeMb + 200 +
                     (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
+            parakeetReduxModeEnabled ->
+                290 +
+                    when {
+                        isLocalLlmEnabled -> selectedLlmModel.estimatedIncrementalRamMb
+                        isOpenAiApiEnabled -> 0
+                        punctEnabled -> selectedPunctModel.estimatedIncrementalRamMb
+                        else -> 0
+                    }
             else ->
                 (if (isRemoteVozActive) 0 else 1400) +
                     (if (earEnabled && !isRemoteEarActive) 50 else 0) +
@@ -1336,6 +1360,10 @@ data class ModelSettings(
         cohereTranscribeModeEnabled ->
             model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO ||
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
+        parakeetReduxModeEnabled ->
+            model == DesertAntModel.PARAKEET_REDUX ||
+                (model.isPunctuationModel && punctEnabled && model == selectedPunctModel.desertAntModel) ||
+                (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
         else -> when (model) {
             DesertAntModel.VOZ -> !isRemoteVozActive
             DesertAntModel.EAR -> earEnabled && !isRemoteEarActive
@@ -1346,21 +1374,23 @@ data class ModelSettings(
             DesertAntModel.GEMMA_4_E2B -> isLocalLlmEnabled && model == selectedLlmModel.desertAntModel
             DesertAntModel.NEMOTRON_3_5_INT8,
             DesertAntModel.PARAKEET_ULTRA,
-            DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> false
+            DesertAntModel.COHERE_TRANSCRIBE_2_NANO,
+            DesertAntModel.PARAKEET_REDUX -> false
         }
     }
 
     /**
      * `true` when [model] is currently required locally (`Voz` when Remote Voz API, Nemotron Live Mode,
-     * Parakeet Ultra Mode, and Cohere Transcribe Mode are not active). When another STT backend is active,
-     * local `Voz` is no longer required and can be deleted cleanly to reclaim 1.18 GB.
+     * Parakeet Ultra Mode, Cohere Transcribe Mode, and Parakeet Redux Mode are not active). When another STT backend
+     * is active, local `Voz` is no longer required and can be deleted cleanly to reclaim 1.18 GB.
      */
     fun isModelLocallyRequired(model: DesertAntModel): Boolean =
         model == DesertAntModel.VOZ &&
             !isRemoteVozActive &&
             !nemotronLiveModeEnabled &&
             !parakeetUltraModeEnabled &&
-            !cohereTranscribeModeEnabled
+            !cohereTranscribeModeEnabled &&
+            !parakeetReduxModeEnabled
 
     /**
      * `true` when any cached files for [model] can safely be deleted without breaking the active
@@ -1426,6 +1456,11 @@ data class ModelSettings(
             add(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
             if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
         }
+        parakeetReduxModeEnabled -> buildList {
+            add(DesertAntModel.PARAKEET_REDUX)
+            if (punctEnabled) add(selectedPunctModel.desertAntModel)
+            if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
+        }
         else -> buildList {
             if (!isRemoteVozActive) add(DesertAntModel.VOZ)
             if (earEnabled && !isRemoteEarActive) add(DesertAntModel.EAR)
@@ -1455,6 +1490,13 @@ data class ModelSettings(
         }
         cohereTranscribeModeEnabled -> buildList {
             add(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+            if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                add(selectedLlmModel.desertAntModel)
+            }
+        }
+        parakeetReduxModeEnabled -> buildList {
+            add(DesertAntModel.PARAKEET_REDUX)
+            if (punctEnabled) add(selectedPunctModel.desertAntModel)
             if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 add(selectedLlmModel.desertAntModel)
             }
@@ -1493,6 +1535,14 @@ data class ModelSettings(
                     selectedLlmModel.estimatedIncrementalRamMb
                 } else {
                     0
+                }
+        parakeetReduxModeEnabled ->
+            290 +
+                when {
+                    gemmaEnabled && llmProvider == LlmProviderMode.LOCAL ->
+                        selectedLlmModel.estimatedIncrementalRamMb
+                    punctEnabled && !gemmaEnabled -> selectedPunctModel.estimatedIncrementalRamMb
+                    else -> 0
                 }
         else ->
             (if (!remoteVozEnabled) 1400 else 0) +
@@ -1558,6 +1608,7 @@ data class ModelSettings(
         const val KEY_COHERE_VERBATIM_DEFAULT_MIGRATED = "cohere_verbatim_default_migrated"
         const val KEY_COHERE_AUTO_LANGUAGE = "cohere_auto_language"
         const val KEY_COHERE_LANGUAGE = "cohere_language"
+        const val KEY_PARAKEET_REDUX_MODE_ENABLED = "parakeet_redux_mode_enabled"
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 
         const val DEFAULT_MODEL_AUTO_UNLOAD_MINUTES = 5
@@ -1740,6 +1791,8 @@ data class ModelSettings(
             val parakeetEnabled = !nemotronEnabled && prefs.getBoolean(KEY_PARAKEET_ULTRA_MODE_ENABLED, false)
             val cohereEnabled = !nemotronEnabled && !parakeetEnabled &&
                 prefs.getBoolean(KEY_COHERE_TRANSCRIBE_MODE_ENABLED, false)
+            val parakeetReduxEnabled = !nemotronEnabled && !parakeetEnabled && !cohereEnabled &&
+                prefs.getBoolean(KEY_PARAKEET_REDUX_MODE_ENABLED, false)
             val rawCohereLang = prefs.getString(KEY_COHERE_LANGUAGE, defaultCohereLanguage()) ?: defaultCohereLanguage()
             val sanitizedCohereLang = if (rawCohereLang in COHERE_SUPPORTED_LANGUAGES) rawCohereLang else defaultCohereLanguage()
             val cohereTranscriptMode = if (!prefs.getBoolean(KEY_COHERE_VERBATIM_DEFAULT_MIGRATED, false)) {
@@ -1823,7 +1876,8 @@ data class ModelSettings(
                 ),
                 cohereTranscriptMode = cohereTranscriptMode,
                 cohereAutoLanguage = prefs.getBoolean(KEY_COHERE_AUTO_LANGUAGE, true),
-                cohereLanguage = sanitizedCohereLang
+                cohereLanguage = sanitizedCohereLang,
+                parakeetReduxModeEnabled = parakeetReduxEnabled
             )
         }
 
@@ -1850,6 +1904,7 @@ data class ModelSettings(
             val nemotronActive = settings.nemotronLiveModeEnabled
             val parakeetActive = !nemotronActive && settings.parakeetUltraModeEnabled
             val cohereActive = !nemotronActive && !parakeetActive && settings.cohereTranscribeModeEnabled
+            val parakeetReduxActive = !nemotronActive && !parakeetActive && !cohereActive && settings.parakeetReduxModeEnabled
 
             getPreferences(context).edit()
                 .putBoolean(KEY_EAR_ENABLED, settings.earEnabled)
@@ -1903,6 +1958,7 @@ data class ModelSettings(
                 .putBoolean(KEY_COHERE_VERBATIM_DEFAULT_MIGRATED, true)
                 .putBoolean(KEY_COHERE_AUTO_LANGUAGE, settings.cohereAutoLanguage)
                 .putString(KEY_COHERE_LANGUAGE, validCohereLang)
+                .putBoolean(KEY_PARAKEET_REDUX_MODE_ENABLED, parakeetReduxActive)
                 .apply()
         }
 
@@ -1967,7 +2023,8 @@ object DesertAntModelStorage {
         DesertAntModel.GEMMA_4_E2B to "v1.0.0",
         DesertAntModel.NEMOTRON_3_5_INT8 to "v1.0.0",
         DesertAntModel.PARAKEET_ULTRA to "v1.0.0",
-        DesertAntModel.COHERE_TRANSCRIBE_2_NANO to "v1.0.0"
+        DesertAntModel.COHERE_TRANSCRIBE_2_NANO to "v1.0.0",
+        DesertAntModel.PARAKEET_REDUX to "v1.0.0"
     )
 
     // In-memory cache of (targetDir.absolutePath -> (lastModifiedSum, sizeSum)) for verified model directories
