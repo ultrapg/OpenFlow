@@ -258,7 +258,8 @@ object ParakeetUltraRecognizerFactory {
             ParakeetUltraRuntime.ONNX -> ParakeetUltraOnnxRecognizer(
                 modelDir = modelDir,
                 variant = variant,
-                lowMemoryPressure = lowMemoryPressure
+                lowMemoryPressure = lowMemoryPressure,
+                accelerator = accelerator
             )
         }
     }

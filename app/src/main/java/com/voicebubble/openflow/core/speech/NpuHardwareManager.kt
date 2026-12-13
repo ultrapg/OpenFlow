@@ -16,11 +16,14 @@
 
 package com.voicebubble.openflow.core.speech
 
+import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.providers.NNAPIFlags
 import android.content.Context
 import android.os.Build
 import android.system.Os
+import com.google.ai.edge.litert.Accelerator
+import com.google.ai.edge.litert.Environment
 import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.settings.HardwareAccelerator
 import java.io.File
@@ -624,77 +627,247 @@ object NpuHardwareManager {
     }
 
     /**
-     * Configures an ONNX Runtime [OrtSession.SessionOptions] instance to maximize NPU execution
-     * (via Qualcomm QNN HTP and Android NNAPI hardware HAL with FP16 relaxation) while registering
-     * XNNPACK + multi-core CPU threads as a fast fallback for any un-partitioned graph nodes.
+     * Owns an initialized [OrtSession] together with its [OrtSession.SessionOptions] and a
+     * concise human-readable summary of the active ONNX Runtime execution provider cascade.
+     */
+    data class ManagedOnnxSession(
+        val session: OrtSession,
+        val options: OrtSession.SessionOptions,
+        val providerSummary: String
+    ) : AutoCloseable {
+        override fun close() {
+            runCatching { session.close() }
+            runCatching { options.close() }
+        }
+    }
+
+    /**
+     * Configures an ONNX Runtime [OrtSession.SessionOptions] instance to maximize NPU/GPU/SIMD
+     * execution (Qualcomm QNN HTP, Android NNAPI with FP16 relaxation, XNNPACK, and multi-core
+     * CPU threads).
      */
     fun configureOnnxSessionForNpu(
         sessionOptions: OrtSession.SessionOptions,
         requested: HardwareAccelerator,
-        lowMemoryPressure: Boolean
+        lowMemoryPressure: Boolean,
+        intraThreadsOverride: Int? = null,
+        allowNnapi: Boolean = true,
+        allowXnnpack: Boolean = true,
+        disablePrepacking: Boolean = false
     ): String {
         val profile = detectHardwareProfile()
-        val threads = if (lowMemoryPressure) {
-            profile.recommendedCpuThreads.coerceAtMost(3)
-        } else {
-            profile.recommendedCpuThreads
-        }
+        val threads = (intraThreadsOverride ?: profile.recommendedCpuThreads).let { base ->
+            if (lowMemoryPressure) base.coerceAtMost(3) else base
+        }.coerceAtLeast(1)
 
-        val preferNpu = !lowMemoryPressure && (
-            requested == HardwareAccelerator.NPU ||
-                (requested == HardwareAccelerator.AUTO && (profile.hasHardwareNpu || profile.hasNnapiSupport))
-            )
+        val useNnapi = allowNnapi &&
+            !lowMemoryPressure &&
+            requested != HardwareAccelerator.CPU &&
+            (profile.hasHardwareNpu || profile.hasNnapiSupport || requested == HardwareAccelerator.NPU || requested == HardwareAccelerator.GPU)
+
+        val preferDirectQnn = allowNnapi &&
+            !lowMemoryPressure &&
+            (requested == HardwareAccelerator.NPU ||
+                (requested == HardwareAccelerator.AUTO && (profile.hasHardwareNpu || profile.hasNnapiSupport)))
 
         runCatching {
             sessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             sessionOptions.setIntraOpNumThreads(threads)
             sessionOptions.setInterOpNumThreads(1)
+            sessionOptions.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+            if (lowMemoryPressure || disablePrepacking) {
+                sessionOptions.setMemoryPatternOptimization(false)
+                sessionOptions.setCPUArenaAllocator(false)
+                sessionOptions.addConfigEntry("session.intra_op.allow_spinning", "0")
+            } else {
+                sessionOptions.setMemoryPatternOptimization(true)
+                sessionOptions.setCPUArenaAllocator(true)
+            }
+            if (disablePrepacking) {
+                sessionOptions.addConfigEntry("session.disable_prepacking", "1")
+            }
         }
 
         val activeProviders = mutableListOf<String>()
 
-        if (preferNpu) {
-            // 1. Direct Qualcomm QNN HTP Execution Provider (when bundled or available on system path)
-            if (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport) {
-                val htpLib = profile.discoveredLibraries.firstOrNull { it.endsWith("libQnnHtp.so") }
-                    ?: "/vendor/lib64/libQnnHtp.so"
-                val qnnOptions = mapOf(
-                    "backend_path" to htpLib,
-                    "htp_performance_mode" to if (lowMemoryPressure) "balanced" else "sustained_high_performance",
-                    "enable_htp_fp16_precision" to "1"
-                )
-                runCatching {
-                    sessionOptions.addQnn(qnnOptions)
-                    activeProviders.add("QNN-HTP")
-                }
-            }
-
-            // 2. Android NNAPI Execution Provider (dispatches INT8/FP16 transformer ops to Hexagon NPU,
-            //    Google Tensor TPU, MediaTek NeuroPilot APU, Samsung Exynos ENN, and Kirin DaVinci)
-            if (profile.hasNnapiSupport) {
-                runCatching {
-                    sessionOptions.addNnapi(EnumSet.of(NNAPIFlags.USE_FP16))
-                    activeProviders.add("NNAPI (${profile.vendor.displayName})")
-                }
+        if (preferDirectQnn &&
+            (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport)
+        ) {
+            val htpLib = profile.discoveredLibraries.firstOrNull { it.endsWith("libQnnHtp.so") }
+                ?: "/vendor/lib64/libQnnHtp.so"
+            val qnnOptions = mapOf(
+                "backend_path" to htpLib,
+                "htp_performance_mode" to if (lowMemoryPressure) "balanced" else "sustained_high_performance",
+                "enable_htp_fp16_precision" to "1"
+            )
+            runCatching {
+                sessionOptions.addQnn(qnnOptions)
+                activeProviders.add("QNN-HTP")
             }
         }
 
-        // 3. XNNPACK Execution Provider for fast SIMD acceleration of any un-partitioned subgraphs
+        if (useNnapi && profile.hasNnapiSupport) {
+            runCatching {
+                sessionOptions.addNnapi(EnumSet.of(NNAPIFlags.USE_FP16))
+                val label = when {
+                    requested == HardwareAccelerator.GPU -> "NNAPI GPU/NPU"
+                    profile.vendor != NpuVendor.NONE -> "NNAPI (${profile.vendor.displayName})"
+                    else -> "NNAPI"
+                }
+                activeProviders.add(label)
+            }
+        }
+
+        if (allowXnnpack) {
+            runCatching {
+                sessionOptions.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
+                activeProviders.add("XNNPACK (${threads}t)")
+            }
+        }
+
         runCatching {
-            sessionOptions.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
-            activeProviders.add("XNNPACK ($threads threads)")
+            sessionOptions.addCPU(true)
         }
-
         if (activeProviders.isEmpty()) {
-            activeProviders.add("CPU ($threads threads)")
+            activeProviders.add("CPU (${threads}t)")
         }
 
         val summary = activeProviders.joinToString(" -> ")
         DebugLogManager.logInfo(
             "NpuHardwareManager",
-            "Configured ONNX Runtime session providers: $summary (requested=${requested.id}, vendor=${profile.vendor.name})"
+            "Configured ONNX Runtime session providers: $summary (requested=${requested.id}, vendor=${profile.vendor.name}, nnapi=$useNnapi)"
         )
         return summary
+    }
+
+    /**
+     * Creates an [OrtSession] using [requested] hardware acceleration with an automatic safe cascade:
+     * 1. NPU/GPU + XNNPACK + CPU (when [allowNnapi] is true and [requested] permits NPU/GPU acceleration)
+     * 2. XNNPACK SIMD + CPU fallback if QNN/NNAPI session compilation rejects graph ops
+     * 3. Pure ONNX Runtime CPU fallback
+     */
+    fun createAcceleratedOnnxSession(
+        env: OrtEnvironment,
+        modelPath: String,
+        requested: HardwareAccelerator,
+        lowMemoryPressure: Boolean,
+        intraThreadsOverride: Int? = null,
+        allowNnapi: Boolean = true,
+        disablePrepacking: Boolean = false
+    ): ManagedOnnxSession {
+        val attemptNnapi = allowNnapi && !lowMemoryPressure && requested != HardwareAccelerator.CPU
+        if (attemptNnapi) {
+            val nnapiOptions = OrtSession.SessionOptions()
+            val nnapiSummary = configureOnnxSessionForNpu(
+                sessionOptions = nnapiOptions,
+                requested = requested,
+                lowMemoryPressure = lowMemoryPressure,
+                intraThreadsOverride = intraThreadsOverride,
+                allowNnapi = true,
+                allowXnnpack = true,
+                disablePrepacking = disablePrepacking
+            )
+            try {
+                val session = env.createSession(modelPath, nnapiOptions)
+                return ManagedOnnxSession(session, nnapiOptions, nnapiSummary)
+            } catch (t: Throwable) {
+                runCatching { nnapiOptions.close() }
+                DebugLogManager.logWarn(
+                    "NpuHardwareManager",
+                    "ONNX NPU/NNAPI session creation failed for ${File(modelPath).name} (${t.message}); falling back to XNNPACK/CPU"
+                )
+            }
+        }
+
+        val xnnOptions = OrtSession.SessionOptions()
+        val xnnSummary = configureOnnxSessionForNpu(
+            sessionOptions = xnnOptions,
+            requested = HardwareAccelerator.CPU,
+            lowMemoryPressure = lowMemoryPressure,
+            intraThreadsOverride = intraThreadsOverride,
+            allowNnapi = false,
+            allowXnnpack = true,
+            disablePrepacking = disablePrepacking
+        )
+        try {
+            val session = env.createSession(modelPath, xnnOptions)
+            return ManagedOnnxSession(session, xnnOptions, xnnSummary)
+        } catch (t: Throwable) {
+            runCatching { xnnOptions.close() }
+            DebugLogManager.logWarn(
+                "NpuHardwareManager",
+                "ONNX XNNPACK session creation failed for ${File(modelPath).name} (${t.message}); falling back to pure CPU"
+            )
+        }
+
+        val cpuOptions = OrtSession.SessionOptions()
+        val cpuSummary = configureOnnxSessionForNpu(
+            sessionOptions = cpuOptions,
+            requested = HardwareAccelerator.CPU,
+            lowMemoryPressure = lowMemoryPressure,
+            intraThreadsOverride = intraThreadsOverride,
+            allowNnapi = false,
+            allowXnnpack = false,
+            disablePrepacking = disablePrepacking
+        )
+        return try {
+            val session = env.createSession(modelPath, cpuOptions)
+            ManagedOnnxSession(session, cpuOptions, cpuSummary)
+        } catch (t: Throwable) {
+            runCatching { cpuOptions.close() }
+            throw t
+        }
+    }
+
+    /**
+     * Creates a LiteRT NPU [Environment] backed by the bundled/vendor-isolated QAIRT/Neuron/EdgeTPU
+     * dispatch and compiler plugin libraries, returning `null` if NPU dispatch is unavailable.
+     */
+    fun createLiteRtNpuEnvironment(
+        context: Context,
+        isAotBinary: Boolean,
+        profile: NpuHardwareProfile
+    ): Environment? {
+        val vendorDir = LiteRtNpuLibraryManager.resolveNpuDispatchDir(
+            context = context,
+            vendor = profile.vendor,
+            includeCompilerPlugin = !isAotBinary
+        ) ?: return null
+
+        val envOptions = buildMap {
+            put(Environment.Option.DispatchLibraryDir, vendorDir.absolutePath)
+            if (!isAotBinary) {
+                put(Environment.Option.CompilerPluginLibraryDir, vendorDir.absolutePath)
+            }
+        }
+        val env = runCatching {
+            if (isAotBinary) {
+                Environment.create(envOptions)
+            } else {
+                Environment.create(context, envOptions, true)
+            }
+        }.getOrElse { err ->
+            DebugLogManager.logWarn(
+                "NpuHardwareManager",
+                "Failed to create LiteRT NPU Environment (${vendorDir.name}): ${err.message}"
+            )
+            return null
+        }
+
+        val available = runCatching { env.getAvailableAccelerators() }.getOrElse { emptySet() }
+        DebugLogManager.logInfo(
+            "NpuHardwareManager",
+            "LiteRT NPU Environment (${vendorDir.absolutePath}, aot=$isAotBinary) accelerators=$available"
+        )
+        if (Accelerator.NPU !in available) {
+            DebugLogManager.logWarn(
+                "NpuHardwareManager",
+                "Accelerator.NPU unavailable in LiteRT Environment ($available) for ${profile.vendor.name}"
+            )
+            runCatching { env.close() }
+            return null
+        }
+        return env
     }
 
     private fun buildSocSignature(): String {

@@ -27,6 +27,7 @@ import android.os.SystemClock
 import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.settings.CohereTranscribeVariant
 import com.voicebubble.openflow.settings.CohereTranscriptMode
+import com.voicebubble.openflow.settings.HardwareAccelerator
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -527,7 +528,8 @@ class CohereTranscribeTokenizer(
 class CohereTranscribeRecognizer(
     modelDir: File,
     private val variant: CohereTranscribeVariant,
-    lowMemoryPressure: Boolean
+    lowMemoryPressure: Boolean,
+    accelerator: HardwareAccelerator = HardwareAccelerator.AUTO
 ) : AutoCloseable {
 
     companion object {
@@ -657,48 +659,52 @@ class CohereTranscribeRecognizer(
             "Missing Cohere Transcribe 2 Nano ONNX files in ${modelDir.absolutePath} for ${variant.shortLabel}"
         }
 
-        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        val encThreads = if (lowMemoryPressure) minOf(2, cores) else minOf(4, cores)
-        val decThreads = minOf(2, cores)
-
-        fun buildSessionOptions(threads: Int): OrtSession.SessionOptions {
-            return OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(threads)
-                setInterOpNumThreads(1)
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                setMemoryPatternOptimization(!lowMemoryPressure)
-                setCPUArenaAllocator(!lowMemoryPressure)
-            }
-        }
-
-        encOptions = buildSessionOptions(encThreads)
-        decOptions = buildSessionOptions(decThreads)
-        auxOptions = if (cacheFile != null) buildSessionOptions(decThreads) else null
-
-        var localEnc: OrtSession? = null
-        var localCache: OrtSession? = null
-        var localDec: OrtSession? = null
+        val allowEncoderNnapi = variant != CohereTranscribeVariant.ONNX_W4A8
+        var encManaged: NpuHardwareManager.ManagedOnnxSession? = null
+        var cacheManaged: NpuHardwareManager.ManagedOnnxSession? = null
+        var decManaged: NpuHardwareManager.ManagedOnnxSession? = null
         try {
-            localEnc = ortEnv.createSession(encFile.absolutePath, encOptions)
+            encManaged = NpuHardwareManager.createAcceleratedOnnxSession(
+                env = ortEnv,
+                modelPath = encFile.absolutePath,
+                requested = accelerator,
+                lowMemoryPressure = lowMemoryPressure,
+                intraThreadsOverride = if (lowMemoryPressure) 2 else null,
+                allowNnapi = allowEncoderNnapi
+            )
             if (cacheFile != null) {
-                localCache = ortEnv.createSession(cacheFile.absolutePath, auxOptions!!)
+                cacheManaged = NpuHardwareManager.createAcceleratedOnnxSession(
+                    env = ortEnv,
+                    modelPath = cacheFile.absolutePath,
+                    requested = accelerator,
+                    lowMemoryPressure = lowMemoryPressure,
+                    intraThreadsOverride = 2,
+                    allowNnapi = false
+                )
             }
-            localDec = ortEnv.createSession(decFile.absolutePath, decOptions)
-            encSession = localEnc
-            cacheInitSession = localCache
-            decSession = localDec
+            decManaged = NpuHardwareManager.createAcceleratedOnnxSession(
+                env = ortEnv,
+                modelPath = decFile.absolutePath,
+                requested = accelerator,
+                lowMemoryPressure = lowMemoryPressure,
+                intraThreadsOverride = 2,
+                allowNnapi = false
+            )
+            encSession = encManaged.session
+            encOptions = encManaged.options
+            cacheInitSession = cacheManaged?.session
+            auxOptions = cacheManaged?.options
+            decSession = decManaged.session
+            decOptions = decManaged.options
         } catch (t: Throwable) {
-            runCatching { localEnc?.close() }
-            runCatching { localCache?.close() }
-            runCatching { localDec?.close() }
-            runCatching { encOptions.close() }
-            runCatching { auxOptions?.close() }
-            runCatching { decOptions.close() }
+            runCatching { decManaged?.close() }
+            runCatching { cacheManaged?.close() }
+            runCatching { encManaged?.close() }
             throw t
         }
 
         val elapsedMs = SystemClock.elapsedRealtime() - startedMs
-        activeBackendSummary = "ONNX CPU (${variant.shortLabel}, ${encThreads}t)"
+        activeBackendSummary = "${variant.shortLabel} · ${encManaged.providerSummary}"
         DebugLogManager.logInfo(
             TAG,
             "Initialized Cohere Transcribe 2 Nano ($activeBackendSummary) in ${elapsedMs}ms"

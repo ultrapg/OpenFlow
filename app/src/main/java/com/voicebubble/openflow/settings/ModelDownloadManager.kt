@@ -47,13 +47,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 import kotlin.math.min
@@ -98,7 +102,13 @@ data class DownloadSessionState(
     val activeParakeetVariant: ParakeetUltraVariant? = null,
     val pendingParakeetVariant: ParakeetUltraVariant? = null,
     val activeCohereVariant: CohereTranscribeVariant? = null,
-    val pendingCohereVariant: CohereTranscribeVariant? = null
+    val pendingCohereVariant: CohereTranscribeVariant? = null,
+    val activeParakeetV3Variant: ParakeetV3Variant? = null,
+    val pendingParakeetV3Variant: ParakeetV3Variant? = null,
+    val activeFluidSpeechVariant: FluidSpeechProVariant? = null,
+    val pendingFluidSpeechVariant: FluidSpeechProVariant? = null,
+    val activeWhisperVariants: Map<WhisperModelFamily, WhisperVariant> = emptyMap(),
+    val pendingWhisperVariants: Map<WhisperModelFamily, WhisperVariant> = emptyMap()
 ) {
     val modelProgress: Float
         get() = if (modelTotalBytes > 0L) {
@@ -555,6 +565,325 @@ object ModelDownloadManager {
         )
     )
 
+    private val CLEANUP_TAGGER_V3_1_ZIP_ARTIFACT = ModelFileArtifact(
+        relativePath = "HexCleanupTagger-3-onnx.zip",
+        sizeBytes = 26_975_342L,
+        sha256 = "e8e468e3e36b45a0c62f6aab136a49ecb0de451e43690f02bffe5303140c42ce",
+        downloadUrl = "https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-3/HexCleanupTagger-3-onnx.zip"
+    )
+
+    val CLEANUP_TAGGER_V3_1_EXTRACTED_ARTIFACTS: List<ModelFileArtifact> = listOf(
+        ModelFileArtifact(
+            relativePath = "cleanup_tagger_v3.int8.onnx",
+            sizeBytes = 32_565_924L,
+            sha256 = "432c7dcecd4e28af0f6a54af746636ba760f087ccdd08b239cd8485c68e927b7"
+        ),
+        ModelFileArtifact(
+            relativePath = "tokenizer.json",
+            sizeBytes = 3_584_171L,
+            sha256 = "688b8465db1b50e35d32988347ece2923244b57f4f00db0dffde1b51940ffcbe"
+        ),
+        ModelFileArtifact(
+            relativePath = "runtime.json",
+            sizeBytes = 57_391L,
+            sha256 = "257880bae3920c19d96a77b5e81ed3024762b5f26c0d88775b7bc529e80b4d3c"
+        )
+    )
+
+    private val PARAKEET_V3_TOKENIZER = ModelFileArtifact(
+        relativePath = "tokenizer.json",
+        sizeBytes = 1_159_960L,
+        sha256 = "bd321b096832a3f270bd3b2a88823957920f1a5c5ada71114a26ea729d0cbe91",
+        downloadUrl = "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3/resolve/main/tokenizer.json"
+    )
+
+    private val PARAKEET_V3_LITERT_INT8 = ModelFileArtifact(
+        relativePath = "parakeet_tdt_0.6b_v3_5s_i8_stateful.tflite",
+        sizeBytes = 614_261_072L,
+        sha256 = "334745b8bc7fd372b1c213516f0b6338bb827b1a2abb3e77ad35fe6fea5cd16b",
+        downloadUrl = "https://huggingface.co/litert-community/parakeet-tdt-0.6b-v3/resolve/main/parakeet_tdt_0.6b_v3_5s_i8_stateful.tflite"
+    )
+
+    private val SHARED_NEMO128_ONNX = ModelFileArtifact(
+        relativePath = "nemo128.onnx",
+        sizeBytes = 139_764L,
+        sha256 = "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f",
+        downloadUrl = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/nemo128.onnx"
+    )
+
+    private val PARAKEET_V3_ONNX_ARTIFACTS: List<ModelFileArtifact> = listOf(
+        SHARED_NEMO128_ONNX,
+        ModelFileArtifact(
+            relativePath = "encoder-model.int8.onnx",
+            sizeBytes = 652_183_999L,
+            sha256 = "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
+            downloadUrl = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/encoder-model.int8.onnx"
+        ),
+        ModelFileArtifact(
+            relativePath = "decoder_joint-model.int8.onnx",
+            sizeBytes = 18_202_004L,
+            sha256 = "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
+            downloadUrl = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/decoder_joint-model.int8.onnx"
+        ),
+        ModelFileArtifact(
+            relativePath = "vocab.txt",
+            sizeBytes = 93_939L,
+            sha256 = "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+            downloadUrl = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/vocab.txt"
+        )
+    )
+
+    fun artifactsForParakeetV3(
+        variant: ParakeetV3Variant,
+        aotSoc: ParakeetV3AotSoc? = ParakeetV3AotSoc.detectCurrentDevice()
+    ): List<ModelFileArtifact> {
+        return when (variant) {
+            ParakeetV3Variant.LITERT_NPU -> {
+                val modelArtifact = if (aotSoc != null) {
+                    ModelFileArtifact(
+                        relativePath = aotSoc.fileName,
+                        sizeBytes = aotSoc.modelSizeBytes,
+                        sha256 = aotSoc.modelSha256,
+                        downloadUrl = aotSoc.downloadUrl
+                    )
+                } else {
+                    PARAKEET_V3_LITERT_INT8
+                }
+                listOf(modelArtifact, PARAKEET_V3_TOKENIZER)
+            }
+            ParakeetV3Variant.LITERT_INT8 -> listOf(PARAKEET_V3_LITERT_INT8, PARAKEET_V3_TOKENIZER)
+            ParakeetV3Variant.ONNX_INT8 -> PARAKEET_V3_ONNX_ARTIFACTS
+        }
+    }
+
+    private val FLUID_VOCAB = ModelFileArtifact(
+        relativePath = "vocab.txt",
+        sizeBytes = 93_939L,
+        sha256 = "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/vocab.txt"
+    )
+
+    private val FLUID_INT8_ARTIFACTS: List<ModelFileArtifact> = listOf(
+        SHARED_NEMO128_ONNX,
+        FLUID_VOCAB,
+        ModelFileArtifact(
+            relativePath = "encoder-model.int8.onnx",
+            sizeBytes = 955_592L,
+            sha256 = "07ad77459bd3bb165c2c53e978ed1dfd64c6e129b18af2ec5ee38343be1d4451",
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/encoder-model.int8.onnx"
+        ),
+        ModelFileArtifact(
+            relativePath = "encoder-model.int8.onnx.data",
+            sizeBytes = 745_971_712L,
+            sha256 = "d2f8bfbb1fa399f207cde85aa3fabee0d67f6730cb31cbf31832c10de69f9c3c",
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/encoder-model.int8.onnx.data"
+        ),
+        ModelFileArtifact(
+            relativePath = "encoder-model.clean.int8.onnx",
+            sizeBytes = 1_293_960L,
+            sha256 = "cc9ffaba4d01f3ba4ca276aa7d8b38719266522b426ee093d7f60513823f5b2b",
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/encoder-model.clean.int8.onnx"
+        ),
+        ModelFileArtifact(
+            relativePath = "decoder_joint-model.int8.onnx",
+            sizeBytes = 8_586L,
+            sha256 = "59e3ff4b22b6629bc5a23e627daff7697ec232d2d4e6de50597c907f4038bd29",
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/decoder_joint-model.int8.onnx"
+        ),
+        ModelFileArtifact(
+            relativePath = "decoder_joint-model.int8.onnx.data",
+            sizeBytes = 53_817_344L,
+            sha256 = "3c7a1e90be06acc16d858b989700cdb51f761c6129a45b0bdc0378f2b40a28a4",
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/decoder_joint-model.int8.onnx.data"
+        ),
+        ModelFileArtifact(
+            relativePath = "decoder_joint-model.clean.int8.onnx",
+            sizeBytes = 8_586L,
+            sha256 = "b0e94868ec55c978595cab75cf3be01833bed153ab4cb9dadecbdfd1625a2a3a",
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/decoder_joint-model.clean.int8.onnx"
+        )
+    )
+
+    private val FLUID_FP32_ARTIFACTS: List<ModelFileArtifact> = listOf(
+        SHARED_NEMO128_ONNX,
+        FLUID_VOCAB,
+        ModelFileArtifact(
+            relativePath = "encoder-model.onnx",
+            sizeBytes = 895_723L,
+            sha256 = "60631ef8cb1df07efe6e1998b56ac0fb2fda870585fefcf4948ace6bbf361b89",
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/encoder-model.onnx"
+        ),
+        ModelFileArtifact(
+            relativePath = "encoder-model.onnx.data",
+            sizeBytes = 2_594_971_648L,
+            sha256 = "c350bf36065c3b076429d1dd458c86952d5aed49d8cfba6da803944bc60cf58e",
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/encoder-model.onnx.data"
+        ),
+        ModelFileArtifact(
+            relativePath = "encoder-model.clean.onnx",
+            sizeBytes = 1_107_603L,
+            sha256 = "7821d37e0c350727cad28dd76ae37de7366560ed443ec5cea4414a3665350e80",
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/encoder-model.clean.onnx"
+        ),
+        ModelFileArtifact(
+            relativePath = "decoder_joint-model.onnx",
+            sizeBytes = 7_806L,
+            sha256 = "8ff04dafa841e65a1ba96fc8e34e782afb5ee317ac5152c9ea4105abae2c0061",
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/decoder_joint-model.onnx"
+        ),
+        ModelFileArtifact(
+            relativePath = "decoder_joint-model.onnx.data",
+            sizeBytes = 72_548_352L,
+            sha256 = "2e264a39591e1e60ac493bc060659567ebe487f9f24b5fa1955edf86836f41fd",
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/decoder_joint-model.onnx.data"
+        ),
+        ModelFileArtifact(
+            relativePath = "decoder_joint-model.clean.onnx",
+            sizeBytes = 7_806L,
+            sha256 = "0ab3ab3047259cb3f65546a86896710e89b57fc48d47715e2834be1b18b8ff64",
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/decoder_joint-model.clean.onnx"
+        )
+    )
+
+    fun artifactsForFluidSpeechPro(variant: FluidSpeechProVariant): List<ModelFileArtifact> {
+        return when (variant) {
+            FluidSpeechProVariant.ONNX_INT8 -> FLUID_INT8_ARTIFACTS
+            FluidSpeechProVariant.ONNX_FP32 -> FLUID_FP32_ARTIFACTS
+        }
+    }
+
+    private val WHISPER_TOKENIZERS: Map<WhisperModelFamily, ModelFileArtifact> = mapOf(
+        WhisperModelFamily.LARGE_V3_TURBO to ModelFileArtifact(
+            relativePath = "tokenizer.json",
+            sizeBytes = 2_480_645L,
+            sha256 = "b3c8202bbf06d8ee4232c5984baa563784ac4737e2e7fdc42fa180200d3cfcdb",
+            downloadUrl = "https://huggingface.co/onnx-community/whisper-large-v3-turbo-ONNX/resolve/main/tokenizer.json"
+        ),
+        WhisperModelFamily.LARGE_V3 to ModelFileArtifact(
+            relativePath = "tokenizer.json",
+            sizeBytes = 3_930_645L,
+            sha256 = "5c1bf30c9e716e1477bedef846b01be0013daecb89e9e3ef7ab89b23c178df1b",
+            downloadUrl = "https://huggingface.co/onnx-community/whisper-large-v3-ONNX/resolve/main/tokenizer.json"
+        ),
+        WhisperModelFamily.MEDIUM to ModelFileArtifact(
+            relativePath = "tokenizer.json",
+            sizeBytes = 3_930_494L,
+            sha256 = "7b469ff15eb7816315aa45eec391f5943d639b9d73d110f5c003df5192fd54e3",
+            downloadUrl = "https://huggingface.co/onnx-community/whisper-medium-ONNX/resolve/main/tokenizer.json"
+        ),
+        WhisperModelFamily.SMALL to ModelFileArtifact(
+            relativePath = "tokenizer.json",
+            sizeBytes = 2_480_494L,
+            sha256 = "413ea533dd3beecd21c9e25a4fcbe0027c8393bf53c182fd6bc52628de1b9300",
+            downloadUrl = "https://huggingface.co/onnx-community/whisper-small-ONNX/resolve/main/tokenizer.json"
+        )
+    )
+
+    fun artifactsForWhisper(family: WhisperModelFamily, variant: WhisperVariant): List<ModelFileArtifact> {
+        val effectiveVariant = if (!family.supportsLiteRt && variant.runtime == WhisperRuntime.LITERT) {
+            WhisperVariant.ONNX_Q4F16
+        } else {
+            variant
+        }
+        val tokenizer = WHISPER_TOKENIZERS.getValue(family)
+        val onnxBase = "https://huggingface.co/${family.onnxRepo}/resolve/main/onnx"
+        return when (family) {
+            WhisperModelFamily.LARGE_V3_TURBO -> when (effectiveVariant) {
+                WhisperVariant.ONNX_Q4F16 -> listOf(
+                    ModelFileArtifact("encoder_model_q4f16.onnx", 369_974_078L, "3c11cf449c1385cdacf7d7e9b669b104a1b55a4bad377da2f570104ac45ee594", "$onnxBase/encoder_model_q4f16.onnx"),
+                    ModelFileArtifact("decoder_model_merged_q4f16.onnx", 193_421_237L, "a3660617568be5acd7ae887318e8dc28f84d071e975511c72e22d126e50a3cc6", "$onnxBase/decoder_model_merged_q4f16.onnx"),
+                    tokenizer
+                )
+                WhisperVariant.ONNX_INT8 -> listOf(
+                    ModelFileArtifact("encoder_model_int8.onnx", 644_822_094L, "e44c0d5cfcc6ad283011602a738fa28dfa1ad7f7540c9503205479072a9cc1ef", "$onnxBase/encoder_model_int8.onnx"),
+                    ModelFileArtifact("decoder_model_merged_int8.onnx", 438_133_085L, "fc6cd2499a13239dc650d0e633e6f49f775c254614a1ddaaec551581493445a5", "$onnxBase/decoder_model_merged_int8.onnx"),
+                    tokenizer
+                )
+                WhisperVariant.ONNX_FP16 -> listOf(
+                    ModelFileArtifact("encoder_model_fp16.onnx", 1_274_342_603L, "b48fd309c51e77ba88324469632fbff8796d2dd37b1658c9516c1c1b1d96428d", "$onnxBase/encoder_model_fp16.onnx"),
+                    ModelFileArtifact("decoder_model_merged_fp16.onnx", 344_143_559L, "48023a4d99760f0c5d56d7e29096cdaf418cdc3396530a55bee4214b741b97de", "$onnxBase/decoder_model_merged_fp16.onnx"),
+                    tokenizer
+                )
+                WhisperVariant.LITERT_I4 -> listOf(
+                    ModelFileArtifact("whisper_large_v3_turbo_30s_i4.tflite", 755_273_648L, "da3c91fcd149174cbb5abd3a5583ea95982c5e401c2d68cabac89117f5ce1a4c", "https://huggingface.co/${family.liteRtRepo}/resolve/main/whisper_large_v3_turbo_30s_i4.tflite"),
+                    tokenizer
+                )
+                WhisperVariant.LITERT_I8 -> listOf(
+                    ModelFileArtifact("whisper_large_v3_turbo_30s_i8.tflite", 1_088_340_944L, "c40690d926fe9841ef6e0296eb0c4168c2910171c1d67b4bcf00a4b7cd7989ca", "https://huggingface.co/${family.liteRtRepo}/resolve/main/whisper_large_v3_turbo_30s_i8.tflite"),
+                    tokenizer
+                )
+            }
+            WhisperModelFamily.LARGE_V3 -> when (effectiveVariant) {
+                WhisperVariant.ONNX_Q4F16 -> listOf(
+                    ModelFileArtifact("encoder_model_q4f16.onnx", 369_947_724L, "196d857222ea98349e2fc3cb83d9ec106371cd1c82d10037ee1bdbb5a5466dc7", "$onnxBase/encoder_model_q4f16.onnx"),
+                    ModelFileArtifact("decoder_model_merged_q4f16.onnx", 609_555_323L, "d33414bdd855ac19f45f3515e281b3fedbc648ab958c0c70bc2940b0bb52ca40", "$onnxBase/decoder_model_merged_q4f16.onnx"),
+                    tokenizer
+                )
+                WhisperVariant.ONNX_INT8 -> listOf(
+                    ModelFileArtifact("encoder_model_int8.onnx", 644_795_252L, "541dac929a5fdb737be947a61557e7c4bfd7ee3802e6fa9fb533f3480e98dd1b", "$onnxBase/encoder_model_int8.onnx"),
+                    ModelFileArtifact("decoder_model_merged_int8.onnx", 1_177_130_831L, "f0d0fd460448a18ef7835d2ba53fe40aeca244d18715e46fae68f149fb22e2d6", "$onnxBase/decoder_model_merged_int8.onnx"),
+                    tokenizer
+                )
+                WhisperVariant.ONNX_FP16 -> listOf(
+                    ModelFileArtifact("encoder_model_fp16.onnx", 1_274_316_249L, "0dd32090292abfb3494506ea2d956f46ae999555df4bbd7a7ef50b26d0c8caa1", "$onnxBase/encoder_model_fp16.onnx"),
+                    ModelFileArtifact("decoder_model_merged_fp16.onnx", 1_815_335_624L, "3041142b357aa6830e3eea8746caf88fa8960a6966fcdfa3b67f7d592a2e6267", "$onnxBase/decoder_model_merged_fp16.onnx"),
+                    tokenizer
+                )
+                WhisperVariant.LITERT_I4 -> listOf(
+                    ModelFileArtifact("whisper_large_v3_30s_i4.tflite", 1_148_131_280L, "313a25d22488bb153fe42a1d340b1135b38da25ad256475a3b137585eaa31ae4", "https://huggingface.co/${family.liteRtRepo}/resolve/main/whisper_large_v3_30s_i4.tflite"),
+                    tokenizer
+                )
+                WhisperVariant.LITERT_I8 -> listOf(
+                    ModelFileArtifact("whisper_large_v3_30s_i8.tflite", 1_631_684_712L, "3cb4a309b84c0599f541106e971c8e4db942bb383c19ffcb0eeafcec28058a30", "https://huggingface.co/${family.liteRtRepo}/resolve/main/whisper_large_v3_30s_i8.tflite"),
+                    tokenizer
+                )
+            }
+            WhisperModelFamily.MEDIUM -> when (effectiveVariant) {
+                WhisperVariant.ONNX_Q4F16 -> listOf(
+                    ModelFileArtifact("encoder_model_q4f16.onnx", 180_627_406L, "6059784dd6670b28ccb67e0a35c66f4f3b936535f239946839b0615badc4b13f", "$onnxBase/encoder_model_q4f16.onnx"),
+                    ModelFileArtifact("decoder_model_merged_q4f16.onnx", 336_281_436L, "0d854c7a66b914ed05376ccdb8125f213ed68389710e2b0c21106a8491352acc", "$onnxBase/decoder_model_merged_q4f16.onnx"),
+                    tokenizer
+                )
+                WhisperVariant.ONNX_INT8 -> listOf(
+                    ModelFileArtifact("encoder_model_int8.onnx", 313_154_498L, "0c10bca0566878dabe121ba7e4ea7a6dad4b839867d2c980aceb2ec1835ed7ee", "$onnxBase/encoder_model_int8.onnx"),
+                    ModelFileArtifact("decoder_model_merged_int8.onnx", 672_556_229L, "a524f9f1759143e1a8ec3ca3559594ced7282e2061e23ef2fd602bf1813bbde1", "$onnxBase/decoder_model_merged_int8.onnx"),
+                    tokenizer
+                )
+                WhisperVariant.ONNX_FP16 -> listOf(
+                    ModelFileArtifact("encoder_model_fp16.onnx", 614_716_372L, "484945b595277c996a752ede76f7c46af79c701757692120521e3f46bc6d94e4", "$onnxBase/encoder_model_fp16.onnx"),
+                    ModelFileArtifact("decoder_model_merged_fp16.onnx", 915_094_963L, "90ebba7592ac20b38b0b335182d6e4f079e9a65fb6c70b2d9446fd2663b14146", "$onnxBase/decoder_model_merged_fp16.onnx"),
+                    tokenizer
+                )
+                WhisperVariant.LITERT_I4 -> listOf(
+                    ModelFileArtifact("whisper_medium_30s_i4.tflite", 664_348_672L, "4d5a521109aa64383bcb99d1f1951316bce024a916f89683c95579db4f5ffa63", "https://huggingface.co/${family.liteRtRepo}/resolve/main/whisper_medium_30s_i4.tflite"),
+                    tokenizer
+                )
+                WhisperVariant.LITERT_I8 -> listOf(
+                    ModelFileArtifact("whisper_medium_30s_i8.tflite", 831_634_296L, "c8354d510405478d8fa5831c0850b3731c3bb88acb608e5b43e4d9fcb32c412a", "https://huggingface.co/${family.liteRtRepo}/resolve/main/whisper_medium_30s_i8.tflite"),
+                    tokenizer
+                )
+            }
+            WhisperModelFamily.SMALL -> when (effectiveVariant) {
+                WhisperVariant.ONNX_Q4F16 -> listOf(
+                    ModelFileArtifact("encoder_model_q4f16.onnx", 54_377_820L, "bacb1094e9c423f11b9ae1a662fd20ccf3f264d27a602be0753cd835e37e6721", "$onnxBase/encoder_model_q4f16.onnx"),
+                    ModelFileArtifact("decoder_model_merged_q4f16.onnx", 145_337_486L, "2f2ab89d085805d52d80062b7751bd63d0b5fbf9c53d0ead111f458633764742", "$onnxBase/decoder_model_merged_q4f16.onnx"),
+                    tokenizer
+                )
+                WhisperVariant.ONNX_INT8 -> listOf(
+                    ModelFileArtifact("encoder_model_int8.onnx", 92_179_049L, "2519c5c8d1e69b0087f8f90a0b9c42909d89548213f7d75e2ba4e51d60d617e1", "$onnxBase/encoder_model_int8.onnx"),
+                    ModelFileArtifact("decoder_model_merged_int8.onnx", 314_546_026L, "d75e87e17355660d90ca32984900f205590558a82ff488338a1d11126bbb9fd9", "$onnxBase/decoder_model_merged_int8.onnx"),
+                    tokenizer
+                )
+                WhisperVariant.ONNX_FP16 -> listOf(
+                    ModelFileArtifact("encoder_model_fp16.onnx", 176_460_593L, "10610dbbec376c708e4ce4909f0388fb882984f21072d7d6291e4b1b092a7d13", "$onnxBase/encoder_model_fp16.onnx"),
+                    ModelFileArtifact("decoder_model_merged_fp16.onnx", 308_097_380L, "f3760bd4d29ce5f9f5359aad8f93395a1692a2ec5034e2c0eba2339d047dc2b4", "$onnxBase/decoder_model_merged_fp16.onnx"),
+                    tokenizer
+                )
+                WhisperVariant.LITERT_I4, WhisperVariant.LITERT_I8 -> error("Unreachable after effectiveVariant clamp")
+            }
+        }
+    }
+
     val MODEL_SPECS: Map<DesertAntModel, Pair<String, List<ModelFileArtifact>>> = mapOf(
         DesertAntModel.EAR to (
             "v0.2.0" to listOf(
@@ -687,6 +1016,27 @@ object ModelDownloadManager {
             ),
         DesertAntModel.PARAKEET_REDUX to (
             "v1.0.0" to PARAKEET_REDUX_ARTIFACTS
+            ),
+        DesertAntModel.CLEANUP_TAGGER_V3_1 to (
+            "v1.0.0" to listOf(CLEANUP_TAGGER_V3_1_ZIP_ARTIFACT)
+            ),
+        DesertAntModel.PARAKEET_V3 to (
+            "v1.0.0" to artifactsForParakeetV3(ParakeetV3Variant.LITERT_INT8, aotSoc = null)
+            ),
+        DesertAntModel.FLUID_SPEECH_PRO to (
+            "v1.0.0" to artifactsForFluidSpeechPro(FluidSpeechProVariant.ONNX_INT8)
+            ),
+        DesertAntModel.WHISPER_LARGE_V3_TURBO to (
+            "v1.0.0" to artifactsForWhisper(WhisperModelFamily.LARGE_V3_TURBO, WhisperVariant.ONNX_Q4F16)
+            ),
+        DesertAntModel.WHISPER_LARGE_V3 to (
+            "v1.0.0" to artifactsForWhisper(WhisperModelFamily.LARGE_V3, WhisperVariant.ONNX_Q4F16)
+            ),
+        DesertAntModel.WHISPER_MEDIUM to (
+            "v1.0.0" to artifactsForWhisper(WhisperModelFamily.MEDIUM, WhisperVariant.ONNX_Q4F16)
+            ),
+        DesertAntModel.WHISPER_SMALL to (
+            "v1.0.0" to artifactsForWhisper(WhisperModelFamily.SMALL, WhisperVariant.ONNX_Q4F16)
             )
     )
 
@@ -709,7 +1059,10 @@ object ModelDownloadManager {
         model: DesertAntModel,
         nemotronChunkOverride: NemotronChunkSize? = null,
         parakeetVariantOverride: ParakeetUltraVariant? = null,
-        cohereVariantOverride: CohereTranscribeVariant? = null
+        cohereVariantOverride: CohereTranscribeVariant? = null,
+        parakeetV3VariantOverride: ParakeetV3Variant? = null,
+        fluidSpeechVariantOverride: FluidSpeechProVariant? = null,
+        whisperVariantOverride: WhisperVariant? = null
     ): Pair<String, List<ModelFileArtifact>>? {
         if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
             val chunkSize = nemotronChunkOverride
@@ -728,6 +1081,24 @@ object ModelDownloadManager {
                 ?: synchronized(queueLock) { targetCohereVariant }
                 ?: ModelSettings.load(context).cohereTranscribeVariant
             return DesertAntModelStorage.modelRevision(model) to artifactsForCohereTranscribe(variant)
+        }
+        if (model == DesertAntModel.PARAKEET_V3) {
+            val variant = parakeetV3VariantOverride
+                ?: synchronized(queueLock) { targetParakeetV3Variant }
+                ?: ModelSettings.load(context).parakeetV3Variant
+            return DesertAntModelStorage.modelRevision(model) to artifactsForParakeetV3(variant)
+        }
+        if (model == DesertAntModel.FLUID_SPEECH_PRO) {
+            val variant = fluidSpeechVariantOverride
+                ?: synchronized(queueLock) { targetFluidSpeechVariant }
+                ?: ModelSettings.load(context).fluidSpeechProVariant
+            return DesertAntModelStorage.modelRevision(model) to artifactsForFluidSpeechPro(variant)
+        }
+        WhisperModelFamily.fromDesertAntModel(model)?.let { family ->
+            val variant = whisperVariantOverride
+                ?: synchronized(queueLock) { targetWhisperVariants[family] }
+                ?: ModelSettings.load(context).activeWhisperVariant(family)
+            return DesertAntModelStorage.modelRevision(model) to artifactsForWhisper(family, variant)
         }
         return MODEL_SPECS[model]
     }
@@ -749,7 +1120,26 @@ object ModelDownloadManager {
                     ?: ModelSettings.load(context).cohereTranscribeVariant
                 DesertAntModelStorage.isCohereVariantVerified(context, variant)
             }
-            else -> DesertAntModelStorage.isModelVerified(context, model)
+            DesertAntModel.PARAKEET_V3 -> {
+                val variant = synchronized(queueLock) { targetParakeetV3Variant }
+                    ?: ModelSettings.load(context).parakeetV3Variant
+                DesertAntModelStorage.isParakeetV3VariantVerified(context, variant)
+            }
+            DesertAntModel.FLUID_SPEECH_PRO -> {
+                val variant = synchronized(queueLock) { targetFluidSpeechVariant }
+                    ?: ModelSettings.load(context).fluidSpeechProVariant
+                DesertAntModelStorage.isFluidSpeechProVariantVerified(context, variant)
+            }
+            else -> {
+                val family = WhisperModelFamily.fromDesertAntModel(model)
+                if (family != null) {
+                    val variant = synchronized(queueLock) { targetWhisperVariants[family] }
+                        ?: ModelSettings.load(context).activeWhisperVariant(family)
+                    DesertAntModelStorage.isWhisperVariantVerified(context, family, variant)
+                } else {
+                    DesertAntModelStorage.isModelVerified(context, model)
+                }
+            }
         }
     }
 
@@ -770,7 +1160,26 @@ object ModelDownloadManager {
                     ?: ModelSettings.load(context).cohereTranscribeVariant
                 DesertAntModelStorage.isCohereVariantDownloaded(context, variant)
             }
-            else -> DesertAntModelStorage.isModelDownloaded(context, model)
+            DesertAntModel.PARAKEET_V3 -> {
+                val variant = synchronized(queueLock) { targetParakeetV3Variant }
+                    ?: ModelSettings.load(context).parakeetV3Variant
+                DesertAntModelStorage.isParakeetV3VariantDownloaded(context, variant)
+            }
+            DesertAntModel.FLUID_SPEECH_PRO -> {
+                val variant = synchronized(queueLock) { targetFluidSpeechVariant }
+                    ?: ModelSettings.load(context).fluidSpeechProVariant
+                DesertAntModelStorage.isFluidSpeechProVariantDownloaded(context, variant)
+            }
+            else -> {
+                val family = WhisperModelFamily.fromDesertAntModel(model)
+                if (family != null) {
+                    val variant = synchronized(queueLock) { targetWhisperVariants[family] }
+                        ?: ModelSettings.load(context).activeWhisperVariant(family)
+                    DesertAntModelStorage.isWhisperVariantDownloaded(context, family, variant)
+                } else {
+                    DesertAntModelStorage.isModelDownloaded(context, model)
+                }
+            }
         }
     }
 
@@ -779,6 +1188,11 @@ object ModelDownloadManager {
      * enabling instant UI display of resumable progress.
      */
     fun getCachedOrPartialBytes(context: Context, model: DesertAntModel): Long {
+        if (model == DesertAntModel.CLEANUP_TAGGER_V3_1 &&
+            DesertAntModelStorage.isModelDownloaded(context, DesertAntModel.CLEANUP_TAGGER_V3_1)
+        ) {
+            return CLEANUP_TAGGER_V3_1_ZIP_ARTIFACT.sizeBytes
+        }
         val (revision, artifacts) = resolveArtifacts(context, model) ?: return 0L
         val modelDir = File(DesertAntModelStorage.modelCacheRoot(context, model), revision)
         if (!modelDir.exists()) return 0L
@@ -802,6 +1216,9 @@ object ModelDownloadManager {
     private var targetNemotronChunkSize: NemotronChunkSize? = null
     private var targetParakeetVariant: ParakeetUltraVariant? = null
     private var targetCohereVariant: CohereTranscribeVariant? = null
+    private var targetParakeetV3Variant: ParakeetV3Variant? = null
+    private var targetFluidSpeechVariant: FluidSpeechProVariant? = null
+    private val targetWhisperVariants = mutableMapOf<WhisperModelFamily, WhisperVariant>()
     @Volatile
     private var replacingSubvariantJob: Boolean = false
 
@@ -812,21 +1229,56 @@ object ModelDownloadManager {
     fun cancelAutoEnable(model: DesertAntModel) {
         val snapshotPending = synchronized(queueLock) {
             pendingAutoEnable.remove(model)
-            if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
-                targetNemotronChunkSize = null
-            } else if (model == DesertAntModel.PARAKEET_ULTRA) {
-                targetParakeetVariant = null
-            } else if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) {
-                targetCohereVariant = null
+            when (model) {
+                DesertAntModel.NEMOTRON_3_5_INT8 -> targetNemotronChunkSize = null
+                DesertAntModel.PARAKEET_ULTRA -> targetParakeetVariant = null
+                DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> targetCohereVariant = null
+                DesertAntModel.PARAKEET_V3 -> targetParakeetV3Variant = null
+                DesertAntModel.FLUID_SPEECH_PRO -> targetFluidSpeechVariant = null
+                else -> WhisperModelFamily.fromDesertAntModel(model)?.let { targetWhisperVariants.remove(it) }
             }
             pendingAutoEnable.toSet()
         }
+        val whisperFamily = WhisperModelFamily.fromDesertAntModel(model)
         updateState {
             copy(
                 pendingAutoEnableModels = snapshotPending,
                 pendingNemotronChunkSize = if (model == DesertAntModel.NEMOTRON_3_5_INT8) null else pendingNemotronChunkSize,
                 pendingParakeetVariant = if (model == DesertAntModel.PARAKEET_ULTRA) null else pendingParakeetVariant,
-                pendingCohereVariant = if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) null else pendingCohereVariant
+                pendingCohereVariant = if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) null else pendingCohereVariant,
+                pendingParakeetV3Variant = if (model == DesertAntModel.PARAKEET_V3) null else pendingParakeetV3Variant,
+                pendingFluidSpeechVariant = if (model == DesertAntModel.FLUID_SPEECH_PRO) null else pendingFluidSpeechVariant,
+                pendingWhisperVariants = if (whisperFamily != null) pendingWhisperVariants - whisperFamily else pendingWhisperVariants
+            )
+        }
+    }
+
+    /**
+     * Cancels all pending STT engine auto-enable entries (or all except [keepModel]) when switching engines.
+     */
+    fun cancelAllSttAutoEnables(keepModel: DesertAntModel? = null) {
+        val sttModels = SttEngine.entries.map { it.desertAntModel }.toSet()
+        val snapshotPending = synchronized(queueLock) {
+            pendingAutoEnable.removeAll { it in sttModels && it != keepModel }
+            if (keepModel != DesertAntModel.NEMOTRON_3_5_INT8) targetNemotronChunkSize = null
+            if (keepModel != DesertAntModel.PARAKEET_ULTRA) targetParakeetVariant = null
+            if (keepModel != DesertAntModel.COHERE_TRANSCRIBE_2_NANO) targetCohereVariant = null
+            if (keepModel != DesertAntModel.PARAKEET_V3) targetParakeetV3Variant = null
+            if (keepModel != DesertAntModel.FLUID_SPEECH_PRO) targetFluidSpeechVariant = null
+            val keepFamily = keepModel?.let { WhisperModelFamily.fromDesertAntModel(it) }
+            targetWhisperVariants.keys.removeAll { it != keepFamily }
+            pendingAutoEnable.toSet()
+        }
+        val keepFamily = keepModel?.let { WhisperModelFamily.fromDesertAntModel(it) }
+        updateState {
+            copy(
+                pendingAutoEnableModels = snapshotPending,
+                pendingNemotronChunkSize = if (keepModel == DesertAntModel.NEMOTRON_3_5_INT8) pendingNemotronChunkSize else null,
+                pendingParakeetVariant = if (keepModel == DesertAntModel.PARAKEET_ULTRA) pendingParakeetVariant else null,
+                pendingCohereVariant = if (keepModel == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) pendingCohereVariant else null,
+                pendingParakeetV3Variant = if (keepModel == DesertAntModel.PARAKEET_V3) pendingParakeetV3Variant else null,
+                pendingFluidSpeechVariant = if (keepModel == DesertAntModel.FLUID_SPEECH_PRO) pendingFluidSpeechVariant else null,
+                pendingWhisperVariants = if (keepFamily != null) pendingWhisperVariants.filterKeys { it == keepFamily } else emptyMap()
             )
         }
     }
@@ -871,6 +1323,22 @@ object ModelDownloadManager {
         } else {
             null
         }
+        val parakeetV3Variant = if (model == DesertAntModel.PARAKEET_V3) {
+            synchronized(queueLock) { targetParakeetV3Variant }
+        } else {
+            null
+        }
+        val fluidVariant = if (model == DesertAntModel.FLUID_SPEECH_PRO) {
+            synchronized(queueLock) { targetFluidSpeechVariant }
+        } else {
+            null
+        }
+        val whisperFamily = WhisperModelFamily.fromDesertAntModel(model)
+        val whisperVariant = if (whisperFamily != null) {
+            synchronized(queueLock) { targetWhisperVariants[whisperFamily] }
+        } else {
+            null
+        }
         if (shouldEnable && isModelDownloadedForQueue(context, model)) {
             val current = ModelSettings.load(context)
             val updated = when {
@@ -879,33 +1347,32 @@ object ModelDownloadManager {
                     val punctChoice = PunctuationModelChoice.fromDesertAntModel(model) ?: current.selectedPunctModel
                     current.copy(punctEnabled = true, selectedPunctModel = punctChoice)
                 }
-                model == DesertAntModel.NEMOTRON_3_5_INT8 -> current.copy(
-                    nemotronLiveModeEnabled = true,
-                    parakeetUltraModeEnabled = false,
-                    cohereTranscribeModeEnabled = false,
-                    parakeetReduxModeEnabled = false,
-                    nemotronChunkSize = nemotronChunk ?: current.nemotronChunkSize
-                )
-                model == DesertAntModel.PARAKEET_ULTRA -> current.copy(
-                    parakeetUltraModeEnabled = true,
-                    nemotronLiveModeEnabled = false,
-                    cohereTranscribeModeEnabled = false,
-                    parakeetReduxModeEnabled = false,
-                    parakeetUltraVariant = parakeetVariant ?: current.parakeetUltraVariant
-                )
-                model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> current.copy(
-                    cohereTranscribeModeEnabled = true,
-                    nemotronLiveModeEnabled = false,
-                    parakeetUltraModeEnabled = false,
-                    parakeetReduxModeEnabled = false,
-                    cohereTranscribeVariant = cohereVariant ?: current.cohereTranscribeVariant
-                )
-                model == DesertAntModel.PARAKEET_REDUX -> current.copy(
-                    parakeetReduxModeEnabled = true,
-                    nemotronLiveModeEnabled = false,
-                    parakeetUltraModeEnabled = false,
-                    cohereTranscribeModeEnabled = false
-                )
+                model == DesertAntModel.NEMOTRON_3_5_INT8 -> current
+                    .withSttEngine(SttEngine.NEMOTRON_3_5_LIVE)
+                    .copy(nemotronChunkSize = nemotronChunk ?: current.nemotronChunkSize)
+                model == DesertAntModel.PARAKEET_ULTRA -> current
+                    .withSttEngine(SttEngine.PARAKEET_ULTRA)
+                    .copy(parakeetUltraVariant = parakeetVariant ?: current.parakeetUltraVariant)
+                model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> current
+                    .withSttEngine(SttEngine.COHERE_TRANSCRIBE_2_NANO)
+                    .copy(cohereTranscribeVariant = cohereVariant ?: current.cohereTranscribeVariant)
+                model == DesertAntModel.PARAKEET_REDUX -> current
+                    .withSttEngine(SttEngine.PARAKEET_REDUX)
+                model == DesertAntModel.PARAKEET_V3 -> current
+                    .withSttEngine(SttEngine.PARAKEET_V3)
+                    .copy(parakeetV3Variant = parakeetV3Variant ?: current.parakeetV3Variant)
+                model == DesertAntModel.FLUID_SPEECH_PRO -> current
+                    .withSttEngine(SttEngine.FLUID_SPEECH_PRO)
+                    .copy(fluidSpeechProVariant = fluidVariant ?: current.fluidSpeechProVariant)
+                whisperFamily != null -> {
+                    val sttEngine = SttEngine.entries.first { it.desertAntModel == model }
+                    val withEngine = current.withSttEngine(sttEngine)
+                    if (whisperVariant != null) {
+                        withEngine.withWhisperVariant(whisperFamily, whisperVariant)
+                    } else {
+                        withEngine
+                    }
+                }
                 model.isLlmModel -> {
                     val llmChoice = LlmModelChoice.fromDesertAntModel(model) ?: current.selectedLlmModel
                     val nextDisableThinking = if (llmChoice != current.selectedLlmModel) {
@@ -926,12 +1393,13 @@ object ModelDownloadManager {
             }
         }
         val (remainingPending, remainingNemotronChunk, remainingParakeetVariant) = synchronized(queueLock) {
-            if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
-                targetNemotronChunkSize = null
-            } else if (model == DesertAntModel.PARAKEET_ULTRA) {
-                targetParakeetVariant = null
-            } else if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) {
-                targetCohereVariant = null
+            when (model) {
+                DesertAntModel.NEMOTRON_3_5_INT8 -> targetNemotronChunkSize = null
+                DesertAntModel.PARAKEET_ULTRA -> targetParakeetVariant = null
+                DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> targetCohereVariant = null
+                DesertAntModel.PARAKEET_V3 -> targetParakeetV3Variant = null
+                DesertAntModel.FLUID_SPEECH_PRO -> targetFluidSpeechVariant = null
+                else -> whisperFamily?.let { targetWhisperVariants.remove(it) }
             }
             Triple(
                 pendingAutoEnable.toSet(),
@@ -942,12 +1410,24 @@ object ModelDownloadManager {
         val remainingCohereVariant = synchronized(queueLock) {
             if (DesertAntModel.COHERE_TRANSCRIBE_2_NANO in pendingAutoEnable) targetCohereVariant else null
         }
+        val remainingParakeetV3Variant = synchronized(queueLock) {
+            if (DesertAntModel.PARAKEET_V3 in pendingAutoEnable) targetParakeetV3Variant else null
+        }
+        val remainingFluidVariant = synchronized(queueLock) {
+            if (DesertAntModel.FLUID_SPEECH_PRO in pendingAutoEnable) targetFluidSpeechVariant else null
+        }
+        val remainingWhisperVariants = synchronized(queueLock) {
+            targetWhisperVariants.filterKeys { it.desertAntModel in pendingAutoEnable }
+        }
         updateState {
             copy(
                 pendingAutoEnableModels = remainingPending,
                 pendingNemotronChunkSize = remainingNemotronChunk,
                 pendingParakeetVariant = remainingParakeetVariant,
-                pendingCohereVariant = remainingCohereVariant
+                pendingCohereVariant = remainingCohereVariant,
+                pendingParakeetV3Variant = remainingParakeetV3Variant,
+                pendingFluidSpeechVariant = remainingFluidVariant,
+                pendingWhisperVariants = remainingWhisperVariants
             )
         }
     }
@@ -1058,6 +1538,110 @@ object ModelDownloadManager {
     }
 
     /**
+     * Starts or resumes downloading a specific [variant] of Parakeet V3 (`LiteRT NPU/INT8` or `ONNX INT8`).
+     */
+    @Synchronized
+    fun startParakeetV3VariantQueue(
+        context: Context,
+        variant: ParakeetV3Variant,
+        autoEnableOnComplete: Boolean = true,
+        onAllCompleted: (() -> Unit)? = null
+    ) {
+        val previousVariant = synchronized(queueLock) { targetParakeetV3Variant }
+        val isSwitchingActiveVariant = (_sessionState.value.isRunning || _sessionState.value.isPaused) &&
+            _sessionState.value.activeModel == DesertAntModel.PARAKEET_V3 &&
+            previousVariant != null &&
+            previousVariant != variant
+        var jobToCancel: Job? = null
+        if (isSwitchingActiveVariant) {
+            replacingSubvariantJob = true
+            jobToCancel = activeJob
+            activeJob = null
+        }
+        synchronized(queueLock) {
+            targetParakeetV3Variant = variant
+        }
+        startQueueInternal(
+            context = context,
+            models = listOf(DesertAntModel.PARAKEET_V3),
+            autoEnableOnComplete = autoEnableOnComplete,
+            onAllCompleted = onAllCompleted,
+            replacedJob = jobToCancel,
+            forcedParakeetV3Variant = variant
+        )
+    }
+
+    /**
+     * Starts or resumes downloading a specific ONNX quantization [variant] of Fluid Speech Pro.
+     */
+    @Synchronized
+    fun startFluidSpeechProVariantQueue(
+        context: Context,
+        variant: FluidSpeechProVariant,
+        autoEnableOnComplete: Boolean = true,
+        onAllCompleted: (() -> Unit)? = null
+    ) {
+        val previousVariant = synchronized(queueLock) { targetFluidSpeechVariant }
+        val isSwitchingActiveVariant = (_sessionState.value.isRunning || _sessionState.value.isPaused) &&
+            _sessionState.value.activeModel == DesertAntModel.FLUID_SPEECH_PRO &&
+            previousVariant != null &&
+            previousVariant != variant
+        var jobToCancel: Job? = null
+        if (isSwitchingActiveVariant) {
+            replacingSubvariantJob = true
+            jobToCancel = activeJob
+            activeJob = null
+        }
+        synchronized(queueLock) {
+            targetFluidSpeechVariant = variant
+        }
+        startQueueInternal(
+            context = context,
+            models = listOf(DesertAntModel.FLUID_SPEECH_PRO),
+            autoEnableOnComplete = autoEnableOnComplete,
+            onAllCompleted = onAllCompleted,
+            replacedJob = jobToCancel,
+            forcedFluidSpeechVariant = variant
+        )
+    }
+
+    /**
+     * Starts or resumes downloading a specific [variant] of a Whisper [family].
+     */
+    @Synchronized
+    fun startWhisperVariantQueue(
+        context: Context,
+        family: WhisperModelFamily,
+        variant: WhisperVariant,
+        autoEnableOnComplete: Boolean = true,
+        onAllCompleted: (() -> Unit)? = null
+    ) {
+        val previousVariant = synchronized(queueLock) { targetWhisperVariants[family] }
+        val isSwitchingActiveVariant = (_sessionState.value.isRunning || _sessionState.value.isPaused) &&
+            _sessionState.value.activeModel == family.desertAntModel &&
+            previousVariant != null &&
+            previousVariant != variant
+        var jobToCancel: Job? = null
+        if (isSwitchingActiveVariant) {
+            replacingSubvariantJob = true
+            jobToCancel = activeJob
+            activeJob = null
+        }
+        synchronized(queueLock) {
+            targetWhisperVariants[family] = variant
+        }
+        startQueueInternal(
+            context = context,
+            models = listOf(family.desertAntModel),
+            autoEnableOnComplete = autoEnableOnComplete,
+            onAllCompleted = onAllCompleted,
+            replacedJob = jobToCancel,
+            forcedWhisperFamily = family,
+            forcedWhisperVariant = variant
+        )
+    }
+
+    /**
      * Starts or resumes a background download queue for [models].
      * If a download queue is already running, any newly requested models and completion callbacks
      * are appended to the live queue without dropping existing callbacks or auto-enable states.
@@ -1074,10 +1658,7 @@ object ModelDownloadManager {
             models = models,
             autoEnableOnComplete = autoEnableOnComplete,
             onAllCompleted = onAllCompleted,
-            replacedJob = null,
-            forcedNemotronChunk = null,
-            forcedParakeetVariant = null,
-            forcedCohereVariant = null
+            replacedJob = null
         )
     }
 
@@ -1090,27 +1671,52 @@ object ModelDownloadManager {
         replacedJob: Job?,
         forcedNemotronChunk: NemotronChunkSize? = null,
         forcedParakeetVariant: ParakeetUltraVariant? = null,
-        forcedCohereVariant: CohereTranscribeVariant? = null
+        forcedCohereVariant: CohereTranscribeVariant? = null,
+        forcedParakeetV3Variant: ParakeetV3Variant? = null,
+        forcedFluidSpeechVariant: FluidSpeechProVariant? = null,
+        forcedWhisperFamily: WhisperModelFamily? = null,
+        forcedWhisperVariant: WhisperVariant? = null
     ) {
         val appContext = context.applicationContext
         val requested = models.distinct()
         if (requested.isEmpty()) return
 
         synchronized(queueLock) {
+            val loadedSettings by lazy(LazyThreadSafetyMode.NONE) { ModelSettings.load(appContext) }
             if (forcedNemotronChunk != null) {
                 targetNemotronChunkSize = forcedNemotronChunk
             } else if (DesertAntModel.NEMOTRON_3_5_INT8 in requested && targetNemotronChunkSize == null) {
-                targetNemotronChunkSize = ModelSettings.load(appContext).nemotronChunkSize
+                targetNemotronChunkSize = loadedSettings.nemotronChunkSize
             }
             if (forcedParakeetVariant != null) {
                 targetParakeetVariant = forcedParakeetVariant
             } else if (DesertAntModel.PARAKEET_ULTRA in requested && targetParakeetVariant == null) {
-                targetParakeetVariant = ModelSettings.load(appContext).parakeetUltraVariant
+                targetParakeetVariant = loadedSettings.parakeetUltraVariant
             }
             if (forcedCohereVariant != null) {
                 targetCohereVariant = forcedCohereVariant
             } else if (DesertAntModel.COHERE_TRANSCRIBE_2_NANO in requested && targetCohereVariant == null) {
-                targetCohereVariant = ModelSettings.load(appContext).cohereTranscribeVariant
+                targetCohereVariant = loadedSettings.cohereTranscribeVariant
+            }
+            if (forcedParakeetV3Variant != null) {
+                targetParakeetV3Variant = forcedParakeetV3Variant
+            } else if (DesertAntModel.PARAKEET_V3 in requested && targetParakeetV3Variant == null) {
+                targetParakeetV3Variant = loadedSettings.parakeetV3Variant
+            }
+            if (forcedFluidSpeechVariant != null) {
+                targetFluidSpeechVariant = forcedFluidSpeechVariant
+            } else if (DesertAntModel.FLUID_SPEECH_PRO in requested && targetFluidSpeechVariant == null) {
+                targetFluidSpeechVariant = loadedSettings.fluidSpeechProVariant
+            }
+            if (forcedWhisperFamily != null && forcedWhisperVariant != null) {
+                targetWhisperVariants[forcedWhisperFamily] = forcedWhisperVariant
+            } else {
+                for (m in requested) {
+                    val wf = WhisperModelFamily.fromDesertAntModel(m)
+                    if (wf != null && wf !in targetWhisperVariants) {
+                        targetWhisperVariants[wf] = loadedSettings.activeWhisperVariant(wf)
+                    }
+                }
             }
             if (autoEnableOnComplete) {
                 for (m in requested) {
@@ -1145,6 +1751,9 @@ object ModelDownloadManager {
                 val activeChunkSnap = targetNemotronChunkSize
                 val activeParakeetSnap = targetParakeetVariant
                 val activeCohereSnap = targetCohereVariant
+                val activeParakeetV3Snap = targetParakeetV3Variant
+                val activeFluidSnap = targetFluidSpeechVariant
+                val activeWhisperSnap = targetWhisperVariants.toMap()
                 updateState {
                     copy(
                         totalModelsInQueue = snapshotQueue.size,
@@ -1157,7 +1766,13 @@ object ModelDownloadManager {
                         activeParakeetVariant = if (DesertAntModel.PARAKEET_ULTRA in snapshotQueue) activeParakeetSnap else activeParakeetVariant,
                         pendingParakeetVariant = if (DesertAntModel.PARAKEET_ULTRA in snapshotPending) activeParakeetSnap else pendingParakeetVariant,
                         activeCohereVariant = if (DesertAntModel.COHERE_TRANSCRIBE_2_NANO in snapshotQueue) activeCohereSnap else activeCohereVariant,
-                        pendingCohereVariant = if (DesertAntModel.COHERE_TRANSCRIBE_2_NANO in snapshotPending) activeCohereSnap else pendingCohereVariant
+                        pendingCohereVariant = if (DesertAntModel.COHERE_TRANSCRIBE_2_NANO in snapshotPending) activeCohereSnap else pendingCohereVariant,
+                        activeParakeetV3Variant = if (DesertAntModel.PARAKEET_V3 in snapshotQueue) activeParakeetV3Snap else activeParakeetV3Variant,
+                        pendingParakeetV3Variant = if (DesertAntModel.PARAKEET_V3 in snapshotPending) activeParakeetV3Snap else pendingParakeetV3Variant,
+                        activeFluidSpeechVariant = if (DesertAntModel.FLUID_SPEECH_PRO in snapshotQueue) activeFluidSnap else activeFluidSpeechVariant,
+                        pendingFluidSpeechVariant = if (DesertAntModel.FLUID_SPEECH_PRO in snapshotPending) activeFluidSnap else pendingFluidSpeechVariant,
+                        activeWhisperVariants = activeWhisperSnap.filterKeys { it.desertAntModel in snapshotQueue },
+                        pendingWhisperVariants = activeWhisperSnap.filterKeys { it.desertAntModel in snapshotPending }
                     )
                 }
                 return
@@ -1176,6 +1791,9 @@ object ModelDownloadManager {
             )
         }
         val activeCohereSnapshot = synchronized(queueLock) { targetCohereVariant }
+        val activeParakeetV3Snapshot = synchronized(queueLock) { targetParakeetV3Variant }
+        val activeFluidSnapshot = synchronized(queueLock) { targetFluidSpeechVariant }
+        val activeWhisperSnapshot = synchronized(queueLock) { targetWhisperVariants.toMap() }
         val initialStatuses = initialQueueSnapshot.associateWith { model ->
             if (isModelVerifiedForQueue(appContext, model)) {
                 ModelQueueStatus.DONE
@@ -1203,7 +1821,13 @@ object ModelDownloadManager {
             activeParakeetVariant = activeParakeetSnapshot.takeIf { DesertAntModel.PARAKEET_ULTRA in initialQueueSnapshot },
             pendingParakeetVariant = activeParakeetSnapshot.takeIf { DesertAntModel.PARAKEET_ULTRA in initialPendingSnapshot },
             activeCohereVariant = activeCohereSnapshot.takeIf { DesertAntModel.COHERE_TRANSCRIBE_2_NANO in initialQueueSnapshot },
-            pendingCohereVariant = activeCohereSnapshot.takeIf { DesertAntModel.COHERE_TRANSCRIBE_2_NANO in initialPendingSnapshot }
+            pendingCohereVariant = activeCohereSnapshot.takeIf { DesertAntModel.COHERE_TRANSCRIBE_2_NANO in initialPendingSnapshot },
+            activeParakeetV3Variant = activeParakeetV3Snapshot.takeIf { DesertAntModel.PARAKEET_V3 in initialQueueSnapshot },
+            pendingParakeetV3Variant = activeParakeetV3Snapshot.takeIf { DesertAntModel.PARAKEET_V3 in initialPendingSnapshot },
+            activeFluidSpeechVariant = activeFluidSnapshot.takeIf { DesertAntModel.FLUID_SPEECH_PRO in initialQueueSnapshot },
+            pendingFluidSpeechVariant = activeFluidSnapshot.takeIf { DesertAntModel.FLUID_SPEECH_PRO in initialPendingSnapshot },
+            activeWhisperVariants = activeWhisperSnapshot.filterKeys { it.desertAntModel in initialQueueSnapshot },
+            pendingWhisperVariants = activeWhisperSnapshot.filterKeys { it.desertAntModel in initialPendingSnapshot }
         )
 
         ModelDownloadService.start(appContext)
@@ -1292,6 +1916,9 @@ object ModelDownloadManager {
                     targetNemotronChunkSize = null
                     targetParakeetVariant = null
                     targetCohereVariant = null
+                    targetParakeetV3Variant = null
+                    targetFluidSpeechVariant = null
+                    targetWhisperVariants.clear()
                 }
                 updateState {
                     copy(
@@ -1309,7 +1936,13 @@ object ModelDownloadManager {
                         activeParakeetVariant = null,
                         pendingParakeetVariant = null,
                         activeCohereVariant = null,
-                        pendingCohereVariant = null
+                        pendingCohereVariant = null,
+                        activeParakeetV3Variant = null,
+                        pendingParakeetV3Variant = null,
+                        activeFluidSpeechVariant = null,
+                        pendingFluidSpeechVariant = null,
+                        activeWhisperVariants = emptyMap(),
+                        pendingWhisperVariants = emptyMap()
                     )
                 }
                 val callbacksToRun = synchronized(queueLock) {
@@ -1349,7 +1982,13 @@ object ModelDownloadManager {
                             activeParakeetVariant = null,
                             pendingParakeetVariant = null,
                             activeCohereVariant = null,
-                            pendingCohereVariant = null
+                            pendingCohereVariant = null,
+                            activeParakeetV3Variant = null,
+                            pendingParakeetV3Variant = null,
+                            activeFluidSpeechVariant = null,
+                            pendingFluidSpeechVariant = null,
+                            activeWhisperVariants = emptyMap(),
+                            pendingWhisperVariants = emptyMap()
                         )
                     }
                 } else {
@@ -1412,15 +2051,17 @@ object ModelDownloadManager {
     @Synchronized
     fun cancelModelDownload(model: DesertAntModel): Job? {
         val isActiveModel = _sessionState.value.activeModel == model
+        val whisperFamily = WhisperModelFamily.fromDesertAntModel(model)
         val updatedQueue = synchronized(queueLock) {
             pendingAutoEnable.remove(model)
             activeQueue.remove(model)
-            if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
-                targetNemotronChunkSize = null
-            } else if (model == DesertAntModel.PARAKEET_ULTRA) {
-                targetParakeetVariant = null
-            } else if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) {
-                targetCohereVariant = null
+            when (model) {
+                DesertAntModel.NEMOTRON_3_5_INT8 -> targetNemotronChunkSize = null
+                DesertAntModel.PARAKEET_ULTRA -> targetParakeetVariant = null
+                DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> targetCohereVariant = null
+                DesertAntModel.PARAKEET_V3 -> targetParakeetV3Variant = null
+                DesertAntModel.FLUID_SPEECH_PRO -> targetFluidSpeechVariant = null
+                else -> whisperFamily?.let { targetWhisperVariants.remove(it) }
             }
             pendingAutoEnable.toSet() to activeQueue.size
         }
@@ -1447,6 +2088,12 @@ object ModelDownloadManager {
                 pendingParakeetVariant = if (model == DesertAntModel.PARAKEET_ULTRA) null else pendingParakeetVariant,
                 activeCohereVariant = if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) null else activeCohereVariant,
                 pendingCohereVariant = if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) null else pendingCohereVariant,
+                activeParakeetV3Variant = if (model == DesertAntModel.PARAKEET_V3) null else activeParakeetV3Variant,
+                pendingParakeetV3Variant = if (model == DesertAntModel.PARAKEET_V3) null else pendingParakeetV3Variant,
+                activeFluidSpeechVariant = if (model == DesertAntModel.FLUID_SPEECH_PRO) null else activeFluidSpeechVariant,
+                pendingFluidSpeechVariant = if (model == DesertAntModel.FLUID_SPEECH_PRO) null else pendingFluidSpeechVariant,
+                activeWhisperVariants = if (whisperFamily != null) activeWhisperVariants - whisperFamily else activeWhisperVariants,
+                pendingWhisperVariants = if (whisperFamily != null) pendingWhisperVariants - whisperFamily else pendingWhisperVariants,
                 modelStatuses = cleanedStatuses
             )
         }
@@ -1472,6 +2119,12 @@ object ModelDownloadManager {
         if (!targetDir.exists() && !targetDir.mkdirs() && !targetDir.exists()) {
             throw IOException("Cannot create model cache directory: ${targetDir.absolutePath}")
         }
+        if (model == DesertAntModel.CLEANUP_TAGGER_V3_1 &&
+            DesertAntModelStorage.areAllArtifactsVerified(targetDir, CLEANUP_TAGGER_V3_1_EXTRACTED_ARTIFACTS)
+        ) {
+            onProgress(1.0f)
+            return@withContext
+        }
         val mTotalBytes = artifacts.sumOf { it.sizeBytes }.coerceAtLeast(1L)
         var completedArtifactBytes = 0L
 
@@ -1479,8 +2132,6 @@ object ModelDownloadManager {
             coroutineContext.ensureActive()
             val finalFile = File(targetDir, artifact.relativePath)
             val partFile = File(targetDir, "${artifact.relativePath}.part")
-            finalFile.parentFile?.mkdirs()
-            partFile.parentFile?.mkdirs()
             finalFile.parentFile?.mkdirs()
             partFile.parentFile?.mkdirs()
 
@@ -1521,7 +2172,14 @@ object ModelDownloadManager {
             completedArtifactBytes += artifact.sizeBytes
         }
 
-        DesertAntModelStorage.writeModelManifestAndStamp(targetDir, artifacts)
+        if (model == DesertAntModel.CLEANUP_TAGGER_V3_1) {
+            extractCleanupTaggerZip(
+                zipFile = File(targetDir, CLEANUP_TAGGER_V3_1_ZIP_ARTIFACT.relativePath),
+                targetDir = targetDir
+            )
+        } else {
+            DesertAntModelStorage.writeModelManifestAndStamp(targetDir, artifacts)
+        }
         onProgress(1.0f)
     }
 
@@ -1537,6 +2195,11 @@ object ModelDownloadManager {
         val targetDir = File(DesertAntModelStorage.modelCacheRoot(context, model), revision)
         if (!targetDir.exists() && !targetDir.mkdirs() && !targetDir.exists()) {
             throw IOException("Cannot create model cache directory: ${targetDir.absolutePath}")
+        }
+        if (model == DesertAntModel.CLEANUP_TAGGER_V3_1 &&
+            DesertAntModelStorage.areAllArtifactsVerified(targetDir, CLEANUP_TAGGER_V3_1_EXTRACTED_ARTIFACTS)
+        ) {
+            return
         }
 
         val mTotalBytes = artifacts.sumOf { it.sizeBytes }
@@ -1633,11 +2296,105 @@ object ModelDownloadManager {
             statuses[model] = ModelQueueStatus.DOWNLOADING
         }
 
-        // Write DAL1 manifest and .openflow_verified stamp
-        DesertAntModelStorage.writeModelManifestAndStamp(targetDir, artifacts)
+        if (model == DesertAntModel.CLEANUP_TAGGER_V3_1) {
+            updateState {
+                copy(
+                    activeModel = model,
+                    currentFileName = "cleanup_tagger_v3.int8.onnx",
+                    statusNote = "Unpacking CleanupTagger V3.1..."
+                )
+            }
+            extractCleanupTaggerZip(
+                zipFile = File(targetDir, CLEANUP_TAGGER_V3_1_ZIP_ARTIFACT.relativePath),
+                targetDir = targetDir
+            )
+        } else {
+            // Write DAL1 manifest and .openflow_verified stamp
+            DesertAntModelStorage.writeModelManifestAndStamp(targetDir, artifacts)
+        }
 
         if (!isModelDownloadedForQueue(context, model)) {
             throw IOException("Post-download verification failed for ${model.displayName}")
+        }
+    }
+
+    /**
+     * Extracts Anomaly's `HexCleanupTagger-3-onnx.zip` archive into [targetDir] using strict
+     * zip-slip validation, atomic `.tmp` writes, per-file size & SHA-256 verification, and cleanup
+     * of the temporary archive.
+     */
+    private suspend fun extractCleanupTaggerZip(zipFile: File, targetDir: File) = withContext(Dispatchers.IO) {
+        if (!zipFile.isFile) {
+            throw IOException("Missing CleanupTagger zip archive at ${zipFile.absolutePath}")
+        }
+        val expectedByName = CLEANUP_TAGGER_V3_1_EXTRACTED_ARTIFACTS.associateBy { it.relativePath }
+        val tmpFiles = mutableMapOf<String, File>()
+        val extractedNames = mutableSetOf<String>()
+        val targetCanonical = targetDir.canonicalPath
+
+        try {
+            ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
+                val buffer = ByteArray(128 * 1024)
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val entry = zis.nextEntry ?: break
+                    val rawName = entry.name.replace('\\', '/')
+                    if (entry.isDirectory || rawName.isBlank()) {
+                        zis.closeEntry()
+                        continue
+                    }
+                    if (rawName.startsWith("/") || rawName.contains("..")) {
+                        throw IOException("Rejected unsafe zip entry path: $rawName")
+                    }
+                    val strippedName = rawName.removePrefix("cleanup-v3/").trimStart('/')
+                    if (strippedName in expectedByName) {
+                        val outTmp = File(targetDir, "$strippedName.tmp")
+                        if (outTmp.parentFile != null && !outTmp.canonicalPath.startsWith(targetCanonical + File.separator)) {
+                            throw IOException("Zip entry escapes target directory: $rawName")
+                        }
+                        FileOutputStream(outTmp).use { fos ->
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val n = zis.read(buffer)
+                                if (n == -1) break
+                                fos.write(buffer, 0, n)
+                            }
+                        }
+                        tmpFiles[strippedName] = outTmp
+                        extractedNames.add(strippedName)
+                    }
+                    zis.closeEntry()
+                }
+            }
+
+            if (extractedNames != expectedByName.keys) {
+                val missing = expectedByName.keys - extractedNames
+                throw IOException("CleanupTagger zip missing required files: $missing")
+            }
+
+            for ((name, artifact) in expectedByName) {
+                val tmp = tmpFiles.getValue(name)
+                if (tmp.length() != artifact.sizeBytes || !verifySha256Incremental(tmp, artifact.sha256)) {
+                    throw IOException("Extracted CleanupTagger artifact failed integrity check: $name")
+                }
+            }
+
+            for ((name, artifact) in expectedByName) {
+                val tmp = tmpFiles.getValue(name)
+                val finalFile = File(targetDir, artifact.relativePath)
+                if (finalFile.exists()) finalFile.delete()
+                if (!tmp.renameTo(finalFile)) {
+                    tmp.copyTo(finalFile, overwrite = true)
+                    tmp.delete()
+                }
+            }
+
+            DesertAntModelStorage.writeModelManifestAndStamp(targetDir, CLEANUP_TAGGER_V3_1_EXTRACTED_ARTIFACTS)
+            runCatching { zipFile.delete() }
+            runCatching { File(targetDir, "${zipFile.name}.part").delete() }
+        } catch (t: Throwable) {
+            tmpFiles.values.forEach { runCatching { it.delete() } }
+            throw t
         }
     }
 

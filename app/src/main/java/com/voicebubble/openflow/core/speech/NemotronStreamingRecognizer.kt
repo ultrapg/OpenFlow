@@ -24,6 +24,7 @@ import ai.onnxruntime.TensorInfo
 import android.os.SystemClock
 import android.util.Log
 import com.voicebubble.openflow.core.debug.DebugLogManager
+import com.voicebubble.openflow.settings.HardwareAccelerator
 import org.json.JSONObject
 import java.io.File
 import java.nio.FloatBuffer
@@ -47,7 +48,9 @@ import kotlin.math.min
  */
 class NemotronStreamingRecognizer(
     modelDir: File,
-    private val encoderFileName: String = ENCODER_FILE_NAME
+    private val encoderFileName: String = ENCODER_FILE_NAME,
+    accelerator: HardwareAccelerator = HardwareAccelerator.AUTO,
+    lowMemoryPressure: Boolean = false
 ) : AutoCloseable {
 
     companion object {
@@ -211,16 +214,6 @@ class NemotronStreamingRecognizer(
                 .trim()
         }
 
-        private fun createCpuSessionOptions(intraThreads: Int): OrtSession.SessionOptions {
-            return OrtSession.SessionOptions().apply {
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                setIntraOpNumThreads(intraThreads)
-                setInterOpNumThreads(1)
-                setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
-                addCPU(true)
-            }
-        }
-
         private fun resolveConcreteTensorShape(
             session: OrtSession,
             inputName: String,
@@ -270,6 +263,7 @@ class NemotronStreamingRecognizer(
     val vocabSizeWithBlank: Int
     val autoPromptId: Int
     val promptDictionary: Map<String, Int>
+    val activeBackendSummary: String
 
     private val hasPromptIndexInput: Boolean
     private val cacheChannelShape: LongArray
@@ -313,39 +307,51 @@ class NemotronStreamingRecognizer(
         }
 
         val cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
-        val encoderThreads = (cpuCores / 2).coerceIn(2, 4)
+        val encoderThreads = (cpuCores / 2).coerceIn(2, if (lowMemoryPressure) 3 else 4)
 
-        var encOpts: OrtSession.SessionOptions? = null
-        var decOpts: OrtSession.SessionOptions? = null
-        var joiOpts: OrtSession.SessionOptions? = null
-        var encSess: OrtSession? = null
-        var decSess: OrtSession? = null
-        var joiSess: OrtSession? = null
+        var encManaged: NpuHardwareManager.ManagedOnnxSession? = null
+        var decManaged: NpuHardwareManager.ManagedOnnxSession? = null
+        var joiManaged: NpuHardwareManager.ManagedOnnxSession? = null
 
         try {
-            encOpts = createCpuSessionOptions(encoderThreads)
-            decOpts = createCpuSessionOptions(1)
-            joiOpts = createCpuSessionOptions(1)
-
-            encSess = ortEnv.createSession(encoderFile.absolutePath, encOpts)
-            decSess = ortEnv.createSession(decoderFile.absolutePath, decOpts)
-            joiSess = ortEnv.createSession(joinerFile.absolutePath, joiOpts)
+            encManaged = NpuHardwareManager.createAcceleratedOnnxSession(
+                env = ortEnv,
+                modelPath = encoderFile.absolutePath,
+                requested = accelerator,
+                lowMemoryPressure = lowMemoryPressure,
+                intraThreadsOverride = encoderThreads,
+                allowNnapi = true
+            )
+            decManaged = NpuHardwareManager.createAcceleratedOnnxSession(
+                env = ortEnv,
+                modelPath = decoderFile.absolutePath,
+                requested = accelerator,
+                lowMemoryPressure = lowMemoryPressure,
+                intraThreadsOverride = 1,
+                allowNnapi = false
+            )
+            joiManaged = NpuHardwareManager.createAcceleratedOnnxSession(
+                env = ortEnv,
+                modelPath = joinerFile.absolutePath,
+                requested = accelerator,
+                lowMemoryPressure = lowMemoryPressure,
+                intraThreadsOverride = 1,
+                allowNnapi = false
+            )
         } catch (t: Throwable) {
-            runCatching { joiSess?.close() }
-            runCatching { decSess?.close() }
-            runCatching { encSess?.close() }
-            runCatching { joiOpts?.close() }
-            runCatching { decOpts?.close() }
-            runCatching { encOpts?.close() }
+            runCatching { joiManaged?.close() }
+            runCatching { decManaged?.close() }
+            runCatching { encManaged?.close() }
             throw t
         }
 
-        encoderOptions = encOpts!!
-        decoderOptions = decOpts!!
-        joinerOptions = joiOpts!!
-        encoderSession = encSess!!
-        decoderSession = decSess!!
-        joinerSession = joiSess!!
+        encoderOptions = encManaged.options
+        decoderOptions = decManaged.options
+        joinerOptions = joiManaged.options
+        encoderSession = encManaged.session
+        decoderSession = decManaged.session
+        joinerSession = joiManaged.session
+        activeBackendSummary = encManaged.providerSummary
 
         encoderInputNames = encoderSession.inputNames.toList()
         encoderOutputNames = encoderSession.outputNames.toList()
@@ -419,12 +425,12 @@ class NemotronStreamingRecognizer(
         val elapsedMs = SystemClock.elapsedRealtime() - initStart
         Log.i(
             TAG,
-            "NemotronStreamingRecognizer loaded CPU-only in ${elapsedMs}ms " +
+            "NemotronStreamingRecognizer loaded ($activeBackendSummary) in ${elapsedMs}ms " +
                 "(threads=$encoderThreads, window=$windowSize, shift=$chunkShift, vocabWithBlk=$vocabSizeWithBlank, encDim=$encoderFeatureDim)"
         )
         DebugLogManager.logInfo(
             TAG,
-            "Loaded Nemotron 3.5 INT8 (CPU-only, ${encoderThreads}t, window=$windowSize, shift=$chunkShift) in ${elapsedMs}ms",
+            "Loaded Nemotron 3.5 INT8 ($activeBackendSummary, window=$windowSize, shift=$chunkShift) in ${elapsedMs}ms",
             includeMemory = true
         )
     }

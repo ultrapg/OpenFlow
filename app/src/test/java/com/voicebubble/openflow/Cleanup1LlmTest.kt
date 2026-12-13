@@ -80,10 +80,10 @@ class Cleanup1LlmTest {
             artifact.sha256
         )
 
-        // Default LLM remains S1-mini and Local AI stays disabled until explicitly opted in
+        // Default LLM is CleanupTagger V3.1 and Local AI stays disabled until explicitly opted in
         val defaults = ModelSettings()
         assertFalse(defaults.gemmaEnabled)
-        assertEquals(LlmModelChoice.S1_MINI, defaults.selectedLlmModel)
+        assertEquals(LlmModelChoice.CLEANUP_TAGGER_V3_1, defaults.selectedLlmModel)
         assertEquals(Cleanup1Tone.AUTO, defaults.cleanup1Tone)
 
         val enabledCleanup1 = ModelSettings(
@@ -93,6 +93,7 @@ class Cleanup1LlmTest {
             cleanup1Tone = Cleanup1Tone.CASUAL
         )
         assertTrue(enabledCleanup1.isModelEnabled(DesertAntModel.CLEANUP_1))
+        assertFalse(enabledCleanup1.isModelEnabled(DesertAntModel.CLEANUP_TAGGER_V3_1))
         assertFalse(enabledCleanup1.isModelEnabled(DesertAntModel.S1_MINI))
         assertFalse(enabledCleanup1.isModelEnabled(DesertAntModel.GEMMA_4_E2B))
     }

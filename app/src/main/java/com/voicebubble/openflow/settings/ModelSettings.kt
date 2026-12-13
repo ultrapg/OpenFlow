@@ -174,10 +174,90 @@ enum class DesertAntModel(
         isRequired = false,
         isExperimental = false,
         isLlmModel = false
+    ),
+    CLEANUP_TAGGER_V3_1(
+        id = "cleanup_tagger_v3_1",
+        shortLabel = "CleanupTagger",
+        displayName = "CleanupTagger V3.1 by Anomaly",
+        roleSummary = "26 MB · Fast text cleanup",
+        sizeMb = 26,
+        expectedBytes = 26_975_342L,
+        isRequired = false,
+        isExperimental = false,
+        isLlmModel = true
+    ),
+    PARAKEET_V3(
+        id = "parakeet_v3",
+        shortLabel = "Parakeet V3",
+        displayName = "Parakeet V3 0.6B",
+        roleSummary = "25 langs · Fast & accurate",
+        sizeMb = 587,
+        expectedBytes = 615_421_032L,
+        isRequired = false,
+        isExperimental = false,
+        isLlmModel = false
+    ),
+    FLUID_SPEECH_PRO(
+        id = "fluid_speech_pro",
+        shortLabel = "Fluid Speech Pro",
+        displayName = "Fluid Speech Pro by FluidVoice",
+        roleSummary = "25 langs · Clean & verbatim",
+        sizeMb = 765,
+        expectedBytes = 802_289_483L,
+        isRequired = false,
+        isExperimental = false,
+        isLlmModel = false
+    ),
+    WHISPER_LARGE_V3_TURBO(
+        id = "whisper_large_v3_turbo",
+        shortLabel = "Whisper Turbo",
+        displayName = "Whisper Large V3 Turbo",
+        roleSummary = "99 langs · Fast & accurate",
+        sizeMb = 540,
+        expectedBytes = 565_875_960L,
+        isRequired = false,
+        isExperimental = false,
+        isLlmModel = false
+    ),
+    WHISPER_LARGE_V3(
+        id = "whisper_large_v3",
+        shortLabel = "Whisper Large V3",
+        displayName = "Whisper Large V3",
+        roleSummary = "99 langs · Highest accuracy",
+        sizeMb = 938,
+        expectedBytes = 983_433_692L,
+        isRequired = false,
+        isExperimental = false,
+        isLlmModel = false
+    ),
+    WHISPER_MEDIUM(
+        id = "whisper_medium",
+        shortLabel = "Whisper Medium",
+        displayName = "Whisper Medium",
+        roleSummary = "99 langs · Balanced",
+        sizeMb = 497,
+        expectedBytes = 520_839_336L,
+        isRequired = false,
+        isExperimental = false,
+        isLlmModel = false
+    ),
+    WHISPER_SMALL(
+        id = "whisper_small",
+        shortLabel = "Whisper Small",
+        displayName = "Whisper Small",
+        roleSummary = "99 langs · Compact",
+        sizeMb = 193,
+        expectedBytes = 202_195_800L,
+        isRequired = false,
+        isExperimental = false,
+        isLlmModel = false
     );
 
     val sizeGbLabel: String
         get() = String.format(Locale.US, "%.2f GB", expectedBytes.toDouble() / (1024.0 * 1024.0 * 1024.0))
+
+    val compactSizeLabel: String
+        get() = if (sizeMb < 1000) "$sizeMb MB" else sizeGbLabel
 }
 
 /**
@@ -580,6 +660,632 @@ fun defaultCohereLanguage(): String {
 }
 
 /**
+ * Styling control option for **CleanupTagger V3.1 by Anomaly** (`<style:prose|casual>`).
+ */
+enum class CleanupTaggerStyle(
+    val id: String,
+    val label: String,
+    val prefixToken: String,
+    val summary: String
+) {
+    PROSE("prose", "Prose", "<style:prose>", "Standard punctuation"),
+    CASUAL("casual", "Casual", "<style:casual>", "Light punctuation");
+
+    companion object {
+        fun fromId(id: String?): CleanupTaggerStyle {
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: PROSE
+        }
+    }
+}
+
+/**
+ * Ahead-of-time compiled LiteRT stateful graphs from `litert-community/parakeet-tdt-0.6b-v3`
+ * across Qualcomm Snapdragon, MediaTek Dimensity, and Google Tensor NPUs.
+ */
+enum class ParakeetV3AotSoc(
+    val socTag: String,
+    val chipDisplayName: String,
+    val fileName: String,
+    val modelSizeBytes: Long,
+    val modelSha256: String
+) {
+    QUALCOMM_SM8450(
+        socTag = "Qualcomm_SM8450",
+        chipDisplayName = "Snapdragon 8 Gen 1",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_Qualcomm_SM8450.tflite",
+        modelSizeBytes = 1_274_621_664L,
+        modelSha256 = "b3843c6749a7aebe56178238300d9d28672d16fcf058a0b877af40f2f4b51137"
+    ),
+    QUALCOMM_SM8550(
+        socTag = "Qualcomm_SM8550",
+        chipDisplayName = "Snapdragon 8 Gen 2",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_Qualcomm_SM8550.tflite",
+        modelSizeBytes = 1_274_838_752L,
+        modelSha256 = "f8847f3541d47110009adb866bbfcc0dcd3cb5a37cf8170d9e72b47e77719750"
+    ),
+    QUALCOMM_SM8650(
+        socTag = "Qualcomm_SM8650",
+        chipDisplayName = "Snapdragon 8 Gen 3",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_Qualcomm_SM8650.tflite",
+        modelSizeBytes = 1_274_834_656L,
+        modelSha256 = "85b9d54be7f86a56e268a6baf0c9680f969ec98d6014759fe921ec192c4d40f1"
+    ),
+    QUALCOMM_SM8750(
+        socTag = "Qualcomm_SM8750",
+        chipDisplayName = "Snapdragon 8 Elite",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_Qualcomm_SM8750.tflite",
+        modelSizeBytes = 1_274_777_312L,
+        modelSha256 = "1dd2f826fb669b6de3910975573021531f65411a80b8dbdafc7a70b4d33f8233"
+    ),
+    QUALCOMM_SM8850(
+        socTag = "Qualcomm_SM8850",
+        chipDisplayName = "Snapdragon 8 Elite Gen 5",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_Qualcomm_SM8850.tflite",
+        modelSizeBytes = 1_275_526_880L,
+        modelSha256 = "e9edabe48ffd853ddebac6c83804752edf0e1e567b26954aae0d3e964f72a486"
+    ),
+    QUALCOMM_SA8255(
+        socTag = "Qualcomm_SA8255",
+        chipDisplayName = "Snapdragon SA8255",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_Qualcomm_SA8255.tflite",
+        modelSizeBytes = 1_274_859_232L,
+        modelSha256 = "56ec6c06bc250f83ef1fbbfd3f0024c82f526a35db54fdd7a951f7ce31894f44"
+    ),
+    QUALCOMM_SA8295(
+        socTag = "Qualcomm_SA8295",
+        chipDisplayName = "Snapdragon SA8295",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_Qualcomm_SA8295.tflite",
+        modelSizeBytes = 1_274_568_416L,
+        modelSha256 = "763f11d25091b52129a249051778d5ea00f12022adf1024fb0e421cf3827b6b6"
+    ),
+    MEDIATEK_MT6877(
+        socTag = "MediaTek_MT6877",
+        chipDisplayName = "Dimensity 900/920",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_MediaTek_MT6877.tflite",
+        modelSizeBytes = 1_271_091_796L,
+        modelSha256 = "54ac01546eafcc247d874f9263a049d1b36f5683d84d6b2e6a371c310a08dced"
+    ),
+    MEDIATEK_MT6878(
+        socTag = "MediaTek_MT6878",
+        chipDisplayName = "Dimensity 7300",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_MediaTek_MT6878.tflite",
+        modelSizeBytes = 1_256_579_660L,
+        modelSha256 = "7ccc98d44e5057552929b4750bb109ca665cc4197253f8cb64c13bbd4352e35f"
+    ),
+    MEDIATEK_MT6879(
+        socTag = "MediaTek_MT6879",
+        chipDisplayName = "Dimensity 1050",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_MediaTek_MT6879.tflite",
+        modelSizeBytes = 1_271_091_796L,
+        modelSha256 = "7d83eaab0f39411980ac255afffa34cf5c5d83c517ff37af62a520deda6710d9"
+    ),
+    MEDIATEK_MT6897(
+        socTag = "MediaTek_MT6897",
+        chipDisplayName = "Dimensity 8300",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_MediaTek_MT6897.tflite",
+        modelSizeBytes = 1_256_652_688L,
+        modelSha256 = "24d256bef1a747bac28ab9bb3e90c04a36c43acc48b4f6852b43b35617afa686"
+    ),
+    MEDIATEK_MT6983(
+        socTag = "MediaTek_MT6983",
+        chipDisplayName = "Dimensity 9000",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_MediaTek_MT6983.tflite",
+        modelSizeBytes = 1_259_852_548L,
+        modelSha256 = "fb4008d9b43cda15f972ef4bec547f222fc32eeaa53a76c5ad829946c7fd0d35"
+    ),
+    MEDIATEK_MT6985(
+        socTag = "MediaTek_MT6985",
+        chipDisplayName = "Dimensity 9200",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_MediaTek_MT6985.tflite",
+        modelSizeBytes = 1_256_579_660L,
+        modelSha256 = "f169c3b5d1618414b931d6a10995240e65ce924f585efe1b63c3a07c19547651"
+    ),
+    MEDIATEK_MT6989(
+        socTag = "MediaTek_MT6989",
+        chipDisplayName = "Dimensity 9300",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_MediaTek_MT6989.tflite",
+        modelSizeBytes = 1_255_749_088L,
+        modelSha256 = "f7cb23f849d51409f0c4af9619ee060b27dd5cf756972afe6be16377bed2dd3a"
+    ),
+    MEDIATEK_MT6991(
+        socTag = "MediaTek_MT6991",
+        chipDisplayName = "Dimensity 9400",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_MediaTek_MT6991.tflite",
+        modelSizeBytes = 1_255_856_920L,
+        modelSha256 = "a16ba15392666d1ba73218abee3654e6ce1eaf1a9f7568e38ecfd25df84aca22"
+    ),
+    MEDIATEK_MT6993(
+        socTag = "MediaTek_MT6993",
+        chipDisplayName = "Dimensity 9500",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_MediaTek_MT6993.tflite",
+        modelSizeBytes = 1_257_553_144L,
+        modelSha256 = "2848b34272940b10808f68479607fb243e92a0958c06e2e0553b76cd35343830"
+    ),
+    MEDIATEK_MT8171(
+        socTag = "MediaTek_MT8171",
+        chipDisplayName = "MediaTek MT8171",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_MediaTek_MT8171.tflite",
+        modelSizeBytes = 1_255_856_920L,
+        modelSha256 = "83d01877372a9c2ddb6f3682bc6d8fbfc7a531d087ac830732003ad16c088ae7"
+    ),
+    MEDIATEK_MT8188(
+        socTag = "MediaTek_MT8188",
+        chipDisplayName = "MediaTek MT8188",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_MediaTek_MT8188.tflite",
+        modelSizeBytes = 1_259_852_548L,
+        modelSha256 = "b4b332e15537a95b43f0c38ddd73ab6b21e25734774fb21c330e104887edf313"
+    ),
+    MEDIATEK_MT8189(
+        socTag = "MediaTek_MT8189",
+        chipDisplayName = "MediaTek MT8189",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_MediaTek_MT8189.tflite",
+        modelSizeBytes = 1_255_856_920L,
+        modelSha256 = "6119585c18dbfd6d63a2a98c241e1c00c5d513ae446ff7cb70085906cd9d652f"
+    ),
+    GOOGLE_TENSOR_G5(
+        socTag = "Google_Tensor_G5",
+        chipDisplayName = "Google Tensor G5",
+        fileName = "parakeet_tdt_0.6b_v3_5s_i8_stateful_Google_Tensor_G5.tflite",
+        modelSizeBytes = 722_645_168L,
+        modelSha256 = "f558f0b8a09549af71381c20f6e75fbcc80ea22f2a36addcea4e19ef30ffd857"
+    ),
+    GOOGLE_TENSOR_G6(
+        socTag = "Google_Tensor_G6",
+        chipDisplayName = "Google Tensor G6",
+        fileName = "parakeet_tdt_0.6b_v3_5s_i8_stateful_Google_Tensor_G6.tflite",
+        modelSizeBytes = 761_348_784L,
+        modelSha256 = "d7d7721416903b475b7bee3f38827504c5627802864833239d8a49241a843516"
+    );
+
+    val downloadUrl: String
+        get() = "https://huggingface.co/litert-community/parakeet-tdt-0.6b-v3/resolve/main/$fileName"
+
+    companion object {
+        fun detect(socSignature: String, sdkInt: Int): ParakeetV3AotSoc? {
+            val norm = socSignature.lowercase(Locale.ROOT)
+            return when {
+                norm.contains("sm8850") || Regex("\\bcanoe\\b").containsMatchIn(norm) || norm.contains("8 elite gen 5") ->
+                    QUALCOMM_SM8850
+                norm.contains("sm8750") || Regex("\\bsun\\b").containsMatchIn(norm) || norm.contains("8 elite") ->
+                    QUALCOMM_SM8750
+                norm.contains("sm8650") || Regex("\\bpineapple\\b").containsMatchIn(norm) || norm.contains("8 gen 3") ->
+                    QUALCOMM_SM8650
+                norm.contains("sm8550") || Regex("\\bkalama\\b").containsMatchIn(norm) || norm.contains("8 gen 2") ->
+                    QUALCOMM_SM8550
+                norm.contains("sm8450") || Regex("\\btaro\\b").containsMatchIn(norm) || norm.contains("8 gen 1") ->
+                    QUALCOMM_SM8450
+                norm.contains("sa8255") -> QUALCOMM_SA8255
+                norm.contains("sa8295") -> QUALCOMM_SA8295
+                norm.contains("mt6993") || Regex("\\b9500\\b").containsMatchIn(norm) -> MEDIATEK_MT6993
+                norm.contains("mt6991") || Regex("\\b9400\\b").containsMatchIn(norm) -> MEDIATEK_MT6991
+                norm.contains("mt6989") || Regex("\\b9300\\b").containsMatchIn(norm) -> MEDIATEK_MT6989
+                norm.contains("mt6985") || Regex("\\b9200\\b").containsMatchIn(norm) -> MEDIATEK_MT6985
+                norm.contains("mt6983") || Regex("\\b9000\\b").containsMatchIn(norm) -> MEDIATEK_MT6983
+                norm.contains("mt6897") || Regex("\\b8300\\b").containsMatchIn(norm) -> MEDIATEK_MT6897
+                norm.contains("mt6879") -> MEDIATEK_MT6879
+                norm.contains("mt6878") -> MEDIATEK_MT6878
+                norm.contains("mt6877") -> MEDIATEK_MT6877
+                norm.contains("mt8189") -> MEDIATEK_MT8189
+                norm.contains("mt8188") -> MEDIATEK_MT8188
+                norm.contains("mt8171") -> MEDIATEK_MT8171
+                Regex("\\bmalibu\\b").containsMatchIn(norm) || norm.contains("tensor g6") || Regex("\\bg6\\b").containsMatchIn(norm) ->
+                    GOOGLE_TENSOR_G6
+                Regex("\\blaguna\\b").containsMatchIn(norm) || norm.contains("tensor g5") || Regex("\\bg5\\b").containsMatchIn(norm) ->
+                    if (sdkInt >= 37) GOOGLE_TENSOR_G5 else null
+                else -> null
+            }
+        }
+
+        fun detectCurrentDevice(): ParakeetV3AotSoc? {
+            return runCatching {
+                val profile = NpuHardwareManager.detectHardwareProfile()
+                detect(profile.socModel, Build.VERSION.SDK_INT)
+            }.getOrNull()
+        }
+    }
+}
+
+enum class ParakeetV3Variant(
+    val id: String,
+    val shortLabel: String,
+    val displayLabel: String,
+    val estimatedSizeMb: Int,
+    val approxSizeLabel: String,
+    val summary: String
+) {
+    LITERT_NPU(
+        id = "litert_npu",
+        shortLabel = "NPU",
+        displayLabel = "LiteRT NPU",
+        estimatedSizeMb = 1216,
+        approxSizeLabel = "~1.22 GB",
+        summary = "AOT NPU"
+    ),
+    LITERT_INT8(
+        id = "litert_int8",
+        shortLabel = "LRT I8",
+        displayLabel = "LiteRT INT8",
+        estimatedSizeMb = 587,
+        approxSizeLabel = "~587 MB",
+        summary = "GPU / CPU · fast"
+    ),
+    ONNX_INT8(
+        id = "onnx_int8",
+        shortLabel = "ONNX I8",
+        displayLabel = "ONNX INT8",
+        estimatedSizeMb = 640,
+        approxSizeLabel = "~640 MB",
+        summary = "NNAPI / CPU"
+    );
+
+    companion object {
+        fun defaultForDevice(aotSoc: ParakeetV3AotSoc? = ParakeetV3AotSoc.detectCurrentDevice()): ParakeetV3Variant {
+            return if (aotSoc != null) LITERT_NPU else LITERT_INT8
+        }
+
+        fun fromId(id: String?): ParakeetV3Variant {
+            if (id.isNullOrBlank()) return defaultForDevice()
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: defaultForDevice()
+        }
+    }
+}
+
+enum class FluidSpeechProVariant(
+    val id: String,
+    val shortLabel: String,
+    val displayLabel: String,
+    val estimatedSizeMb: Int,
+    val approxSizeLabel: String,
+    val summary: String
+) {
+    ONNX_INT8(
+        id = "onnx_int8",
+        shortLabel = "INT8",
+        displayLabel = "ONNX INT8",
+        estimatedSizeMb = 765,
+        approxSizeLabel = "~765 MB",
+        summary = "Balanced · default"
+    ),
+    ONNX_FP32(
+        id = "onnx_fp32",
+        shortLabel = "FP32",
+        displayLabel = "ONNX FP32",
+        estimatedSizeMb = 2546,
+        approxSizeLabel = "~2.49 GB",
+        summary = "Full precision"
+    );
+
+    companion object {
+        fun fromId(id: String?): FluidSpeechProVariant {
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: ONNX_INT8
+        }
+    }
+}
+
+enum class FluidSpeechMode(
+    val id: String,
+    val label: String,
+    val summary: String
+) {
+    CLEAN("clean", "Clean", "Removes fillers"),
+    VERBATIM("verbatim", "Verbatim", "Exact words");
+
+    companion object {
+        fun fromId(id: String?): FluidSpeechMode {
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: CLEAN
+        }
+    }
+}
+
+enum class WhisperRuntime {
+    ONNX,
+    LITERT
+}
+
+enum class WhisperModelFamily(
+    val id: String,
+    val title: String,
+    val desertAntModel: DesertAntModel,
+    val melBins: Int,
+    val vocabSize: Int,
+    val decoderLayers: Int,
+    val decoderHeads: Int,
+    val dModel: Int,
+    val transcribeTokenId: Int,
+    val noTimestampsTokenId: Int,
+    val supportsLiteRt: Boolean,
+    val onnxRepo: String,
+    val liteRtRepo: String?,
+    val liteRtPrefix: String?
+) {
+    LARGE_V3_TURBO(
+        id = "whisper_large_v3_turbo",
+        title = "Whisper Large V3 Turbo",
+        desertAntModel = DesertAntModel.WHISPER_LARGE_V3_TURBO,
+        melBins = 128,
+        vocabSize = 51_866,
+        decoderLayers = 4,
+        decoderHeads = 20,
+        dModel = 1_280,
+        transcribeTokenId = 50_360,
+        noTimestampsTokenId = 50_364,
+        supportsLiteRt = true,
+        onnxRepo = "onnx-community/whisper-large-v3-turbo-ONNX",
+        liteRtRepo = "litert-community/whisper-large-v3-turbo",
+        liteRtPrefix = "whisper_large_v3_turbo_30s"
+    ),
+    LARGE_V3(
+        id = "whisper_large_v3",
+        title = "Whisper Large V3",
+        desertAntModel = DesertAntModel.WHISPER_LARGE_V3,
+        melBins = 128,
+        vocabSize = 51_866,
+        decoderLayers = 32,
+        decoderHeads = 20,
+        dModel = 1_280,
+        transcribeTokenId = 50_360,
+        noTimestampsTokenId = 50_364,
+        supportsLiteRt = true,
+        onnxRepo = "onnx-community/whisper-large-v3-ONNX",
+        liteRtRepo = "litert-community/whisper-large-v3",
+        liteRtPrefix = "whisper_large_v3_30s"
+    ),
+    MEDIUM(
+        id = "whisper_medium",
+        title = "Whisper Medium",
+        desertAntModel = DesertAntModel.WHISPER_MEDIUM,
+        melBins = 80,
+        vocabSize = 51_865,
+        decoderLayers = 24,
+        decoderHeads = 16,
+        dModel = 1_024,
+        transcribeTokenId = 50_359,
+        noTimestampsTokenId = 50_363,
+        supportsLiteRt = true,
+        onnxRepo = "onnx-community/whisper-medium-ONNX",
+        liteRtRepo = "litert-community/whisper-medium",
+        liteRtPrefix = "whisper_medium_30s"
+    ),
+    SMALL(
+        id = "whisper_small",
+        title = "Whisper Small",
+        desertAntModel = DesertAntModel.WHISPER_SMALL,
+        melBins = 80,
+        vocabSize = 51_865,
+        decoderLayers = 12,
+        decoderHeads = 12,
+        dModel = 768,
+        transcribeTokenId = 50_359,
+        noTimestampsTokenId = 50_363,
+        supportsLiteRt = false,
+        onnxRepo = "onnx-community/whisper-small-ONNX",
+        liteRtRepo = null,
+        liteRtPrefix = null
+    );
+
+    fun supportedVariants(): List<WhisperVariant> {
+        return if (supportsLiteRt) WhisperVariant.entries else WhisperVariant.entries.filter { it.runtime == WhisperRuntime.ONNX }
+    }
+
+    fun estimatedSizeMb(variant: WhisperVariant): Int = when (this) {
+        LARGE_V3_TURBO -> when (variant) {
+            WhisperVariant.ONNX_Q4F16 -> 540
+            WhisperVariant.ONNX_INT8 -> 1035
+            WhisperVariant.ONNX_FP16 -> 1546
+            WhisperVariant.LITERT_I4 -> 723
+            WhisperVariant.LITERT_I8 -> 1040
+        }
+        LARGE_V3 -> when (variant) {
+            WhisperVariant.ONNX_Q4F16 -> 938
+            WhisperVariant.ONNX_INT8 -> 1741
+            WhisperVariant.ONNX_FP16 -> 2950
+            WhisperVariant.LITERT_I4 -> 1099
+            WhisperVariant.LITERT_I8 -> 1560
+        }
+        MEDIUM -> when (variant) {
+            WhisperVariant.ONNX_Q4F16 -> 497
+            WhisperVariant.ONNX_INT8 -> 944
+            WhisperVariant.ONNX_FP16 -> 1463
+            WhisperVariant.LITERT_I4 -> 637
+            WhisperVariant.LITERT_I8 -> 797
+        }
+        SMALL -> when (variant) {
+            WhisperVariant.ONNX_Q4F16 -> 193
+            WhisperVariant.ONNX_INT8 -> 390
+            WhisperVariant.ONNX_FP16 -> 464
+            WhisperVariant.LITERT_I4 -> 193
+            WhisperVariant.LITERT_I8 -> 390
+        }
+    }
+
+    val shortLabel: String
+        get() = desertAntModel.shortLabel
+
+    fun approxSizeLabel(variant: WhisperVariant): String {
+        val mb = estimatedSizeMb(variant)
+        return if (mb >= 1000) {
+            String.format(Locale.US, "~%.2f GB", mb.toDouble() / 1024.0)
+        } else {
+            "~$mb MB"
+        }
+    }
+
+    companion object {
+        fun fromDesertAntModel(model: DesertAntModel): WhisperModelFamily? {
+            return entries.firstOrNull { it.desertAntModel == model }
+        }
+    }
+}
+
+enum class WhisperVariant(
+    val id: String,
+    val shortLabel: String,
+    val displayLabel: String,
+    val runtime: WhisperRuntime,
+    val summary: String
+) {
+    ONNX_Q4F16("onnx_q4f16", "Q4F16", "ONNX Q4F16", WhisperRuntime.ONNX, "4-bit · fastest"),
+    ONNX_INT8("onnx_int8", "INT8", "ONNX INT8", WhisperRuntime.ONNX, "NNAPI / CPU"),
+    ONNX_FP16("onnx_fp16", "FP16", "ONNX FP16", WhisperRuntime.ONNX, "High quality"),
+    LITERT_I4("litert_i4", "LRT I4", "LiteRT I4", WhisperRuntime.LITERT, "LiteRT GPU / CPU"),
+    LITERT_I8("litert_i8", "LRT I8", "LiteRT INT8", WhisperRuntime.LITERT, "LiteRT INT8");
+
+    companion object {
+        fun fromId(id: String?, family: WhisperModelFamily? = null): WhisperVariant {
+            val parsed = entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: ONNX_Q4F16
+            return if (family != null && parsed !in family.supportedVariants()) ONNX_Q4F16 else parsed
+        }
+    }
+}
+
+/**
+ * All 99 standard Whisper ISO language codes in OpenAI's official token ID order starting at 50259.
+ */
+val WHISPER_SUPPORTED_LANGUAGES: List<String> = listOf(
+    "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr",
+    "pl", "ca", "nl", "ar", "sv", "it", "id", "hi", "fi", "vi",
+    "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no",
+    "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk",
+    "te", "fa", "lv", "bn", "sr", "az", "sl", "kn", "et", "mk",
+    "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw",
+    "gl", "mr", "pa", "si", "km", "sn", "yo", "so", "af", "oc",
+    "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo",
+    "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl",
+    "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su"
+)
+
+fun defaultWhisperLanguage(): String {
+    val sys = Locale.getDefault().language.lowercase(Locale.ROOT)
+    return if (sys in WHISPER_SUPPORTED_LANGUAGES) sys else "en"
+}
+
+enum class SttEngineCategory(val label: String) {
+    RECOMMENDED("Recommended"),
+    WHISPER("Whisper · 99 langs"),
+    OTHER("Other Engines")
+}
+
+enum class SttEngine(
+    val id: String,
+    val title: String,
+    val shortSummary: String,
+    val badgeText: String,
+    val category: SttEngineCategory,
+    val desertAntModel: DesertAntModel,
+    val hasNativePunctuation: Boolean
+) {
+    VOZ_EAR(
+        id = "voz_ear",
+        title = "Voz + Ear",
+        shortSummary = "25 langs · Default",
+        badgeText = "Default",
+        category = SttEngineCategory.RECOMMENDED,
+        desertAntModel = DesertAntModel.VOZ,
+        hasNativePunctuation = false
+    ),
+    PARAKEET_V3(
+        id = "parakeet_v3",
+        title = "Parakeet V3",
+        shortSummary = "25 langs · Fast & accurate",
+        badgeText = "NPU + CPU",
+        category = SttEngineCategory.RECOMMENDED,
+        desertAntModel = DesertAntModel.PARAKEET_V3,
+        hasNativePunctuation = true
+    ),
+    FLUID_SPEECH_PRO(
+        id = "fluid_speech_pro",
+        title = "Fluid Speech Pro",
+        shortSummary = "25 langs · Clean & verbatim",
+        badgeText = "ONNX",
+        category = SttEngineCategory.RECOMMENDED,
+        desertAntModel = DesertAntModel.FLUID_SPEECH_PRO,
+        hasNativePunctuation = true
+    ),
+    WHISPER_LARGE_V3_TURBO(
+        id = "whisper_large_v3_turbo",
+        title = "Whisper Large V3 Turbo",
+        shortSummary = "99 langs · Fast & accurate",
+        badgeText = "99 langs",
+        category = SttEngineCategory.WHISPER,
+        desertAntModel = DesertAntModel.WHISPER_LARGE_V3_TURBO,
+        hasNativePunctuation = true
+    ),
+    WHISPER_LARGE_V3(
+        id = "whisper_large_v3",
+        title = "Whisper Large V3",
+        shortSummary = "99 langs · Highest accuracy",
+        badgeText = "99 langs",
+        category = SttEngineCategory.WHISPER,
+        desertAntModel = DesertAntModel.WHISPER_LARGE_V3,
+        hasNativePunctuation = true
+    ),
+    WHISPER_MEDIUM(
+        id = "whisper_medium",
+        title = "Whisper Medium",
+        shortSummary = "99 langs · Balanced",
+        badgeText = "99 langs",
+        category = SttEngineCategory.WHISPER,
+        desertAntModel = DesertAntModel.WHISPER_MEDIUM,
+        hasNativePunctuation = true
+    ),
+    WHISPER_SMALL(
+        id = "whisper_small",
+        title = "Whisper Small",
+        shortSummary = "99 langs · Compact",
+        badgeText = "Compact",
+        category = SttEngineCategory.WHISPER,
+        desertAntModel = DesertAntModel.WHISPER_SMALL,
+        hasNativePunctuation = true
+    ),
+    PARAKEET_ULTRA(
+        id = "parakeet_ultra",
+        title = "Parakeet Ultra",
+        shortSummary = "25 langs · NPU & ONNX",
+        badgeText = "NPU",
+        category = SttEngineCategory.OTHER,
+        desertAntModel = DesertAntModel.PARAKEET_ULTRA,
+        hasNativePunctuation = false
+    ),
+    PARAKEET_REDUX(
+        id = "parakeet_redux",
+        title = "Parakeet Redux",
+        shortSummary = "25 langs · Low RAM",
+        badgeText = "Low RAM",
+        category = SttEngineCategory.OTHER,
+        desertAntModel = DesertAntModel.PARAKEET_REDUX,
+        hasNativePunctuation = false
+    ),
+    COHERE_TRANSCRIBE_2_NANO(
+        id = "cohere_transcribe_2_nano",
+        title = "Cohere Transcribe 2 Nano",
+        shortSummary = "14 langs · Clean & verbatim",
+        badgeText = "14 langs",
+        category = SttEngineCategory.OTHER,
+        desertAntModel = DesertAntModel.COHERE_TRANSCRIBE_2_NANO,
+        hasNativePunctuation = true
+    ),
+    NEMOTRON_3_5_LIVE(
+        id = "nemotron_3_5_live",
+        title = "Nemotron 3.5 Live",
+        shortSummary = "40 locales · Live streaming",
+        badgeText = "Live",
+        category = SttEngineCategory.OTHER,
+        desertAntModel = DesertAntModel.NEMOTRON_3_5_INT8,
+        hasNativePunctuation = true
+    );
+
+    val whisperFamily: WhisperModelFamily?
+        get() = WhisperModelFamily.fromDesertAntModel(desertAntModel)
+
+    companion object {
+        fun fromId(id: String?): SttEngine? {
+            if (id.isNullOrBlank()) return null
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) }
+        }
+    }
+}
+
+/**
  * Styling control option for **S1-mini** by **Superwhisper** (`[Styling: ...]`).
  */
 enum class S1MiniStyling(
@@ -646,7 +1352,8 @@ enum class S1MiniContextMode(
  */
 enum class LlmRuntimeBackend {
     LITERT_LM,
-    LLAMA_CPP
+    LLAMA_CPP,
+    ONNX_TAGGER
 }
 
 /**
@@ -679,6 +1386,8 @@ enum class Cleanup1Tone(
  * instruction-following behavior, and reasoning architecture.
  */
 enum class LlmPromptTier {
+    /** Fast non-generative ONNX sequence tagger (`CleanupTagger V3.1 by Anomaly`). */
+    ANOMALY_CLEANUP_TAGGER_V3,
     /** Control-line English dictation normalizer (`S1-mini` by Superwhisper, baked-in system prompt). */
     SUPERWHISPER_S1_MINI,
     /** Plain-text `key: value` / `out:` multilingual dictation cleaner (`Spokenly Cleanup 1 by Spokenly`). */
@@ -689,8 +1398,8 @@ enum class LlmPromptTier {
 
 /**
  * Selectable downloadable on-device models for AI post-processing & dictation cleanup.
- * [S1_MINI] (`S1-mini` by `Superwhisper`) is the default local AI option when enabled;
- * [CLEANUP_1] (`Spokenly Cleanup 1 by Spokenly`) and [GEMMA_4_E2B] remain selectable via the Local AI dropdown.
+ * [CLEANUP_TAGGER_V3_1] (`CleanupTagger V3.1` by `Anomaly`) is the default local AI option when enabled;
+ * [S1_MINI], [CLEANUP_1], and [GEMMA_4_E2B] remain selectable via the Local AI picker.
  */
 enum class LlmModelChoice(
     val id: String,
@@ -716,14 +1425,38 @@ enum class LlmModelChoice(
     val needsSamplingWhileThinking: Boolean = false,
     val runtimeBackend: LlmRuntimeBackend = LlmRuntimeBackend.LITERT_LM
 ) {
+    CLEANUP_TAGGER_V3_1(
+        id = "cleanup_tagger_v3_1",
+        desertAntModel = DesertAntModel.CLEANUP_TAGGER_V3_1,
+        modelFileName = "cleanup_tagger_v3.int8.onnx",
+        title = "CleanupTagger V3.1",
+        badgeLabel = "DEFAULT",
+        speedAndRamSummary = "26 MB",
+        description = "by Anomaly · Fast cleanup",
+        estimatedStandaloneRamMb = 95,
+        estimatedIncrementalRamMb = 90,
+        supportsThinking = false,
+        supportsNpuBackend = true,
+        promptTier = LlmPromptTier.ANOMALY_CLEANUP_TAGGER_V3,
+        preferredMaxContextTokens = 256,
+        thinkingTokenBudgetCap = 0,
+        samplerTopK = 1,
+        samplerTopP = 1.0,
+        samplerTemperature = 0.0,
+        defaultDisableThinking = true,
+        hasDynamicKvCache = false,
+        supportsPrefaceKvPrefill = false,
+        needsSamplingWhileThinking = false,
+        runtimeBackend = LlmRuntimeBackend.ONNX_TAGGER
+    ),
     S1_MINI(
         id = "s1_mini",
         desertAntModel = DesertAntModel.S1_MINI,
         modelFileName = "S1-mini_int8.litertlm",
         title = "S1-mini",
-        badgeLabel = "DEFAULT",
+        badgeLabel = "ENGLISH",
         speedAndRamSummary = "0.64 GB",
-        description = "by Superwhisper · English cleanup",
+        description = "by Superwhisper · English",
         estimatedStandaloneRamMb = 1_100,
         estimatedIncrementalRamMb = 450,
         supportsThinking = false,
@@ -789,6 +1522,9 @@ enum class LlmModelChoice(
     val sizeGbLabel: String
         get() = desertAntModel.sizeGbLabel
 
+    val displaySizeLabel: String
+        get() = if (desertAntModel.sizeMb < 100) "${desertAntModel.sizeMb} MB" else desertAntModel.sizeGbLabel
+
     val shortLabel: String
         get() = desertAntModel.shortLabel
 
@@ -799,8 +1535,8 @@ enum class LlmModelChoice(
         }
 
         fun fromId(id: String?): LlmModelChoice {
-            if (id.isNullOrBlank()) return S1_MINI
-            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: S1_MINI
+            if (id.isNullOrBlank()) return CLEANUP_TAGGER_V3_1
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: CLEANUP_TAGGER_V3_1
         }
 
         fun fromDesertAntModel(model: DesertAntModel): LlmModelChoice? {
@@ -885,6 +1621,8 @@ enum class GemmaPromptPreset(
      * Returns the task instruction specifically optimized for [tier].
      */
     fun promptForTier(tier: LlmPromptTier): String = when (tier) {
+        LlmPromptTier.ANOMALY_CLEANUP_TAGGER_V3 ->
+            "Non-generative sequence tagger (CleanupTagger V3.1 by Anomaly)."
         LlmPromptTier.SUPERWHISPER_S1_MINI ->
             com.voicebubble.openflow.core.speech.GemmaTextProcessor.S1_MINI_SYSTEM_PROMPT
         LlmPromptTier.SPOKENLY_CLEANUP_1 ->
@@ -1131,7 +1869,8 @@ data class ModelSettings(
     val punctEnabled: Boolean = false,
     val selectedPunctModel: PunctuationModelChoice = PunctuationModelChoice.PUNCT,
     val gemmaEnabled: Boolean = false,
-    val selectedLlmModel: LlmModelChoice = LlmModelChoice.S1_MINI,
+    val selectedLlmModel: LlmModelChoice = LlmModelChoice.CLEANUP_TAGGER_V3_1,
+    val cleanupTaggerStyle: CleanupTaggerStyle = CleanupTaggerStyle.PROSE,
     val s1MiniStyling: S1MiniStyling = S1MiniStyling.SEMI_FORMAL,
     val s1MiniStructure: S1MiniStructure = S1MiniStructure.PROSE,
     val s1MiniContextMode: S1MiniContextMode = S1MiniContextMode.AUTO,
@@ -1176,8 +1915,66 @@ data class ModelSettings(
     val cohereTranscriptMode: CohereTranscriptMode = CohereTranscriptMode.VERBATIM,
     val cohereAutoLanguage: Boolean = true,
     val cohereLanguage: String = defaultCohereLanguage(),
-    val parakeetReduxModeEnabled: Boolean = false
+    val parakeetReduxModeEnabled: Boolean = false,
+    val sttEngineOverride: SttEngine? = null,
+    val parakeetV3Variant: ParakeetV3Variant = ParakeetV3Variant.LITERT_INT8,
+    val fluidSpeechProVariant: FluidSpeechProVariant = FluidSpeechProVariant.ONNX_INT8,
+    val fluidSpeechProMode: FluidSpeechMode = FluidSpeechMode.CLEAN,
+    val whisperLargeV3TurboVariant: WhisperVariant = WhisperVariant.ONNX_Q4F16,
+    val whisperLargeV3Variant: WhisperVariant = WhisperVariant.ONNX_Q4F16,
+    val whisperMediumVariant: WhisperVariant = WhisperVariant.ONNX_Q4F16,
+    val whisperSmallVariant: WhisperVariant = WhisperVariant.ONNX_Q4F16,
+    val whisperAutoLanguage: Boolean = true,
+    val whisperLanguage: String = defaultWhisperLanguage()
 ) {
+    /**
+     * Resolved active speech recognition engine across both legacy boolean flags and [sttEngineOverride].
+     */
+    val activeSttEngine: SttEngine
+        get() = when {
+            nemotronLiveModeEnabled -> SttEngine.NEMOTRON_3_5_LIVE
+            parakeetUltraModeEnabled -> SttEngine.PARAKEET_ULTRA
+            cohereTranscribeModeEnabled -> SttEngine.COHERE_TRANSCRIBE_2_NANO
+            parakeetReduxModeEnabled -> SttEngine.PARAKEET_REDUX
+            sttEngineOverride != null -> sttEngineOverride
+            else -> SttEngine.VOZ_EAR
+        }
+
+    fun withSttEngine(engine: SttEngine): ModelSettings = copy(
+        nemotronLiveModeEnabled = engine == SttEngine.NEMOTRON_3_5_LIVE,
+        parakeetUltraModeEnabled = engine == SttEngine.PARAKEET_ULTRA,
+        cohereTranscribeModeEnabled = engine == SttEngine.COHERE_TRANSCRIBE_2_NANO,
+        parakeetReduxModeEnabled = engine == SttEngine.PARAKEET_REDUX,
+        sttEngineOverride = when (engine) {
+            SttEngine.PARAKEET_V3,
+            SttEngine.FLUID_SPEECH_PRO,
+            SttEngine.WHISPER_LARGE_V3_TURBO,
+            SttEngine.WHISPER_LARGE_V3,
+            SttEngine.WHISPER_MEDIUM,
+            SttEngine.WHISPER_SMALL -> engine
+            else -> null
+        }
+    )
+
+    fun activeWhisperVariant(family: WhisperModelFamily? = activeSttEngine.whisperFamily): WhisperVariant {
+        return when (family) {
+            WhisperModelFamily.LARGE_V3_TURBO -> whisperLargeV3TurboVariant
+            WhisperModelFamily.LARGE_V3 -> whisperLargeV3Variant
+            WhisperModelFamily.MEDIUM -> whisperMediumVariant
+            WhisperModelFamily.SMALL -> whisperSmallVariant.takeIf { it.runtime == WhisperRuntime.ONNX } ?: WhisperVariant.ONNX_Q4F16
+            null -> WhisperVariant.ONNX_Q4F16
+        }
+    }
+
+    fun withWhisperVariant(family: WhisperModelFamily, variant: WhisperVariant): ModelSettings {
+        val safe = if (variant in family.supportedVariants()) variant else WhisperVariant.ONNX_Q4F16
+        return when (family) {
+            WhisperModelFamily.LARGE_V3_TURBO -> copy(whisperLargeV3TurboVariant = safe)
+            WhisperModelFamily.LARGE_V3 -> copy(whisperLargeV3Variant = safe)
+            WhisperModelFamily.MEDIUM -> copy(whisperMediumVariant = safe)
+            WhisperModelFamily.SMALL -> copy(whisperSmallVariant = safe)
+        }
+    }
     /**
      * `Voz` is the core STT engine (on-device unless [isRemoteVozActive] is true) and cannot be disabled.
      */
@@ -1250,9 +2047,9 @@ data class ModelSettings(
     val hasAnyRemoteApiActive: Boolean
         get() = isRemoteVozActive || isRemoteEarActive || isOpenAiApiEnabled
 
-    /** `true` when local `Punct` is enabled and not bypassed by an active AI post-processor or Nemotron/Cohere mode. */
+    /** `true` when local `Punct` is enabled and not bypassed by an active AI post-processor or natively punctuated engine. */
     val isPunctEffectivelyActive: Boolean
-        get() = !nemotronLiveModeEnabled && !cohereTranscribeModeEnabled && punctEnabled && !isAiPostProcessingActive
+        get() = !activeSttEngine.hasNativePunctuation && punctEnabled && !isAiPostProcessingActive
 
     val aiSectionSummaryLabel: String
         get() = when {
@@ -1281,22 +2078,36 @@ data class ModelSettings(
      * (`0 MB` extra for cloud APIs).
      */
     val activeDiskFootprintMb: Int
-        get() = when {
-            nemotronLiveModeEnabled ->
+        get() = when (activeSttEngine) {
+            SttEngine.NEMOTRON_3_5_LIVE ->
                 DesertAntModel.NEMOTRON_3_5_INT8.sizeMb +
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
-            parakeetUltraModeEnabled ->
+            SttEngine.PARAKEET_ULTRA ->
                 parakeetUltraVariant.estimatedSizeMb +
                     (if (punctEnabled) selectedPunctModel.desertAntModel.sizeMb else 0) +
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
-            cohereTranscribeModeEnabled ->
+            SttEngine.COHERE_TRANSCRIBE_2_NANO ->
                 cohereTranscribeVariant.estimatedSizeMb +
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
-            parakeetReduxModeEnabled ->
+            SttEngine.PARAKEET_REDUX ->
                 DesertAntModel.PARAKEET_REDUX.sizeMb +
                     (if (punctEnabled) selectedPunctModel.desertAntModel.sizeMb else 0) +
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
-            else ->
+            SttEngine.PARAKEET_V3 ->
+                parakeetV3Variant.estimatedSizeMb +
+                    (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
+            SttEngine.FLUID_SPEECH_PRO ->
+                fluidSpeechProVariant.estimatedSizeMb +
+                    (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
+            SttEngine.WHISPER_LARGE_V3_TURBO,
+            SttEngine.WHISPER_LARGE_V3,
+            SttEngine.WHISPER_MEDIUM,
+            SttEngine.WHISPER_SMALL -> {
+                val wf = activeSttEngine.whisperFamily!!
+                wf.estimatedSizeMb(activeWhisperVariant(wf)) +
+                    (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
+            }
+            SttEngine.VOZ_EAR ->
                 (if (isRemoteVozActive) 0 else DesertAntModel.VOZ.sizeMb) +
                     (if (earEnabled && !isRemoteEarActive) DesertAntModel.EAR.sizeMb else 0) +
                     (if (punctEnabled) selectedPunctModel.desertAntModel.sizeMb else 0) +
@@ -1304,22 +2115,13 @@ data class ModelSettings(
         }
 
     /**
-     * Estimated peak app RAM in MB based on models that can ever co-reside in RAM:
-     * - Nemotron Live Mode (CPU-only ONNX INT8, solo): 850 MB (+ local LLM when co-resident/staged)
-     * - Parakeet Ultra (0.6B NPU / LiteRT / ONNX): scaled by quantization + optional `Punct`/`MiniLM V2` or local LLM
-     * - Cohere Transcribe 2 Nano (450M ONNX CPU): scaled by quantization + optional local LLM
-     * - Local `Voz` (1,187 MB weights + runtime buffers): 1,400 MB (0 MB when [isRemoteVozActive])
-     * - Local `Ear` (10 MB weights + runtime buffers): +50 MB (0 MB when [isRemoteEarActive])
-     * - Text cleanup stage (strictly mutually exclusive in RAM — punctuation restorers never load alongside an active LLM):
-     *   - Active Local `Gemma 4 E2B` (+850 MB), OR
-     *   - OpenAI API (+0 MB app RAM), OR
-     *   - `Punct` (+120 MB) / `MiniLM V2` (+45 MB) when AI post-processing is disabled.
+     * Estimated peak app RAM in MB based on models that can ever co-reside in RAM.
      */
     val estimatedPeakRamMb: Int
-        get() = when {
-            nemotronLiveModeEnabled ->
+        get() = when (activeSttEngine) {
+            SttEngine.NEMOTRON_3_5_LIVE ->
                 850 + (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
-            parakeetUltraModeEnabled ->
+            SttEngine.PARAKEET_ULTRA ->
                 parakeetUltraVariant.estimatedSizeMb + 200 +
                     when {
                         isLocalLlmEnabled -> selectedLlmModel.estimatedIncrementalRamMb
@@ -1327,10 +2129,10 @@ data class ModelSettings(
                         punctEnabled -> selectedPunctModel.estimatedIncrementalRamMb
                         else -> 0
                     }
-            cohereTranscribeModeEnabled ->
+            SttEngine.COHERE_TRANSCRIBE_2_NANO ->
                 cohereTranscribeVariant.estimatedSizeMb + 200 +
                     (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
-            parakeetReduxModeEnabled ->
+            SttEngine.PARAKEET_REDUX ->
                 290 +
                     when {
                         isLocalLlmEnabled -> selectedLlmModel.estimatedIncrementalRamMb
@@ -1338,7 +2140,21 @@ data class ModelSettings(
                         punctEnabled -> selectedPunctModel.estimatedIncrementalRamMb
                         else -> 0
                     }
-            else ->
+            SttEngine.PARAKEET_V3 ->
+                parakeetV3Variant.estimatedSizeMb + 180 +
+                    (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
+            SttEngine.FLUID_SPEECH_PRO ->
+                fluidSpeechProVariant.estimatedSizeMb + 200 +
+                    (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
+            SttEngine.WHISPER_LARGE_V3_TURBO,
+            SttEngine.WHISPER_LARGE_V3,
+            SttEngine.WHISPER_MEDIUM,
+            SttEngine.WHISPER_SMALL -> {
+                val wf = activeSttEngine.whisperFamily!!
+                wf.estimatedSizeMb(activeWhisperVariant(wf)) + 220 +
+                    (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
+            }
+            SttEngine.VOZ_EAR ->
                 (if (isRemoteVozActive) 0 else 1400) +
                     (if (earEnabled && !isRemoteEarActive) 50 else 0) +
                     when {
@@ -1349,53 +2165,66 @@ data class ModelSettings(
                     }
         }
 
-    fun isModelEnabled(model: DesertAntModel): Boolean = when {
-        nemotronLiveModeEnabled ->
+    fun isModelEnabled(model: DesertAntModel): Boolean = when (activeSttEngine) {
+        SttEngine.NEMOTRON_3_5_LIVE ->
             model == DesertAntModel.NEMOTRON_3_5_INT8 ||
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
-        parakeetUltraModeEnabled ->
+        SttEngine.PARAKEET_ULTRA ->
             model == DesertAntModel.PARAKEET_ULTRA ||
                 (model.isPunctuationModel && punctEnabled && model == selectedPunctModel.desertAntModel) ||
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
-        cohereTranscribeModeEnabled ->
+        SttEngine.COHERE_TRANSCRIBE_2_NANO ->
             model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO ||
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
-        parakeetReduxModeEnabled ->
+        SttEngine.PARAKEET_REDUX ->
             model == DesertAntModel.PARAKEET_REDUX ||
                 (model.isPunctuationModel && punctEnabled && model == selectedPunctModel.desertAntModel) ||
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
-        else -> when (model) {
+        SttEngine.PARAKEET_V3 ->
+            model == DesertAntModel.PARAKEET_V3 ||
+                (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
+        SttEngine.FLUID_SPEECH_PRO ->
+            model == DesertAntModel.FLUID_SPEECH_PRO ||
+                (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
+        SttEngine.WHISPER_LARGE_V3_TURBO,
+        SttEngine.WHISPER_LARGE_V3,
+        SttEngine.WHISPER_MEDIUM,
+        SttEngine.WHISPER_SMALL ->
+            model == activeSttEngine.desertAntModel ||
+                (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
+        SttEngine.VOZ_EAR -> when (model) {
             DesertAntModel.VOZ -> !isRemoteVozActive
             DesertAntModel.EAR -> earEnabled && !isRemoteEarActive
             DesertAntModel.PUNCT,
             DesertAntModel.MINILM_V2 -> punctEnabled && model == selectedPunctModel.desertAntModel
+            DesertAntModel.CLEANUP_TAGGER_V3_1,
             DesertAntModel.S1_MINI,
             DesertAntModel.CLEANUP_1,
             DesertAntModel.GEMMA_4_E2B -> isLocalLlmEnabled && model == selectedLlmModel.desertAntModel
             DesertAntModel.NEMOTRON_3_5_INT8,
             DesertAntModel.PARAKEET_ULTRA,
             DesertAntModel.COHERE_TRANSCRIBE_2_NANO,
-            DesertAntModel.PARAKEET_REDUX -> false
+            DesertAntModel.PARAKEET_REDUX,
+            DesertAntModel.PARAKEET_V3,
+            DesertAntModel.FLUID_SPEECH_PRO,
+            DesertAntModel.WHISPER_LARGE_V3_TURBO,
+            DesertAntModel.WHISPER_LARGE_V3,
+            DesertAntModel.WHISPER_MEDIUM,
+            DesertAntModel.WHISPER_SMALL -> false
         }
     }
 
     /**
-     * `true` when [model] is currently required locally (`Voz` when Remote Voz API, Nemotron Live Mode,
-     * Parakeet Ultra Mode, Cohere Transcribe Mode, and Parakeet Redux Mode are not active). When another STT backend
-     * is active, local `Voz` is no longer required and can be deleted cleanly to reclaim 1.18 GB.
+     * `true` when [model] is currently required locally (`Voz` when `VOZ_EAR` is active and Remote Voz API is off).
      */
     fun isModelLocallyRequired(model: DesertAntModel): Boolean =
         model == DesertAntModel.VOZ &&
-            !isRemoteVozActive &&
-            !nemotronLiveModeEnabled &&
-            !parakeetUltraModeEnabled &&
-            !cohereTranscribeModeEnabled &&
-            !parakeetReduxModeEnabled
+            activeSttEngine == SttEngine.VOZ_EAR &&
+            !isRemoteVozActive
 
     /**
      * `true` when any cached files for [model] can safely be deleted without breaking the active
-     * configuration (including local `Voz` when Remote Voz API, Nemotron Live Mode, or Parakeet Ultra is active,
-     * bypassed `Punct`/`MiniLM V2` when AI post-processing handles formatting, or any disabled/inactive model).
+     * configuration.
      */
     fun canDeleteModel(model: DesertAntModel): Boolean = when {
         isModelLocallyRequired(model) -> false
@@ -1403,18 +2232,9 @@ data class ModelSettings(
         else -> !isModelEnabled(model)
     }
 
-    /**
-     * `true` when the individual Nemotron streaming encoder for [chunkSize] can be deleted cleanly
-     * without removing the active streaming window when Nemotron Live Mode is enabled.
-     */
     fun canDeleteNemotronChunk(chunkSize: NemotronChunkSize): Boolean =
         !nemotronLiveModeEnabled || nemotronChunkSize != chunkSize
 
-    /**
-     * `true` when the individual Parakeet Ultra runtime/quantization [variant] can be deleted cleanly
-     * without removing the currently active Parakeet Ultra variant (including protecting generic FP16
-     * when `LITERT_NPU` runs via JIT fallback without a precompiled AOT binary).
-     */
     fun canDeleteParakeetVariant(
         variant: ParakeetUltraVariant,
         aotSoc: ParakeetUltraAotSoc? = ParakeetUltraAotSoc.detectCurrentDevice()
@@ -1432,36 +2252,64 @@ data class ModelSettings(
         return true
     }
 
-    /**
-     * `true` when the individual Cohere Transcribe 2 Nano ONNX quantization [variant] can be deleted cleanly
-     * without removing the currently active variant when Cohere Transcribe Mode is enabled.
-     */
+    fun canDeleteParakeetV3Variant(
+        variant: ParakeetV3Variant,
+        aotSoc: ParakeetV3AotSoc? = ParakeetV3AotSoc.detectCurrentDevice()
+    ): Boolean {
+        if (activeSttEngine != SttEngine.PARAKEET_V3) return true
+        if (parakeetV3Variant == variant) return false
+        if (aotSoc == null &&
+            setOf(variant, parakeetV3Variant) == setOf(
+                ParakeetV3Variant.LITERT_NPU,
+                ParakeetV3Variant.LITERT_INT8
+            )
+        ) {
+            return false
+        }
+        return true
+    }
+
+    fun canDeleteFluidSpeechProVariant(variant: FluidSpeechProVariant): Boolean =
+        activeSttEngine != SttEngine.FLUID_SPEECH_PRO || fluidSpeechProVariant != variant
+
     fun canDeleteCohereVariant(variant: CohereTranscribeVariant): Boolean =
         !cohereTranscribeModeEnabled || cohereTranscribeVariant != variant
+
+    fun canDeleteWhisperVariant(family: WhisperModelFamily, variant: WhisperVariant): Boolean =
+        activeSttEngine.whisperFamily != family || activeWhisperVariant(family) != variant
 
     val autoUnloadSummary: String
         get() = autoUnloadSummary(modelAutoUnloadMinutes)
 
-    fun enabledModels(): List<DesertAntModel> = when {
-        nemotronLiveModeEnabled -> buildList {
+    fun enabledModels(): List<DesertAntModel> = when (activeSttEngine) {
+        SttEngine.NEMOTRON_3_5_LIVE -> buildList {
             add(DesertAntModel.NEMOTRON_3_5_INT8)
             if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
         }
-        parakeetUltraModeEnabled -> buildList {
+        SttEngine.PARAKEET_ULTRA -> buildList {
             add(DesertAntModel.PARAKEET_ULTRA)
             if (punctEnabled) add(selectedPunctModel.desertAntModel)
             if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
         }
-        cohereTranscribeModeEnabled -> buildList {
+        SttEngine.COHERE_TRANSCRIBE_2_NANO -> buildList {
             add(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
             if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
         }
-        parakeetReduxModeEnabled -> buildList {
+        SttEngine.PARAKEET_REDUX -> buildList {
             add(DesertAntModel.PARAKEET_REDUX)
             if (punctEnabled) add(selectedPunctModel.desertAntModel)
             if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
         }
-        else -> buildList {
+        SttEngine.PARAKEET_V3,
+        SttEngine.FLUID_SPEECH_PRO,
+        SttEngine.WHISPER_LARGE_V3_TURBO,
+        SttEngine.WHISPER_LARGE_V3,
+        SttEngine.WHISPER_MEDIUM,
+        SttEngine.WHISPER_SMALL -> buildList {
+            add(activeSttEngine.desertAntModel)
+            if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
+        }
+        SttEngine.VOZ_EAR -> buildList {
             if (!isRemoteVozActive) add(DesertAntModel.VOZ)
             if (earEnabled && !isRemoteEarActive) add(DesertAntModel.EAR)
             if (punctEnabled) add(selectedPunctModel.desertAntModel)
@@ -1471,37 +2319,47 @@ data class ModelSettings(
 
     /**
      * Local models required by the user's selected mode flags during startup/onboarding, even
-     * before remote API URLs and keys are filled in, so API-mode selections require zero
-     * downloadable local LLM weights.
+     * before remote API URLs and keys are filled in.
      */
-    fun plannedLocalModels(): List<DesertAntModel> = when {
-        nemotronLiveModeEnabled -> buildList {
+    fun plannedLocalModels(): List<DesertAntModel> = when (activeSttEngine) {
+        SttEngine.NEMOTRON_3_5_LIVE -> buildList {
             add(DesertAntModel.NEMOTRON_3_5_INT8)
             if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 add(selectedLlmModel.desertAntModel)
             }
         }
-        parakeetUltraModeEnabled -> buildList {
+        SttEngine.PARAKEET_ULTRA -> buildList {
             add(DesertAntModel.PARAKEET_ULTRA)
             if (punctEnabled) add(selectedPunctModel.desertAntModel)
             if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 add(selectedLlmModel.desertAntModel)
             }
         }
-        cohereTranscribeModeEnabled -> buildList {
+        SttEngine.COHERE_TRANSCRIBE_2_NANO -> buildList {
             add(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
             if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 add(selectedLlmModel.desertAntModel)
             }
         }
-        parakeetReduxModeEnabled -> buildList {
+        SttEngine.PARAKEET_REDUX -> buildList {
             add(DesertAntModel.PARAKEET_REDUX)
             if (punctEnabled) add(selectedPunctModel.desertAntModel)
             if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 add(selectedLlmModel.desertAntModel)
             }
         }
-        else -> buildList {
+        SttEngine.PARAKEET_V3,
+        SttEngine.FLUID_SPEECH_PRO,
+        SttEngine.WHISPER_LARGE_V3_TURBO,
+        SttEngine.WHISPER_LARGE_V3,
+        SttEngine.WHISPER_MEDIUM,
+        SttEngine.WHISPER_SMALL -> buildList {
+            add(activeSttEngine.desertAntModel)
+            if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                add(selectedLlmModel.desertAntModel)
+            }
+        }
+        SttEngine.VOZ_EAR -> buildList {
             if (!remoteVozEnabled) add(DesertAntModel.VOZ)
             if (earEnabled && !remoteEarEnabled) add(DesertAntModel.EAR)
             if (punctEnabled) add(selectedPunctModel.desertAntModel)
@@ -1514,14 +2372,14 @@ data class ModelSettings(
     /**
      * Estimated peak local RAM (MB) matching [plannedLocalModels] before API credentials are entered.
      */
-    fun plannedPeakRamMb(): Int = when {
-        nemotronLiveModeEnabled ->
+    fun plannedPeakRamMb(): Int = when (activeSttEngine) {
+        SttEngine.NEMOTRON_3_5_LIVE ->
             850 + if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 selectedLlmModel.estimatedIncrementalRamMb
             } else {
                 0
             }
-        parakeetUltraModeEnabled ->
+        SttEngine.PARAKEET_ULTRA ->
             parakeetUltraVariant.estimatedSizeMb + 200 +
                 when {
                     gemmaEnabled && llmProvider == LlmProviderMode.LOCAL ->
@@ -1529,14 +2387,14 @@ data class ModelSettings(
                     punctEnabled && !gemmaEnabled -> selectedPunctModel.estimatedIncrementalRamMb
                     else -> 0
                 }
-        cohereTranscribeModeEnabled ->
+        SttEngine.COHERE_TRANSCRIBE_2_NANO ->
             cohereTranscribeVariant.estimatedSizeMb + 200 +
                 if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                     selectedLlmModel.estimatedIncrementalRamMb
                 } else {
                     0
                 }
-        parakeetReduxModeEnabled ->
+        SttEngine.PARAKEET_REDUX ->
             290 +
                 when {
                     gemmaEnabled && llmProvider == LlmProviderMode.LOCAL ->
@@ -1544,7 +2402,33 @@ data class ModelSettings(
                     punctEnabled && !gemmaEnabled -> selectedPunctModel.estimatedIncrementalRamMb
                     else -> 0
                 }
-        else ->
+        SttEngine.PARAKEET_V3 ->
+            parakeetV3Variant.estimatedSizeMb + 180 +
+                if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                    selectedLlmModel.estimatedIncrementalRamMb
+                } else {
+                    0
+                }
+        SttEngine.FLUID_SPEECH_PRO ->
+            fluidSpeechProVariant.estimatedSizeMb + 200 +
+                if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                    selectedLlmModel.estimatedIncrementalRamMb
+                } else {
+                    0
+                }
+        SttEngine.WHISPER_LARGE_V3_TURBO,
+        SttEngine.WHISPER_LARGE_V3,
+        SttEngine.WHISPER_MEDIUM,
+        SttEngine.WHISPER_SMALL -> {
+            val wf = activeSttEngine.whisperFamily!!
+            wf.estimatedSizeMb(activeWhisperVariant(wf)) + 220 +
+                if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                    selectedLlmModel.estimatedIncrementalRamMb
+                } else {
+                    0
+                }
+        }
+        SttEngine.VOZ_EAR ->
             (if (!remoteVozEnabled) 1400 else 0) +
                 (if (earEnabled && !remoteEarEnabled) 50 else 0) +
                 when {
@@ -1566,7 +2450,9 @@ data class ModelSettings(
         const val KEY_S1_MINI_STRUCTURE = "s1_mini_structure"
         const val KEY_S1_MINI_CONTEXT_MODE = "s1_mini_context_mode"
         const val KEY_CLEANUP_1_TONE = "cleanup_1_tone"
+        const val KEY_CLEANUP_TAGGER_STYLE = "cleanup_tagger_style"
         const val KEY_S1_MINI_DEFAULT_MIGRATED = "s1_mini_default_migrated_v1"
+        const val KEY_CLEANUP_TAGGER_V3_1_DEFAULT_MIGRATED = "cleanup_tagger_v3_1_default_migrated_v1"
         const val KEY_GEMMA_DISABLE_THINKING = "gemma_disable_thinking"
         const val KEY_GEMMA_ADAPTIVE_THINKING = "gemma_adaptive_thinking"
         const val KEY_LOCAL_THINKING_EFFORT = "local_thinking_effort"
@@ -1609,6 +2495,16 @@ data class ModelSettings(
         const val KEY_COHERE_AUTO_LANGUAGE = "cohere_auto_language"
         const val KEY_COHERE_LANGUAGE = "cohere_language"
         const val KEY_PARAKEET_REDUX_MODE_ENABLED = "parakeet_redux_mode_enabled"
+        const val KEY_ACTIVE_STT_ENGINE = "active_stt_engine"
+        const val KEY_PARAKEET_V3_VARIANT = "parakeet_v3_variant"
+        const val KEY_FLUID_SPEECH_PRO_VARIANT = "fluid_speech_pro_variant"
+        const val KEY_FLUID_SPEECH_PRO_MODE = "fluid_speech_pro_mode"
+        const val KEY_WHISPER_LARGE_V3_TURBO_VARIANT = "whisper_large_v3_turbo_variant"
+        const val KEY_WHISPER_LARGE_V3_VARIANT = "whisper_large_v3_variant"
+        const val KEY_WHISPER_MEDIUM_VARIANT = "whisper_medium_variant"
+        const val KEY_WHISPER_SMALL_VARIANT = "whisper_small_variant"
+        const val KEY_WHISPER_AUTO_LANGUAGE = "whisper_auto_language"
+        const val KEY_WHISPER_LANGUAGE = "whisper_language"
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 
         const val DEFAULT_MODEL_AUTO_UNLOAD_MINUTES = 5
@@ -1666,6 +2562,18 @@ data class ModelSettings(
             return rawSelectedId.equals(LlmModelChoice.GEMMA_4_E2B.id, ignoreCase = true) &&
                 !gemmaEnabled &&
                 !gemmaDownloaded
+        }
+
+        internal fun shouldMigrateDefaultLlmToCleanupTaggerV31(
+            alreadyMigrated: Boolean,
+            rawSelectedId: String?,
+            gemmaEnabled: Boolean,
+            anyOtherLlmDownloaded: Boolean
+        ): Boolean {
+            if (alreadyMigrated) return false
+            if (gemmaEnabled || anyOtherLlmDownloaded) return false
+            return rawSelectedId.isNullOrBlank() ||
+                !rawSelectedId.equals(LlmModelChoice.CLEANUP_TAGGER_V3_1.id, ignoreCase = true)
         }
 
         fun load(context: Context): ModelSettings {
@@ -1749,13 +2657,34 @@ data class ModelSettings(
             } else {
                 false
             }
-            val selectedLlm = when {
+            val candidateAfterS1 = when {
                 shouldMigrateToS1 -> LlmModelChoice.S1_MINI
                 hasValidExplicitModel -> LlmModelChoice.fromId(rawSelectedId)
-                else -> LlmModelChoice.S1_MINI
+                else -> LlmModelChoice.CLEANUP_TAGGER_V3_1
+            }
+            val cleanupDefaultMigrated = prefs.getBoolean(KEY_CLEANUP_TAGGER_V3_1_DEFAULT_MIGRATED, false)
+            val shouldMigrateToCleanupV31 = if (!cleanupDefaultMigrated) {
+                val otherLlmDownloaded = listOf(
+                    DesertAntModel.S1_MINI,
+                    DesertAntModel.CLEANUP_1,
+                    DesertAntModel.GEMMA_4_E2B
+                ).any { DesertAntModelStorage.isModelDownloaded(context, it) }
+                shouldMigrateDefaultLlmToCleanupTaggerV31(
+                    alreadyMigrated = false,
+                    rawSelectedId = candidateAfterS1.id.takeIf { !rawSelectedId.isNullOrBlank() || shouldMigrateToS1 },
+                    gemmaEnabled = rawGemmaEnabled,
+                    anyOtherLlmDownloaded = otherLlmDownloaded
+                )
+            } else {
+                false
+            }
+            val selectedLlm = if (shouldMigrateToCleanupV31) {
+                LlmModelChoice.CLEANUP_TAGGER_V3_1
+            } else {
+                candidateAfterS1
             }
             val resolvedDisableThinking = when {
-                shouldMigrateToS1 -> selectedLlm.defaultDisableThinking
+                shouldMigrateToCleanupV31 || shouldMigrateToS1 -> selectedLlm.defaultDisableThinking
                 hasValidExplicitModel -> prefs.getBoolean(KEY_GEMMA_DISABLE_THINKING, selectedLlm.defaultDisableThinking)
                 else -> selectedLlm.defaultDisableThinking
             }
@@ -1767,6 +2696,7 @@ data class ModelSettings(
             }
             if (migratedFromRemovedModel ||
                 !s1DefaultAlreadyMigrated ||
+                !cleanupDefaultMigrated ||
                 legacyLocalBackend != null ||
                 prefs.contains("gemini_nano_variant") ||
                 prefs.contains("gemini_nano_auto_fallback")
@@ -1776,7 +2706,8 @@ data class ModelSettings(
                     .remove("gemini_nano_variant")
                     .remove("gemini_nano_auto_fallback")
                     .putBoolean(KEY_S1_MINI_DEFAULT_MIGRATED, true)
-                if (migratedFromRemovedModel || shouldMigrateToS1) {
+                    .putBoolean(KEY_CLEANUP_TAGGER_V3_1_DEFAULT_MIGRATED, true)
+                if (migratedFromRemovedModel || shouldMigrateToS1 || shouldMigrateToCleanupV31) {
                     editor.putString(KEY_SELECTED_LLM_MODEL, selectedLlm.id)
                     editor.putBoolean(KEY_GEMMA_DISABLE_THINKING, resolvedDisableThinking)
                 }
@@ -1793,8 +2724,24 @@ data class ModelSettings(
                 prefs.getBoolean(KEY_COHERE_TRANSCRIBE_MODE_ENABLED, false)
             val parakeetReduxEnabled = !nemotronEnabled && !parakeetEnabled && !cohereEnabled &&
                 prefs.getBoolean(KEY_PARAKEET_REDUX_MODE_ENABLED, false)
+            val storedEngine = SttEngine.fromId(prefs.getString(KEY_ACTIVE_STT_ENGINE, null))
+            val sttEngineOverride = if (!nemotronEnabled && !parakeetEnabled && !cohereEnabled && !parakeetReduxEnabled) {
+                when (storedEngine) {
+                    SttEngine.PARAKEET_V3,
+                    SttEngine.FLUID_SPEECH_PRO,
+                    SttEngine.WHISPER_LARGE_V3_TURBO,
+                    SttEngine.WHISPER_LARGE_V3,
+                    SttEngine.WHISPER_MEDIUM,
+                    SttEngine.WHISPER_SMALL -> storedEngine
+                    else -> null
+                }
+            } else {
+                null
+            }
             val rawCohereLang = prefs.getString(KEY_COHERE_LANGUAGE, defaultCohereLanguage()) ?: defaultCohereLanguage()
             val sanitizedCohereLang = if (rawCohereLang in COHERE_SUPPORTED_LANGUAGES) rawCohereLang else defaultCohereLanguage()
+            val rawWhisperLang = prefs.getString(KEY_WHISPER_LANGUAGE, defaultWhisperLanguage()) ?: defaultWhisperLanguage()
+            val sanitizedWhisperLang = if (rawWhisperLang in WHISPER_SUPPORTED_LANGUAGES) rawWhisperLang else defaultWhisperLanguage()
             val cohereTranscriptMode = if (!prefs.getBoolean(KEY_COHERE_VERBATIM_DEFAULT_MIGRATED, false)) {
                 prefs.edit()
                     .putString(KEY_COHERE_TRANSCRIPT_MODE, CohereTranscriptMode.VERBATIM.id)
@@ -1806,6 +2753,9 @@ data class ModelSettings(
                     prefs.getString(KEY_COHERE_TRANSCRIPT_MODE, CohereTranscriptMode.VERBATIM.id)
                 )
             }
+            val cleanupTaggerStyle = CleanupTaggerStyle.fromId(
+                prefs.getString(KEY_CLEANUP_TAGGER_STYLE, CleanupTaggerStyle.PROSE.id)
+            )
             val s1MiniStyling = S1MiniStyling.fromId(
                 prefs.getString(KEY_S1_MINI_STYLING, S1MiniStyling.SEMI_FORMAL.id)
             )
@@ -1827,6 +2777,7 @@ data class ModelSettings(
                 ),
                 gemmaEnabled = gemmaEnabled,
                 selectedLlmModel = selectedLlm,
+                cleanupTaggerStyle = cleanupTaggerStyle,
                 s1MiniStyling = s1MiniStyling,
                 s1MiniStructure = s1MiniStructure,
                 s1MiniContextMode = s1MiniContextMode,
@@ -1877,7 +2828,35 @@ data class ModelSettings(
                 cohereTranscriptMode = cohereTranscriptMode,
                 cohereAutoLanguage = prefs.getBoolean(KEY_COHERE_AUTO_LANGUAGE, true),
                 cohereLanguage = sanitizedCohereLang,
-                parakeetReduxModeEnabled = parakeetReduxEnabled
+                parakeetReduxModeEnabled = parakeetReduxEnabled,
+                sttEngineOverride = sttEngineOverride,
+                parakeetV3Variant = ParakeetV3Variant.fromId(
+                    prefs.getString(KEY_PARAKEET_V3_VARIANT, null)
+                ),
+                fluidSpeechProVariant = FluidSpeechProVariant.fromId(
+                    prefs.getString(KEY_FLUID_SPEECH_PRO_VARIANT, FluidSpeechProVariant.ONNX_INT8.id)
+                ),
+                fluidSpeechProMode = FluidSpeechMode.fromId(
+                    prefs.getString(KEY_FLUID_SPEECH_PRO_MODE, FluidSpeechMode.CLEAN.id)
+                ),
+                whisperLargeV3TurboVariant = WhisperVariant.fromId(
+                    prefs.getString(KEY_WHISPER_LARGE_V3_TURBO_VARIANT, WhisperVariant.ONNX_Q4F16.id),
+                    WhisperModelFamily.LARGE_V3_TURBO
+                ),
+                whisperLargeV3Variant = WhisperVariant.fromId(
+                    prefs.getString(KEY_WHISPER_LARGE_V3_VARIANT, WhisperVariant.ONNX_Q4F16.id),
+                    WhisperModelFamily.LARGE_V3
+                ),
+                whisperMediumVariant = WhisperVariant.fromId(
+                    prefs.getString(KEY_WHISPER_MEDIUM_VARIANT, WhisperVariant.ONNX_Q4F16.id),
+                    WhisperModelFamily.MEDIUM
+                ),
+                whisperSmallVariant = WhisperVariant.fromId(
+                    prefs.getString(KEY_WHISPER_SMALL_VARIANT, WhisperVariant.ONNX_Q4F16.id),
+                    WhisperModelFamily.SMALL
+                ),
+                whisperAutoLanguage = prefs.getBoolean(KEY_WHISPER_AUTO_LANGUAGE, true),
+                whisperLanguage = sanitizedWhisperLang
             )
         }
 
@@ -1900,11 +2879,17 @@ data class ModelSettings(
             } else {
                 defaultCohereLanguage()
             }
+            val validWhisperLang = if (settings.whisperLanguage in WHISPER_SUPPORTED_LANGUAGES) {
+                settings.whisperLanguage
+            } else {
+                defaultWhisperLanguage()
+            }
             val validAutoUnload = sanitizeAutoUnloadMinutes(settings.modelAutoUnloadMinutes)
-            val nemotronActive = settings.nemotronLiveModeEnabled
-            val parakeetActive = !nemotronActive && settings.parakeetUltraModeEnabled
-            val cohereActive = !nemotronActive && !parakeetActive && settings.cohereTranscribeModeEnabled
-            val parakeetReduxActive = !nemotronActive && !parakeetActive && !cohereActive && settings.parakeetReduxModeEnabled
+            val resolvedEngine = settings.activeSttEngine
+            val nemotronActive = resolvedEngine == SttEngine.NEMOTRON_3_5_LIVE
+            val parakeetActive = resolvedEngine == SttEngine.PARAKEET_ULTRA
+            val cohereActive = resolvedEngine == SttEngine.COHERE_TRANSCRIBE_2_NANO
+            val parakeetReduxActive = resolvedEngine == SttEngine.PARAKEET_REDUX
 
             getPreferences(context).edit()
                 .putBoolean(KEY_EAR_ENABLED, settings.earEnabled)
@@ -1912,11 +2897,13 @@ data class ModelSettings(
                 .putString(KEY_SELECTED_PUNCT_MODEL, settings.selectedPunctModel.id)
                 .putBoolean(KEY_GEMMA_ENABLED, settings.gemmaEnabled)
                 .putString(KEY_SELECTED_LLM_MODEL, settings.selectedLlmModel.id)
+                .putString(KEY_CLEANUP_TAGGER_STYLE, settings.cleanupTaggerStyle.id)
                 .putString(KEY_S1_MINI_STYLING, settings.s1MiniStyling.id)
                 .putString(KEY_S1_MINI_STRUCTURE, settings.s1MiniStructure.id)
                 .putString(KEY_S1_MINI_CONTEXT_MODE, settings.s1MiniContextMode.id)
                 .putString(KEY_CLEANUP_1_TONE, settings.cleanup1Tone.id)
                 .putBoolean(KEY_S1_MINI_DEFAULT_MIGRATED, true)
+                .putBoolean(KEY_CLEANUP_TAGGER_V3_1_DEFAULT_MIGRATED, true)
                 .putBoolean(KEY_GEMMA_DISABLE_THINKING, settings.gemmaDisableThinking)
                 .putBoolean(KEY_GEMMA_ADAPTIVE_THINKING, settings.gemmaAdaptiveThinking)
                 .putString(KEY_LOCAL_THINKING_EFFORT, settings.localThinkingEffort.id)
@@ -1959,6 +2946,16 @@ data class ModelSettings(
                 .putBoolean(KEY_COHERE_AUTO_LANGUAGE, settings.cohereAutoLanguage)
                 .putString(KEY_COHERE_LANGUAGE, validCohereLang)
                 .putBoolean(KEY_PARAKEET_REDUX_MODE_ENABLED, parakeetReduxActive)
+                .putString(KEY_ACTIVE_STT_ENGINE, resolvedEngine.id)
+                .putString(KEY_PARAKEET_V3_VARIANT, settings.parakeetV3Variant.id)
+                .putString(KEY_FLUID_SPEECH_PRO_VARIANT, settings.fluidSpeechProVariant.id)
+                .putString(KEY_FLUID_SPEECH_PRO_MODE, settings.fluidSpeechProMode.id)
+                .putString(KEY_WHISPER_LARGE_V3_TURBO_VARIANT, settings.whisperLargeV3TurboVariant.id)
+                .putString(KEY_WHISPER_LARGE_V3_VARIANT, settings.whisperLargeV3Variant.id)
+                .putString(KEY_WHISPER_MEDIUM_VARIANT, settings.whisperMediumVariant.id)
+                .putString(KEY_WHISPER_SMALL_VARIANT, settings.whisperSmallVariant.id)
+                .putBoolean(KEY_WHISPER_AUTO_LANGUAGE, settings.whisperAutoLanguage)
+                .putString(KEY_WHISPER_LANGUAGE, validWhisperLang)
                 .apply()
         }
 
@@ -1992,6 +2989,9 @@ data class ModelSettings(
         val COHERE_SUPPORTED_LANGUAGES: List<String>
             get() = com.voicebubble.openflow.settings.COHERE_SUPPORTED_LANGUAGES
 
+        val WHISPER_SUPPORTED_LANGUAGES: List<String>
+            get() = com.voicebubble.openflow.settings.WHISPER_SUPPORTED_LANGUAGES
+
         fun languageDisplayName(isoCode: String): String {
             val locale = Locale(isoCode)
             val display = locale.getDisplayLanguage(Locale.getDefault())
@@ -2018,13 +3018,20 @@ object DesertAntModelStorage {
         DesertAntModel.EAR to "v0.2.0",
         DesertAntModel.PUNCT to "v1.0.0",
         DesertAntModel.MINILM_V2 to "v1.0.0",
+        DesertAntModel.CLEANUP_TAGGER_V3_1 to "v1.0.0",
         DesertAntModel.S1_MINI to "v1.0.0",
         DesertAntModel.CLEANUP_1 to "v1.0.0",
         DesertAntModel.GEMMA_4_E2B to "v1.0.0",
         DesertAntModel.NEMOTRON_3_5_INT8 to "v1.0.0",
         DesertAntModel.PARAKEET_ULTRA to "v1.0.0",
         DesertAntModel.COHERE_TRANSCRIBE_2_NANO to "v1.0.0",
-        DesertAntModel.PARAKEET_REDUX to "v1.0.0"
+        DesertAntModel.PARAKEET_REDUX to "v1.0.0",
+        DesertAntModel.PARAKEET_V3 to "v1.0.0",
+        DesertAntModel.FLUID_SPEECH_PRO to "v1.0.0",
+        DesertAntModel.WHISPER_LARGE_V3_TURBO to "v1.0.0",
+        DesertAntModel.WHISPER_LARGE_V3 to "v1.0.0",
+        DesertAntModel.WHISPER_MEDIUM to "v1.0.0",
+        DesertAntModel.WHISPER_SMALL to "v1.0.0"
     )
 
     // In-memory cache of (targetDir.absolutePath -> (lastModifiedSum, sizeSum)) for verified model directories
@@ -2228,11 +3235,19 @@ object DesertAntModelStorage {
      * Critically, this does NOT instantiate native `Voz`/`Ear` JNI objects, avoiding
      * `ModelStore`'s 1.2 GB pure-Swift `SoftwareSHA256` memory spike on UI/background threads.
      */
+    private fun diskVerificationArtifacts(model: DesertAntModel): List<ModelFileArtifact>? {
+        if (model == DesertAntModel.CLEANUP_TAGGER_V3_1) {
+            return ModelDownloadManager.CLEANUP_TAGGER_V3_1_EXTRACTED_ARTIFACTS
+        }
+        return ModelDownloadManager.MODEL_SPECS[model]?.second
+    }
+
     fun isModelDownloaded(context: Context, model: DesertAntModel): Boolean {
         val appContext = context.applicationContext
         ensureBundledModelsExtracted(appContext)
         return try {
-            val (revision, artifacts) = ModelDownloadManager.MODEL_SPECS[model] ?: return false
+            val revision = modelRevision(model)
+            val artifacts = diskVerificationArtifacts(model) ?: return false
             val targetDir = File(modelCacheRoot(appContext, model), revision)
             isModelDirectoryComplete(targetDir, artifacts)
         } catch (_: Throwable) {
@@ -2248,7 +3263,8 @@ object DesertAntModelStorage {
         val appContext = context.applicationContext
         ensureBundledModelsExtracted(appContext)
         return try {
-            val (revision, artifacts) = ModelDownloadManager.MODEL_SPECS[model] ?: return false
+            val revision = modelRevision(model)
+            val artifacts = diskVerificationArtifacts(model) ?: return false
             val targetDir = File(modelCacheRoot(appContext, model), revision)
             areAllArtifactsVerified(targetDir, artifacts)
         } catch (_: Throwable) {
@@ -2402,6 +3418,17 @@ object DesertAntModelStorage {
                     isParakeetVariantDownloaded(context, settings.parakeetUltraVariant)
                 DesertAntModel.COHERE_TRANSCRIBE_2_NANO ->
                     isCohereVariantDownloaded(context, settings.cohereTranscribeVariant)
+                DesertAntModel.PARAKEET_V3 ->
+                    isParakeetV3VariantDownloaded(context, settings.parakeetV3Variant)
+                DesertAntModel.FLUID_SPEECH_PRO ->
+                    isFluidSpeechProVariantDownloaded(context, settings.fluidSpeechProVariant)
+                DesertAntModel.WHISPER_LARGE_V3_TURBO,
+                DesertAntModel.WHISPER_LARGE_V3,
+                DesertAntModel.WHISPER_MEDIUM,
+                DesertAntModel.WHISPER_SMALL -> {
+                    val family = WhisperModelFamily.fromDesertAntModel(model)!!
+                    isWhisperVariantDownloaded(context, family, settings.activeWhisperVariant(family))
+                }
                 else ->
                     isModelDownloaded(context, model)
             }
@@ -3091,6 +4118,323 @@ object DesertAntModelStorage {
         return deleteParakeetVariantInDir(root, revisionDir, variant, aotSoc)
     }
 
+    private fun checkArtifactsComplete(
+        context: Context,
+        model: DesertAntModel,
+        artifacts: List<ModelFileArtifact>,
+        requireVerified: Boolean
+    ): Boolean {
+        val appContext = context.applicationContext
+        ensureBundledModelsExtracted(appContext)
+        return try {
+            val targetDir = File(modelCacheRoot(appContext, model), modelRevision(model))
+            if (requireVerified) {
+                areAllArtifactsVerified(targetDir, artifacts)
+            } else {
+                isModelDirectoryComplete(targetDir, artifacts)
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun deleteFilesAndStampsInDir(
+        revisionDir: File,
+        filesToDelete: Collection<String>
+    ): Long {
+        var freedBytes = 0L
+        for (name in filesToDelete.distinct()) {
+            val finalFile = File(revisionDir, name)
+            val partFile = File(revisionDir, "$name.part")
+            for (target in listOf(finalFile, partFile)) {
+                if (target.exists() && target.isFile) {
+                    val len = target.length()
+                    val removed = runCatching {
+                        target.setWritable(true)
+                        target.delete()
+                    }.getOrDefault(false)
+                    if (removed) freedBytes += len
+                }
+            }
+        }
+        val stampFile = File(revisionDir, VERIFIED_STAMP_FILE)
+        if (stampFile.exists() && stampFile.isFile) {
+            runCatching {
+                val prefixes = filesToDelete.map { "$it\t" }
+                val remainingLines = stampFile.readLines().filter { line ->
+                    line.isNotBlank() && prefixes.none { prefix -> line.startsWith(prefix) }
+                }
+                if (remainingLines.isEmpty()) {
+                    stampFile.delete()
+                } else {
+                    stampFile.writeText(remainingLines.joinToString("\n") + "\n")
+                }
+            }
+        }
+        invalidateDirectoryCache(revisionDir)
+        if (freedBytes > 0L) {
+            notifyStorageChanged()
+        }
+        return freedBytes
+    }
+
+    private fun fileDiskBytesInDir(revisionDir: File, relativePaths: List<String>): Long {
+        if (!revisionDir.exists() || !revisionDir.isDirectory) return 0L
+        var bytes = 0L
+        for (name in relativePaths) {
+            val file = File(revisionDir, name)
+            if (file.isFile) bytes += file.length()
+            val part = File(revisionDir, "$name.part")
+            if (part.isFile) bytes += part.length()
+        }
+        return bytes
+    }
+
+    // --- Parakeet V3 ---
+
+    fun isParakeetV3VariantDownloaded(
+        context: Context,
+        variant: ParakeetV3Variant,
+        aotSoc: ParakeetV3AotSoc? = ParakeetV3AotSoc.detectCurrentDevice()
+    ): Boolean = checkArtifactsComplete(
+        context,
+        DesertAntModel.PARAKEET_V3,
+        ModelDownloadManager.artifactsForParakeetV3(variant, aotSoc),
+        requireVerified = false
+    )
+
+    fun isParakeetV3VariantVerified(
+        context: Context,
+        variant: ParakeetV3Variant,
+        aotSoc: ParakeetV3AotSoc? = ParakeetV3AotSoc.detectCurrentDevice()
+    ): Boolean = checkArtifactsComplete(
+        context,
+        DesertAntModel.PARAKEET_V3,
+        ModelDownloadManager.artifactsForParakeetV3(variant, aotSoc),
+        requireVerified = true
+    )
+
+    fun downloadedParakeetV3Variants(
+        context: Context,
+        aotSoc: ParakeetV3AotSoc? = ParakeetV3AotSoc.detectCurrentDevice()
+    ): Set<ParakeetV3Variant> {
+        return ParakeetV3Variant.entries.filterTo(LinkedHashSet()) { v ->
+            isParakeetV3VariantDownloaded(context, v, aotSoc)
+        }
+    }
+
+    internal fun parakeetV3VariantOwnFiles(
+        variant: ParakeetV3Variant,
+        aotSoc: ParakeetV3AotSoc?
+    ): List<String> = when (variant) {
+        ParakeetV3Variant.LITERT_NPU -> listOf(aotSoc?.fileName ?: "parakeet_tdt_0.6b_v3_5s_i8_stateful.tflite")
+        ParakeetV3Variant.LITERT_INT8 -> listOf("parakeet_tdt_0.6b_v3_5s_i8_stateful.tflite")
+        ParakeetV3Variant.ONNX_INT8 -> listOf(
+            "nemo128.onnx",
+            "encoder-model.int8.onnx",
+            "decoder_joint-model.int8.onnx",
+            "vocab.txt"
+        )
+    }
+
+    fun cachedOrPartialParakeetV3Variants(
+        context: Context,
+        aotSoc: ParakeetV3AotSoc? = ParakeetV3AotSoc.detectCurrentDevice()
+    ): Set<ParakeetV3Variant> {
+        val revisionDir = modelRevisionDir(context, DesertAntModel.PARAKEET_V3)
+        return ParakeetV3Variant.entries.filterTo(LinkedHashSet()) { v ->
+            fileDiskBytesInDir(revisionDir, parakeetV3VariantOwnFiles(v, aotSoc)) > 0L
+        }
+    }
+
+    fun parakeetV3VariantDiskBytes(
+        context: Context,
+        variant: ParakeetV3Variant,
+        aotSoc: ParakeetV3AotSoc? = ParakeetV3AotSoc.detectCurrentDevice()
+    ): Long = fileDiskBytesInDir(
+        modelRevisionDir(context, DesertAntModel.PARAKEET_V3),
+        parakeetV3VariantOwnFiles(variant, aotSoc)
+    )
+
+    fun deleteParakeetV3VariantCache(
+        context: Context,
+        variant: ParakeetV3Variant,
+        aotSoc: ParakeetV3AotSoc? = ParakeetV3AotSoc.detectCurrentDevice()
+    ): Long {
+        val root = modelCacheRoot(context, DesertAntModel.PARAKEET_V3)
+        val revisionDir = modelRevisionDir(context, DesertAntModel.PARAKEET_V3)
+        val ownFiles = parakeetV3VariantOwnFiles(variant, aotSoc)
+        val remaining = cachedOrPartialParakeetV3Variants(context, aotSoc).filterNot { other ->
+            other == variant || (aotSoc == null && parakeetV3VariantOwnFiles(other, null) == ownFiles)
+        }
+        if (remaining.isEmpty()) {
+            val total = computeDirectoryBytes(root)
+            return if (deleteModelDirectoryTree(root)) total else 0L
+        }
+        val toDelete = ownFiles.toMutableList()
+        if (variant != ParakeetV3Variant.ONNX_INT8 &&
+            remaining.none { it != ParakeetV3Variant.ONNX_INT8 }
+        ) {
+            toDelete.add("tokenizer.json")
+        }
+        return deleteFilesAndStampsInDir(revisionDir, toDelete)
+    }
+
+    // --- Fluid Speech Pro ---
+
+    fun isFluidSpeechProVariantDownloaded(
+        context: Context,
+        variant: FluidSpeechProVariant
+    ): Boolean = checkArtifactsComplete(
+        context,
+        DesertAntModel.FLUID_SPEECH_PRO,
+        ModelDownloadManager.artifactsForFluidSpeechPro(variant),
+        requireVerified = false
+    )
+
+    fun isFluidSpeechProVariantVerified(
+        context: Context,
+        variant: FluidSpeechProVariant
+    ): Boolean = checkArtifactsComplete(
+        context,
+        DesertAntModel.FLUID_SPEECH_PRO,
+        ModelDownloadManager.artifactsForFluidSpeechPro(variant),
+        requireVerified = true
+    )
+
+    fun downloadedFluidSpeechProVariants(context: Context): Set<FluidSpeechProVariant> {
+        return FluidSpeechProVariant.entries.filterTo(LinkedHashSet()) { v ->
+            isFluidSpeechProVariantDownloaded(context, v)
+        }
+    }
+
+    internal fun fluidSpeechProVariantOwnFiles(variant: FluidSpeechProVariant): List<String> = when (variant) {
+        FluidSpeechProVariant.ONNX_INT8 -> listOf(
+            "encoder-model.int8.onnx",
+            "encoder-model.int8.onnx.data",
+            "encoder-model.clean.int8.onnx",
+            "decoder_joint-model.int8.onnx",
+            "decoder_joint-model.int8.onnx.data",
+            "decoder_joint-model.clean.int8.onnx"
+        )
+        FluidSpeechProVariant.ONNX_FP32 -> listOf(
+            "encoder-model.onnx",
+            "encoder-model.onnx.data",
+            "encoder-model.clean.onnx",
+            "decoder_joint-model.onnx",
+            "decoder_joint-model.onnx.data",
+            "decoder_joint-model.clean.onnx"
+        )
+    }
+
+    fun cachedOrPartialFluidSpeechProVariants(context: Context): Set<FluidSpeechProVariant> {
+        val revisionDir = modelRevisionDir(context, DesertAntModel.FLUID_SPEECH_PRO)
+        return FluidSpeechProVariant.entries.filterTo(LinkedHashSet()) { v ->
+            fileDiskBytesInDir(revisionDir, fluidSpeechProVariantOwnFiles(v)) > 0L
+        }
+    }
+
+    fun fluidSpeechProVariantDiskBytes(
+        context: Context,
+        variant: FluidSpeechProVariant
+    ): Long = fileDiskBytesInDir(
+        modelRevisionDir(context, DesertAntModel.FLUID_SPEECH_PRO),
+        fluidSpeechProVariantOwnFiles(variant)
+    )
+
+    fun deleteFluidSpeechProVariantCache(
+        context: Context,
+        variant: FluidSpeechProVariant
+    ): Long {
+        val root = modelCacheRoot(context, DesertAntModel.FLUID_SPEECH_PRO)
+        val revisionDir = modelRevisionDir(context, DesertAntModel.FLUID_SPEECH_PRO)
+        val remaining = cachedOrPartialFluidSpeechProVariants(context).filterNot { it == variant }
+        if (remaining.isEmpty()) {
+            val total = computeDirectoryBytes(root)
+            return if (deleteModelDirectoryTree(root)) total else 0L
+        }
+        return deleteFilesAndStampsInDir(revisionDir, fluidSpeechProVariantOwnFiles(variant))
+    }
+
+    // --- Whisper (Turbo, Large V3, Medium, Small) ---
+
+    fun isWhisperVariantDownloaded(
+        context: Context,
+        family: WhisperModelFamily,
+        variant: WhisperVariant
+    ): Boolean = checkArtifactsComplete(
+        context,
+        family.desertAntModel,
+        ModelDownloadManager.artifactsForWhisper(family, variant),
+        requireVerified = false
+    )
+
+    fun isWhisperVariantVerified(
+        context: Context,
+        family: WhisperModelFamily,
+        variant: WhisperVariant
+    ): Boolean = checkArtifactsComplete(
+        context,
+        family.desertAntModel,
+        ModelDownloadManager.artifactsForWhisper(family, variant),
+        requireVerified = true
+    )
+
+    fun downloadedWhisperVariants(
+        context: Context,
+        family: WhisperModelFamily
+    ): Set<WhisperVariant> {
+        return family.supportedVariants().filterTo(LinkedHashSet()) { v ->
+            isWhisperVariantDownloaded(context, family, v)
+        }
+    }
+
+    internal fun whisperVariantOwnFiles(
+        family: WhisperModelFamily,
+        variant: WhisperVariant
+    ): List<String> = when (variant) {
+        WhisperVariant.ONNX_Q4F16 -> listOf("encoder_model_q4f16.onnx", "decoder_model_merged_q4f16.onnx")
+        WhisperVariant.ONNX_INT8 -> listOf("encoder_model_int8.onnx", "decoder_model_merged_int8.onnx")
+        WhisperVariant.ONNX_FP16 -> listOf("encoder_model_fp16.onnx", "decoder_model_merged_fp16.onnx")
+        WhisperVariant.LITERT_I4 -> listOf("${family.liteRtPrefix}_i4.tflite")
+        WhisperVariant.LITERT_I8 -> listOf("${family.liteRtPrefix}_i8.tflite")
+    }
+
+    fun cachedOrPartialWhisperVariants(
+        context: Context,
+        family: WhisperModelFamily
+    ): Set<WhisperVariant> {
+        val revisionDir = modelRevisionDir(context, family.desertAntModel)
+        return family.supportedVariants().filterTo(LinkedHashSet()) { v ->
+            fileDiskBytesInDir(revisionDir, whisperVariantOwnFiles(family, v)) > 0L
+        }
+    }
+
+    fun whisperVariantDiskBytes(
+        context: Context,
+        family: WhisperModelFamily,
+        variant: WhisperVariant
+    ): Long = fileDiskBytesInDir(
+        modelRevisionDir(context, family.desertAntModel),
+        whisperVariantOwnFiles(family, variant)
+    )
+
+    fun deleteWhisperVariantCache(
+        context: Context,
+        family: WhisperModelFamily,
+        variant: WhisperVariant
+    ): Long {
+        val model = family.desertAntModel
+        val root = modelCacheRoot(context, model)
+        val revisionDir = modelRevisionDir(context, model)
+        val remaining = cachedOrPartialWhisperVariants(context, family).filterNot { it == variant }
+        if (remaining.isEmpty()) {
+            val total = computeDirectoryBytes(root)
+            return if (deleteModelDirectoryTree(root)) total else 0L
+        }
+        return deleteFilesAndStampsInDir(revisionDir, whisperVariantOwnFiles(family, variant))
+    }
+
     fun deleteAllInactiveModels(context: Context, settings: ModelSettings): Int {
         var deletedCount = 0
         for (model in DesertAntModel.entries) {
@@ -3101,14 +4445,15 @@ object DesertAntModelStorage {
                 }
             }
         }
-        if (settings.nemotronLiveModeEnabled) {
+        val activeEngine = settings.activeSttEngine
+        if (activeEngine == SttEngine.NEMOTRON_3_5_LIVE) {
             for (chunk in cachedOrPartialNemotronChunks(context)) {
                 if (settings.canDeleteNemotronChunk(chunk) && deleteNemotronChunkCache(context, chunk) > 0L) {
                     deletedCount++
                 }
             }
         }
-        if (settings.parakeetUltraModeEnabled) {
+        if (activeEngine == SttEngine.PARAKEET_ULTRA) {
             val aotSoc = ParakeetUltraAotSoc.detectCurrentDevice()
             for (variant in cachedOrPartialParakeetVariants(context, aotSoc)) {
                 if (settings.canDeleteParakeetVariant(variant, aotSoc) &&
@@ -3118,10 +4463,39 @@ object DesertAntModelStorage {
                 }
             }
         }
-        if (settings.cohereTranscribeModeEnabled) {
+        if (activeEngine == SttEngine.COHERE_TRANSCRIBE_2_NANO) {
             for (variant in cachedOrPartialCohereVariants(context)) {
                 if (settings.canDeleteCohereVariant(variant) &&
                     deleteCohereVariantCache(context, variant) > 0L
+                ) {
+                    deletedCount++
+                }
+            }
+        }
+        if (activeEngine == SttEngine.PARAKEET_V3) {
+            val aotSoc = ParakeetV3AotSoc.detectCurrentDevice()
+            for (variant in cachedOrPartialParakeetV3Variants(context, aotSoc)) {
+                if (settings.canDeleteParakeetV3Variant(variant, aotSoc) &&
+                    deleteParakeetV3VariantCache(context, variant, aotSoc) > 0L
+                ) {
+                    deletedCount++
+                }
+            }
+        }
+        if (activeEngine == SttEngine.FLUID_SPEECH_PRO) {
+            for (variant in cachedOrPartialFluidSpeechProVariants(context)) {
+                if (settings.canDeleteFluidSpeechProVariant(variant) &&
+                    deleteFluidSpeechProVariantCache(context, variant) > 0L
+                ) {
+                    deletedCount++
+                }
+            }
+        }
+        val whisperFamily = activeEngine.whisperFamily
+        if (whisperFamily != null) {
+            for (variant in cachedOrPartialWhisperVariants(context, whisperFamily)) {
+                if (settings.canDeleteWhisperVariant(whisperFamily, variant) &&
+                    deleteWhisperVariantCache(context, whisperFamily, variant) > 0L
                 ) {
                     deletedCount++
                 }

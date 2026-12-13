@@ -31,8 +31,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.voicebubble.openflow.settings.CohereTranscribeVariant
 import com.voicebubble.openflow.settings.DictationChunkSettings
+import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.NemotronChunkSize
 import com.voicebubble.openflow.settings.ParakeetUltraVariant
+import com.voicebubble.openflow.settings.SttEngine
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -50,7 +52,9 @@ fun DictationChunkingSettingsSection(
     parakeetUltraVariant: ParakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU,
     isCohereTranscribeMode: Boolean = false,
     cohereTranscribeVariant: CohereTranscribeVariant = CohereTranscribeVariant.ONNX_INT8,
-    isParakeetReduxMode: Boolean = false
+    isParakeetReduxMode: Boolean = false,
+    activeSttEngine: SttEngine = SttEngine.VOZ_EAR,
+    modelSettings: ModelSettings? = null
 ) {
     val context = LocalContext.current
     var settings by remember { mutableStateOf(DictationChunkSettings.load(context)) }
@@ -82,52 +86,28 @@ fun DictationChunkingSettingsSection(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
-                if (isNemotronLiveMode) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = "Nemotron · ${nemotronChunkSize.shortLabel}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
+                val badgeLabel: String? = when {
+                    isNemotronLiveMode -> "Nemotron · ${nemotronChunkSize.shortLabel}"
+                    isParakeetUltraMode -> "Parakeet · ${parakeetUltraVariant.shortLabel}"
+                    isCohereTranscribeMode -> "Cohere · ${cohereTranscribeVariant.shortLabel}"
+                    isParakeetReduxMode -> "Redux · 199 MB"
+                    activeSttEngine == SttEngine.PARAKEET_V3 ->
+                        "Parakeet V3 · ${(modelSettings?.parakeetV3Variant?.shortLabel ?: "LRT I8")}"
+                    activeSttEngine == SttEngine.FLUID_SPEECH_PRO ->
+                        "Fluid · ${(modelSettings?.fluidSpeechProVariant?.shortLabel ?: "INT8")}"
+                    activeSttEngine.whisperFamily != null -> {
+                        val wf = activeSttEngine.whisperFamily!!
+                        "${wf.shortLabel} · ${(modelSettings?.activeWhisperVariant(wf)?.shortLabel ?: "Q4F16")}"
                     }
-                } else if (isParakeetUltraMode) {
+                    else -> null
+                }
+                if (badgeLabel != null) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.primaryContainer
                     ) {
                         Text(
-                            text = "Parakeet · ${parakeetUltraVariant.shortLabel}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                } else if (isCohereTranscribeMode) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = "Cohere · ${cohereTranscribeVariant.shortLabel}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                } else if (isParakeetReduxMode) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = "Redux · 199 MB",
+                            text = badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,

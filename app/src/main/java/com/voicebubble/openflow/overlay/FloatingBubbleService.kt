@@ -75,6 +75,7 @@ import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.DictationChunkSettings
 import com.voicebubble.openflow.settings.ModelSettings
+import com.voicebubble.openflow.settings.SttEngine
 import com.voicebubble.openflow.ui.theme.OpenFlowTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -772,6 +773,64 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
 
     private var initPipelineJob: Job? = null
 
+    private fun checkActiveSttDownloaded(activeSettings: ModelSettings): Pair<Boolean, String> {
+        return when (val engine = activeSettings.activeSttEngine) {
+            SttEngine.NEMOTRON_3_5_LIVE ->
+                DesertAntModelStorage.isNemotronChunkDownloaded(this, activeSettings.nemotronChunkSize) to
+                    "Please download Nemotron 3.5 (${activeSettings.nemotronChunkSize.shortLabel}) in OpenFlow Settings first."
+            SttEngine.PARAKEET_ULTRA ->
+                DesertAntModelStorage.isParakeetVariantDownloaded(this, activeSettings.parakeetUltraVariant) to
+                    "Please download Parakeet Ultra (${activeSettings.parakeetUltraVariant.shortLabel}) in OpenFlow Settings first."
+            SttEngine.COHERE_TRANSCRIBE_2_NANO ->
+                DesertAntModelStorage.isCohereVariantDownloaded(this, activeSettings.cohereTranscribeVariant) to
+                    "Please download Cohere Transcribe 2 Nano (${activeSettings.cohereTranscribeVariant.shortLabel}) in OpenFlow Settings first."
+            SttEngine.PARAKEET_REDUX ->
+                DesertAntModelStorage.isModelDownloaded(this, DesertAntModel.PARAKEET_REDUX) to
+                    "Please download Parakeet Redux in OpenFlow Settings first."
+            SttEngine.PARAKEET_V3 ->
+                DesertAntModelStorage.isParakeetV3VariantDownloaded(this, activeSettings.parakeetV3Variant) to
+                    "Please download Parakeet V3 (${activeSettings.parakeetV3Variant.shortLabel}) in OpenFlow Settings first."
+            SttEngine.FLUID_SPEECH_PRO ->
+                DesertAntModelStorage.isFluidSpeechProVariantDownloaded(this, activeSettings.fluidSpeechProVariant) to
+                    "Please download Fluid Speech Pro (${activeSettings.fluidSpeechProVariant.shortLabel}) in OpenFlow Settings first."
+            SttEngine.WHISPER_LARGE_V3_TURBO,
+            SttEngine.WHISPER_LARGE_V3,
+            SttEngine.WHISPER_MEDIUM,
+            SttEngine.WHISPER_SMALL -> {
+                val wf = engine.whisperFamily!!
+                val variant = activeSettings.activeWhisperVariant(wf)
+                DesertAntModelStorage.isWhisperVariantDownloaded(this, wf, variant) to
+                    "Please download ${wf.title} (${variant.shortLabel}) in OpenFlow Settings first."
+            }
+            SttEngine.VOZ_EAR -> {
+                val ok = activeSettings.isRemoteVozActive ||
+                    DesertAntModelStorage.isModelDownloaded(this, DesertAntModel.VOZ)
+                val msg = if (activeSettings.remoteVozEnabled && !activeSettings.isRemoteVozConfigured) {
+                    "Please finish configuring the Remote Voz endpoint in OpenFlow."
+                } else {
+                    "Please download the Voz speech model in OpenFlow first."
+                }
+                ok to msg
+            }
+        }
+    }
+
+    private fun loadingLabelForSttEngine(activeSnap: ModelSettings): String {
+        return when (val engine = activeSnap.activeSttEngine) {
+            SttEngine.NEMOTRON_3_5_LIVE -> "Loading Nemotron"
+            SttEngine.PARAKEET_ULTRA -> "Loading Parakeet"
+            SttEngine.COHERE_TRANSCRIBE_2_NANO -> "Loading Transcribe 2"
+            SttEngine.PARAKEET_REDUX -> "Loading Redux"
+            SttEngine.PARAKEET_V3 -> "Loading Parakeet V3"
+            SttEngine.FLUID_SPEECH_PRO -> "Loading Fluid Speech"
+            SttEngine.WHISPER_LARGE_V3_TURBO,
+            SttEngine.WHISPER_LARGE_V3,
+            SttEngine.WHISPER_MEDIUM,
+            SttEngine.WHISPER_SMALL -> "Loading ${engine.whisperFamily!!.shortLabel}"
+            SttEngine.VOZ_EAR -> "Loading Voz"
+        }
+    }
+
     /**
      * Keeps all speech and LLM models unloaded at 0 MB in RAM on service startup for maximum
      * background battery efficiency. Models are loaded lazily on demand when the bubble is tapped.
@@ -785,80 +844,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                 val activeSettings = ModelSettings.load(this@FloatingBubbleService)
                 showLiveTranscriptInBubbleFlow.value =
                     activeSettings.nemotronLiveModeEnabled && activeSettings.nemotronLivePreviewInBubble
-                if (activeSettings.nemotronLiveModeEnabled) {
-                    val nemotronDownloaded = DesertAntModelStorage.isNemotronChunkDownloaded(
-                        this@FloatingBubbleService,
-                        activeSettings.nemotronChunkSize
-                    )
-                    if (!nemotronDownloaded) {
-                        withContext(Dispatchers.Main) {
-                            android.widget.Toast.makeText(
-                                this@FloatingBubbleService,
-                                "Please download Nemotron 3.5 (${activeSettings.nemotronChunkSize.shortLabel}) in OpenFlow Settings first.",
-                                android.widget.Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    }
-                    return@launch
-                }
-                if (activeSettings.parakeetUltraModeEnabled) {
-                    val parakeetDownloaded = DesertAntModelStorage.isParakeetVariantDownloaded(
-                        this@FloatingBubbleService,
-                        activeSettings.parakeetUltraVariant
-                    )
-                    if (!parakeetDownloaded) {
-                        withContext(Dispatchers.Main) {
-                            android.widget.Toast.makeText(
-                                this@FloatingBubbleService,
-                                "Please download Parakeet Ultra (${activeSettings.parakeetUltraVariant.shortLabel}) in OpenFlow Settings first.",
-                                android.widget.Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    }
-                    return@launch
-                }
-                if (activeSettings.cohereTranscribeModeEnabled) {
-                    val cohereDownloaded = DesertAntModelStorage.isCohereVariantDownloaded(
-                        this@FloatingBubbleService,
-                        activeSettings.cohereTranscribeVariant
-                    )
-                    if (!cohereDownloaded) {
-                        withContext(Dispatchers.Main) {
-                            android.widget.Toast.makeText(
-                                this@FloatingBubbleService,
-                                "Please download Cohere Transcribe 2 Nano (${activeSettings.cohereTranscribeVariant.shortLabel}) in OpenFlow Settings first.",
-                                android.widget.Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    }
-                    return@launch
-                }
-                if (activeSettings.parakeetReduxModeEnabled) {
-                    val reduxDownloaded = DesertAntModelStorage.isModelDownloaded(
-                        this@FloatingBubbleService,
-                        DesertAntModel.PARAKEET_REDUX
-                    )
-                    if (!reduxDownloaded) {
-                        withContext(Dispatchers.Main) {
-                            android.widget.Toast.makeText(
-                                this@FloatingBubbleService,
-                                "Please download Parakeet Redux in OpenFlow Settings first.",
-                                android.widget.Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    }
-                    return@launch
-                }
-                val vozDownloaded = DesertAntModelStorage.isModelDownloaded(
-                    this@FloatingBubbleService,
-                    DesertAntModel.VOZ
-                )
-                if (!activeSettings.isRemoteVozActive && !vozDownloaded) {
-                    val promptMsg = if (activeSettings.remoteVozEnabled && !activeSettings.isRemoteVozConfigured) {
-                        "Please finish configuring the Remote Voz endpoint in OpenFlow."
-                    } else {
-                        "Please download the Voz speech model in OpenFlow first."
-                    }
+                val (downloaded, promptMsg) = checkActiveSttDownloaded(activeSettings)
+                if (!downloaded) {
                     withContext(Dispatchers.Main) {
                         android.widget.Toast.makeText(
                             this@FloatingBubbleService,
@@ -1230,12 +1217,11 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                     null
                                 }
                                 serviceScope.launch {
-                                    if (activeModelSettings.parakeetUltraModeEnabled) {
-                                        val isDownloaded = withContext(Dispatchers.IO) {
-                                            DesertAntModelStorage.isParakeetVariantDownloaded(
-                                                this@FloatingBubbleService,
-                                                activeModelSettings.parakeetUltraVariant
-                                            )
+                                    if (activeModelSettings.activeSttEngine != SttEngine.VOZ_EAR &&
+                                        activeModelSettings.activeSttEngine != SttEngine.NEMOTRON_3_5_LIVE
+                                    ) {
+                                        val (isDownloaded, promptMsg) = withContext(Dispatchers.IO) {
+                                            checkActiveSttDownloaded(activeModelSettings)
                                         }
                                         if (!isDownloaded) {
                                             if (recordingCycleId.get() == cycleId) {
@@ -1252,63 +1238,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                             withContext(Dispatchers.Main) {
                                                 android.widget.Toast.makeText(
                                                     this@FloatingBubbleService,
-                                                    "Please download Parakeet Ultra (${activeModelSettings.parakeetUltraVariant.shortLabel}) in OpenFlow Settings first.",
-                                                    android.widget.Toast.LENGTH_LONG
-                                                ).show()
-                                            }
-                                            return@launch
-                                        }
-                                    } else if (activeModelSettings.cohereTranscribeModeEnabled) {
-                                        val isDownloaded = withContext(Dispatchers.IO) {
-                                            DesertAntModelStorage.isCohereVariantDownloaded(
-                                                this@FloatingBubbleService,
-                                                activeModelSettings.cohereTranscribeVariant
-                                            )
-                                        }
-                                        if (!isDownloaded) {
-                                            if (recordingCycleId.get() == cycleId) {
-                                                smartPipeline.onRecordingStopped()
-                                                session?.cancel()
-                                                if (streamingSession === session) streamingSession = null
-                                                processingProgress.value = ""
-                                                processingProgressState.value = ProcessingProgress.EMPTY
-                                                bubbleState.value = OverlayBubbleState.IDLE
-                                                releaseDictationWakeLock()
-                                                syncBubbleVisibility()
-                                                syncScreenKeepAwakeState()
-                                            }
-                                            withContext(Dispatchers.Main) {
-                                                android.widget.Toast.makeText(
-                                                    this@FloatingBubbleService,
-                                                    "Please download Cohere Transcribe 2 Nano (${activeModelSettings.cohereTranscribeVariant.shortLabel}) in OpenFlow Settings first.",
-                                                    android.widget.Toast.LENGTH_LONG
-                                                ).show()
-                                            }
-                                            return@launch
-                                        }
-                                    } else if (activeModelSettings.parakeetReduxModeEnabled) {
-                                        val isDownloaded = withContext(Dispatchers.IO) {
-                                            DesertAntModelStorage.isModelDownloaded(
-                                                this@FloatingBubbleService,
-                                                DesertAntModel.PARAKEET_REDUX
-                                            )
-                                        }
-                                        if (!isDownloaded) {
-                                            if (recordingCycleId.get() == cycleId) {
-                                                smartPipeline.onRecordingStopped()
-                                                session?.cancel()
-                                                if (streamingSession === session) streamingSession = null
-                                                processingProgress.value = ""
-                                                processingProgressState.value = ProcessingProgress.EMPTY
-                                                bubbleState.value = OverlayBubbleState.IDLE
-                                                releaseDictationWakeLock()
-                                                syncBubbleVisibility()
-                                                syncScreenKeepAwakeState()
-                                            }
-                                            withContext(Dispatchers.Main) {
-                                                android.widget.Toast.makeText(
-                                                    this@FloatingBubbleService,
-                                                    "Please download Parakeet Redux in OpenFlow Settings first.",
+                                                    promptMsg,
                                                     android.widget.Toast.LENGTH_LONG
                                                 ).show()
                                             }
@@ -1397,25 +1327,14 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                 }
                             } else {
                                 val activeSnap = smartPipeline.currentSettings()
-                                val sttReady = when {
-                                    activeSnap.parakeetUltraModeEnabled -> smartPipeline.isParakeetUltraReady
-                                    activeSnap.cohereTranscribeModeEnabled -> smartPipeline.isCohereTranscribeReady
-                                    activeSnap.parakeetReduxModeEnabled -> smartPipeline.isParakeetReduxReady
-                                    else -> activeSnap.isRemoteVozActive || smartPipeline.isVozReady
-                                }
-                                if (sttReady) {
+                                if (smartPipeline.isActiveBatchSttReady) {
                                     processingProgress.value = "Transcribing"
                                     processingProgressState.value = ProcessingProgress(
                                         label = "Transcribing",
                                         stage = ProcessingStageKind.TRANSCRIBING
                                     )
                                 } else {
-                                    val loadLabel = when {
-                                        activeSnap.parakeetUltraModeEnabled -> "Loading Parakeet"
-                                        activeSnap.cohereTranscribeModeEnabled -> "Loading Transcribe 2"
-                                        activeSnap.parakeetReduxModeEnabled -> "Loading Redux"
-                                        else -> "Loading Voz"
-                                    }
+                                    val loadLabel = loadingLabelForSttEngine(activeSnap)
                                     processingProgress.value = loadLabel
                                     processingProgressState.value = ProcessingProgress(
                                         label = loadLabel,
@@ -1685,25 +1604,14 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
             try {
                 if (processingProgress.value.isEmpty() && processingProgressState.value.label.isEmpty()) {
                     val activeSnap = smartPipeline.currentSettings()
-                    val sttReady = when {
-                        activeSnap.parakeetUltraModeEnabled -> smartPipeline.isParakeetUltraReady
-                        activeSnap.cohereTranscribeModeEnabled -> smartPipeline.isCohereTranscribeReady
-                        activeSnap.parakeetReduxModeEnabled -> smartPipeline.isParakeetReduxReady
-                        else -> activeSnap.isRemoteVozActive || smartPipeline.isVozReady
-                    }
-                    if (sttReady) {
+                    if (smartPipeline.isActiveBatchSttReady) {
                         processingProgress.value = "Transcribing"
                         processingProgressState.value = ProcessingProgress(
                             label = "Transcribing",
                             stage = ProcessingStageKind.TRANSCRIBING
                         )
                     } else {
-                        val loadLabel = when {
-                            activeSnap.parakeetUltraModeEnabled -> "Loading Parakeet"
-                            activeSnap.cohereTranscribeModeEnabled -> "Loading Transcribe 2"
-                            activeSnap.parakeetReduxModeEnabled -> "Loading Redux"
-                            else -> "Loading Voz"
-                        }
+                        val loadLabel = loadingLabelForSttEngine(activeSnap)
                         processingProgress.value = loadLabel
                         processingProgressState.value = ProcessingProgress(
                             label = loadLabel,
@@ -1768,14 +1676,27 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                 }
 
                 val modelId = buildString {
-                    when {
-                        activeModelSettings.parakeetUltraModeEnabled ->
+                    when (val engine = activeModelSettings.activeSttEngine) {
+                        SttEngine.PARAKEET_ULTRA ->
                             append("parakeet-ultra-${activeModelSettings.parakeetUltraVariant.id}")
-                        activeModelSettings.cohereTranscribeModeEnabled ->
+                        SttEngine.COHERE_TRANSCRIBE_2_NANO ->
                             append("Cohere Transcribe 2 Nano (${activeModelSettings.cohereTranscribeVariant.shortLabel})")
-                        activeModelSettings.parakeetReduxModeEnabled ->
+                        SttEngine.PARAKEET_REDUX ->
                             append("parakeet-redux-w2a8")
-                        else ->
+                        SttEngine.PARAKEET_V3 ->
+                            append("parakeet-v3-${activeModelSettings.parakeetV3Variant.id}")
+                        SttEngine.FLUID_SPEECH_PRO ->
+                            append("fluid-speech-pro-${activeModelSettings.fluidSpeechProVariant.id}-${activeModelSettings.fluidSpeechProMode.id}")
+                        SttEngine.WHISPER_LARGE_V3_TURBO,
+                        SttEngine.WHISPER_LARGE_V3,
+                        SttEngine.WHISPER_MEDIUM,
+                        SttEngine.WHISPER_SMALL -> {
+                            val wf = engine.whisperFamily!!
+                            append("${wf.desertAntModel.id}-${activeModelSettings.activeWhisperVariant(wf).id}")
+                        }
+                        SttEngine.NEMOTRON_3_5_LIVE ->
+                            append("nemotron-3.5-${activeModelSettings.nemotronChunkSize.id}")
+                        SttEngine.VOZ_EAR ->
                             append("desert-ant-voz-4.0.0")
                     }
                     if (activeModelSettings.isPunctEffectivelyActive) {

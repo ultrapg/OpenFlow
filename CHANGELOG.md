@@ -2,6 +2,23 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.43.0] - 2026-12-13
+
+### Added
+- **Anomaly `CleanupTagger V3.1` (`anomalyco/hex`, MIT) as Default Local AI Model (`CleanupTaggerV3Processor`, `ModelSettings`, `ModelDownloadManager`, `SmartPipeline`):**
+  - Added **CleanupTagger V3.1 by Anomaly** (`26 MB` zip / `cleanup_tagger_v3.int8.onnx` + `tokenizer.json` + `runtime.json`, SHA-256 verified) as the default `selectedLlmModel` when Local AI is enabled, while keeping **AI Formatting Off by default** (`gemmaEnabled = false`) on fresh installs.
+  - Implemented pure-Kotlin ONNX Runtime schema-v3 sequence tagging (`CleanupTaggerStyle.PROSE` / `CASUAL`, lossless atomization, 15-state action CRF, posterior-gated 11-state BIO ITN CRF, bilinear punctuation-pair readout, `ProtectedTerms` safety vetoes, and deterministic ITN).
+- **6 New On-Device Speech Recognition Engines (`ParakeetV3LiteRtRecognizer`, `WhisperOnnxRecognizer`, `WhisperLiteRtRecognizer`, `AudioMelFrontend`, `WhisperTokenizer`, `ParakeetUltraOnnxRecognizer`, `SmartPipeline`):**
+  - **Parakeet V3** (`nvidia/parakeet-tdt-0.6b-v3`, CC-BY-4.0): 25 European languages with built-in punctuation across **LiteRT NPU** (AOT binaries for 21 Snapdragon / Dimensity / Tensor SoCs), **LiteRT INT8** (`~587 MB`), and **ONNX INT8** (`~640 MB`).
+  - **Fluid Speech Pro by FluidVoice** (`FluidVoice-Labs/fluid-speech-pro-onnx`, CC-BY-4.0): 25 European languages with built-in punctuation, instant **`Clean` | `Verbatim`** toggle sharing external `.data` weights, and **`INT8`** (`~765 MB`) / **`FP32`** (`~2.49 GB`) quantizations.
+  - **Whisper Family (`Large V3 Turbo`, `Large V3`, `Medium`, `Small`, MIT):** 99 languages with optional Auto language detection and built-in punctuation; ONNX (`Q4F16`, `INT8`, `FP16`) across all 4 families and LiteRT (`LRT I4`, `LRT I8`) on `Medium`, `Large V3`, and `Large V3 Turbo`.
+- **Unit Test Coverage:** Added `CleanupTaggerV3Test` and `NewSttModelsTest` covering the new STT/LLM catalogs, SHA-256 manifests, CRF/veto/ITN logic, Whisper/NeMo mel frontends, and BPE tokenizer decoding, and updated existing suite defaults for `CLEANUP_TAGGER_V3_1`.
+
+### Changed
+- **Grouped Material 3 Model Pickers & Universal Hardware Acceleration (`SpeechRecognitionSettingsSection`, `NpuHardwareManager`):**
+  - Replaced plain engine & LLM dropdowns with grouped Material 3 bottom-sheet pickers (`SttEnginePickerSheet`: `Recommended`, `Whisper · 99 langs`, `Other Engines`; `LocalAiModelPickerSheet`) with concise descriptions and zero automatic downloads on selection.
+  - Unified ONNX Runtime session configuration (`NpuHardwareManager.createAcceleratedOnnxSession`) and LiteRT NPU environment initialization (`createLiteRtNpuEnvironment`) and enabled the **Acceleration** selector (`Auto / NPU / GPU / CPU`) across all **11 STT engines** and Local AI models.
+
 ## [2.42.0] - 2026-12-13
 
 ### Fixed

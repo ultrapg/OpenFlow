@@ -61,7 +61,7 @@ class S1MiniLlmTest {
 
         assertEquals(model, choice.desertAntModel)
         assertEquals("S1-mini_int8.litertlm", choice.modelFileName)
-        assertEquals("DEFAULT", choice.badgeLabel)
+        assertEquals("ENGLISH", choice.badgeLabel)
         assertEquals("0.64 GB", choice.speedAndRamSummary)
         assertTrue(choice.description.contains("Superwhisper"))
         assertFalse(choice.supportsThinking)
@@ -97,7 +97,7 @@ class S1MiniLlmTest {
     fun `ModelSettings defaults and upgrade migration favor S1-mini without overriding active Gemma installs`() {
         val defaults = ModelSettings()
         assertFalse("AI post-processing remains OFF on fresh install", defaults.gemmaEnabled)
-        assertEquals(LlmModelChoice.S1_MINI, defaults.selectedLlmModel)
+        assertEquals(LlmModelChoice.CLEANUP_TAGGER_V3_1, defaults.selectedLlmModel)
         assertEquals(S1MiniStyling.SEMI_FORMAL, defaults.s1MiniStyling)
         assertEquals(S1MiniStructure.PROSE, defaults.s1MiniStructure)
         assertEquals(S1MiniContextMode.AUTO, defaults.s1MiniContextMode)
@@ -153,7 +153,8 @@ class S1MiniLlmTest {
             punctEnabled = true,
             selectedPunctModel = PunctuationModelChoice.MINILM_V2,
             gemmaEnabled = true,
-            llmProvider = LlmProviderMode.LOCAL
+            llmProvider = LlmProviderMode.LOCAL,
+            selectedLlmModel = LlmModelChoice.S1_MINI
         )
         assertTrue(vozWithS1.isModelEnabled(DesertAntModel.S1_MINI))
         assertFalse(vozWithS1.isModelEnabled(DesertAntModel.GEMMA_4_E2B))

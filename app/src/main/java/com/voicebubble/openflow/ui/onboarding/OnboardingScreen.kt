@@ -360,11 +360,13 @@ fun OnboardingScreen(
 
                         HorizontalDivider()
 
-                        // AI Post-Processing (S1-mini by Superwhisper, Spokenly Cleanup 1, Gemma 4 E2B, or OpenAI-Compatible API)
+                        // AI Post-Processing (CleanupTagger V3.1, S1-mini, Spokenly Cleanup 1, Gemma 4 E2B, or OpenAI-Compatible API)
                         val onboardingLlm = configuredSettings.selectedLlmModel
                         val onboardingLlmSubtitle = when {
                             gemmaSelected && llmProvider == LlmProviderMode.OPENAI_API ->
                                 "OpenAI-compatible endpoint"
+                            onboardingLlm == LlmModelChoice.CLEANUP_TAGGER_V3_1 ->
+                                "CleanupTagger V3.1 by Anomaly · Fast cleanup"
                             onboardingLlm == LlmModelChoice.S1_MINI ->
                                 "S1-mini by Superwhisper · English"
                             onboardingLlm == LlmModelChoice.CLEANUP_1 ->
@@ -392,6 +394,14 @@ fun OnboardingScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                FilterChip(
+                                    selected = llmProvider == LlmProviderMode.LOCAL && selectedLlmModel == LlmModelChoice.CLEANUP_TAGGER_V3_1,
+                                    onClick = {
+                                        llmProvider = LlmProviderMode.LOCAL
+                                        selectedLlmModel = LlmModelChoice.CLEANUP_TAGGER_V3_1
+                                    },
+                                    label = { Text("CleanupTagger V3.1 (${DesertAntModel.CLEANUP_TAGGER_V3_1.sizeMb} MB)", maxLines = 1, softWrap = false) }
+                                )
                                 FilterChip(
                                     selected = llmProvider == LlmProviderMode.LOCAL && selectedLlmModel == LlmModelChoice.S1_MINI,
                                     onClick = {

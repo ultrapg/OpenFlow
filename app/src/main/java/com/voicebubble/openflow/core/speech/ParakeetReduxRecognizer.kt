@@ -24,6 +24,7 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.os.SystemClock
 import com.voicebubble.openflow.core.debug.DebugLogManager
+import com.voicebubble.openflow.settings.HardwareAccelerator
 import java.io.File
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
@@ -46,7 +47,8 @@ import kotlin.math.min
  */
 class ParakeetReduxRecognizer(
     modelDir: File,
-    lowMemoryPressure: Boolean
+    lowMemoryPressure: Boolean,
+    accelerator: HardwareAccelerator = HardwareAccelerator.AUTO
 ) : AutoCloseable {
 
     companion object {
@@ -137,29 +139,52 @@ class ParakeetReduxRecognizer(
             availableCores = Runtime.getRuntime().availableProcessors(),
             lowMemoryPressure = lowMemoryPressure
         )
-        activeBackendSummary = buildString {
-            append("W2A8 Low-RAM · ONNX CPU (${encThreads}t")
-            if (lowMemoryPressure) {
-                append(", unpacked")
-            }
-            append(')')
-        }
 
-        prepOptions = createLowRamCpuSessionOptions(intraThreads = 1, disablePrepacking = lowMemoryPressure)
-        encOptions = createLowRamCpuSessionOptions(intraThreads = encThreads, disablePrepacking = lowMemoryPressure)
-        decOptions = createLowRamCpuSessionOptions(intraThreads = 1, disablePrepacking = lowMemoryPressure)
-
-        var tmpPrep: OrtSession? = null
-        var tmpEnc: OrtSession? = null
-        var tmpDec: OrtSession? = null
+        var prepManaged: NpuHardwareManager.ManagedOnnxSession? = null
+        var encManaged: NpuHardwareManager.ManagedOnnxSession? = null
+        var decManaged: NpuHardwareManager.ManagedOnnxSession? = null
         try {
-            tmpPrep = ortEnv.createSession(prepFile.absolutePath, prepOptions)
-            tmpEnc = ortEnv.createSession(encFile.absolutePath, encOptions)
-            tmpDec = ortEnv.createSession(decFile.absolutePath, decOptions)
+            prepManaged = NpuHardwareManager.createAcceleratedOnnxSession(
+                env = ortEnv,
+                modelPath = prepFile.absolutePath,
+                requested = accelerator,
+                lowMemoryPressure = lowMemoryPressure,
+                intraThreadsOverride = 1,
+                allowNnapi = false,
+                disablePrepacking = true
+            )
+            encManaged = NpuHardwareManager.createAcceleratedOnnxSession(
+                env = ortEnv,
+                modelPath = encFile.absolutePath,
+                requested = accelerator,
+                lowMemoryPressure = lowMemoryPressure,
+                intraThreadsOverride = encThreads,
+                allowNnapi = false,
+                disablePrepacking = lowMemoryPressure
+            )
+            decManaged = NpuHardwareManager.createAcceleratedOnnxSession(
+                env = ortEnv,
+                modelPath = decFile.absolutePath,
+                requested = accelerator,
+                lowMemoryPressure = lowMemoryPressure,
+                intraThreadsOverride = 1,
+                allowNnapi = false,
+                disablePrepacking = true
+            )
 
-            prepSession = tmpPrep
-            encSession = tmpEnc
-            decSession = tmpDec
+            prepSession = prepManaged.session
+            prepOptions = prepManaged.options
+            encSession = encManaged.session
+            encOptions = encManaged.options
+            decSession = decManaged.session
+            decOptions = decManaged.options
+
+            activeBackendSummary = buildString {
+                append("W2A8 Low-RAM · ${encManaged.providerSummary}")
+                if (lowMemoryPressure) {
+                    append(" (unpacked)")
+                }
+            }
 
             val prepInNames = prepSession.inputNames.toList()
             prepWaveInputName = prepInNames.firstOrNull { it.contains("wave", ignoreCase = true) } ?: prepInNames[0]
@@ -201,34 +226,10 @@ class ParakeetReduxRecognizer(
                 "Loaded Parakeet Redux ($activeBackendSummary, maxWindow=${maxWindowSamples / ParakeetUltraDecoderUtils.SAMPLE_RATE}s) in ${loadMs}ms"
             )
         } catch (t: Throwable) {
-            runCatching { tmpDec?.close() }
-            runCatching { tmpEnc?.close() }
-            runCatching { tmpPrep?.close() }
-            runCatching { decOptions.close() }
-            runCatching { encOptions.close() }
-            runCatching { prepOptions.close() }
+            runCatching { decManaged?.close() }
+            runCatching { encManaged?.close() }
+            runCatching { prepManaged?.close() }
             throw t
-        }
-    }
-
-    private fun createLowRamCpuSessionOptions(
-        intraThreads: Int,
-        disablePrepacking: Boolean
-    ): OrtSession.SessionOptions {
-        return OrtSession.SessionOptions().apply {
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            setIntraOpNumThreads(intraThreads)
-            setInterOpNumThreads(1)
-            setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
-            // Keep peak & resting RAM low by not holding large CPU arena / memory pattern slabs
-            setCPUArenaAllocator(false)
-            setMemoryPatternOptimization(false)
-            addCPU(true)
-            addConfigEntry("session.intra_op.allow_spinning", "0")
-            addConfigEntry("session.set_denormal_as_zero", "1")
-            if (disablePrepacking) {
-                addConfigEntry("session.disable_prepacking", "1")
-            }
         }
     }
 

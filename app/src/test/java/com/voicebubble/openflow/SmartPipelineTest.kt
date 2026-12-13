@@ -110,16 +110,17 @@ class SmartPipelineTest {
         assertTrue(defaultSettings.earEnabled)
         assertFalse("Punct must be OFF by default", defaultSettings.punctEnabled)
         assertFalse("AI Post-Processing must be OFF by default", defaultSettings.gemmaEnabled)
-        assertTrue("Default S1-mini runs directly without thinking by default", defaultSettings.gemmaDisableThinking)
+        assertTrue("Default CleanupTagger V3.1 runs directly without thinking", defaultSettings.gemmaDisableThinking)
         assertFalse(
             "Default Gemma 4 E2B keeps Adaptive Smart Thinking enabled by default",
             ModelSettings(selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B).gemmaDisableThinking
         )
         assertEquals(
-            "Default selected LLM must be S1-mini",
-            com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI,
+            "Default selected LLM must be CleanupTagger V3.1",
+            com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_TAGGER_V3_1,
             defaultSettings.selectedLlmModel
         )
+        assertFalse("CleanupTagger V3.1 is stable by default", com.voicebubble.openflow.settings.DesertAntModel.CLEANUP_TAGGER_V3_1.isExperimental)
         assertFalse("S1-mini is stable by default", com.voicebubble.openflow.settings.DesertAntModel.S1_MINI.isExperimental)
         assertTrue("Gemma 4 E2B must be marked experimental", com.voicebubble.openflow.settings.DesertAntModel.GEMMA_4_E2B.isExperimental)
         assertEquals(
@@ -129,9 +130,9 @@ class SmartPipelineTest {
         assertEquals(1450, defaultSettings.estimatedPeakRamMb)
         assertEquals(1197, defaultSettings.activeDiskFootprintMb)
 
-        // Default LLM (S1-mini by Superwhisper: 656 MB disk, +450 MB incremental RAM)
-        assertEquals(1900, ModelSettings(earEnabled = true, punctEnabled = false, gemmaEnabled = true).estimatedPeakRamMb)
-        assertEquals(1853, ModelSettings(earEnabled = true, punctEnabled = false, gemmaEnabled = true).activeDiskFootprintMb)
+        // Default LLM (CleanupTagger V3.1 by Anomaly: 26 MB disk, +90 MB incremental RAM)
+        assertEquals(1540, ModelSettings(earEnabled = true, punctEnabled = false, gemmaEnabled = true).estimatedPeakRamMb)
+        assertEquals(1223, ModelSettings(earEnabled = true, punctEnabled = false, gemmaEnabled = true).activeDiskFootprintMb)
 
         // Explicit Gemma 4 E2B (2,468 MB disk, +850 MB incremental RAM)
         assertEquals(
@@ -154,8 +155,8 @@ class SmartPipelineTest {
         )
 
         // Punct is never loaded into RAM alongside an active LLM (zero double-loading)
-        assertEquals(1900, ModelSettings(earEnabled = true, punctEnabled = true, gemmaEnabled = true).estimatedPeakRamMb)
-        assertEquals(2135, ModelSettings(earEnabled = true, punctEnabled = true, gemmaEnabled = true).activeDiskFootprintMb)
+        assertEquals(1540, ModelSettings(earEnabled = true, punctEnabled = true, gemmaEnabled = true).estimatedPeakRamMb)
+        assertEquals(1505, ModelSettings(earEnabled = true, punctEnabled = true, gemmaEnabled = true).activeDiskFootprintMb)
         assertEquals(
             2300,
             ModelSettings(
@@ -1574,23 +1575,24 @@ class SmartPipelineTest {
 
     @Test
     fun `LlmModelChoice catalog aligns with downloadable artifacts and optimizes prompts per model tier`() {
-        assertEquals(3, com.voicebubble.openflow.settings.LlmModelChoice.entries.size)
+        assertEquals(4, com.voicebubble.openflow.settings.LlmModelChoice.entries.size)
         assertEquals(
-            com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI,
+            com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_TAGGER_V3_1,
             com.voicebubble.openflow.settings.LlmModelChoice.fromId("unknown_model")
         )
         assertEquals(
-            com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI,
+            com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_TAGGER_V3_1,
             com.voicebubble.openflow.settings.LlmModelChoice.fromId("lfm3_1_7b")
         )
         assertEquals(
-            com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI,
+            com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_TAGGER_V3_1,
             com.voicebubble.openflow.settings.LlmModelChoice.fromId(null)
         )
         assertFalse(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("lfm3_1_7b"))
         assertFalse(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("qwen3_0_6b"))
         assertFalse(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("qwen3_4b"))
         assertFalse(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("granite4_1_3b"))
+        assertTrue(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("cleanup_tagger_v3_1"))
         assertTrue(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("s1_mini"))
         assertTrue(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("cleanup_1"))
         assertTrue(com.voicebubble.openflow.settings.LlmModelChoice.isSupportedId("gemma4_e2b"))
@@ -1604,13 +1606,20 @@ class SmartPipelineTest {
             assertTrue("Missing download spec for ${choice.id}", spec != null)
             val artifacts = spec!!.second
             assertEquals(1, artifacts.size)
-            assertEquals(choice.modelFileName, artifacts.single().relativePath)
-            val expectedExt = if (choice.runtimeBackend == com.voicebubble.openflow.settings.LlmRuntimeBackend.LLAMA_CPP) {
-                ".gguf"
-            } else {
-                ".litertlm"
+            when (choice.runtimeBackend) {
+                com.voicebubble.openflow.settings.LlmRuntimeBackend.ONNX_TAGGER -> {
+                    assertEquals("HexCleanupTagger-3-onnx.zip", artifacts.single().relativePath)
+                    assertTrue(choice.modelFileName.endsWith(".onnx"))
+                }
+                com.voicebubble.openflow.settings.LlmRuntimeBackend.LLAMA_CPP -> {
+                    assertEquals(choice.modelFileName, artifacts.single().relativePath)
+                    assertTrue(choice.modelFileName.endsWith(".gguf"))
+                }
+                com.voicebubble.openflow.settings.LlmRuntimeBackend.LITERT_LM -> {
+                    assertEquals(choice.modelFileName, artifacts.single().relativePath)
+                    assertTrue(choice.modelFileName.endsWith(".litertlm"))
+                }
             }
-            assertTrue(choice.modelFileName.endsWith(expectedExt))
             assertEquals(choice.desertAntModel.expectedBytes, artifacts.single().sizeBytes)
             assertEquals(64, artifacts.single().sha256.length)
         }
@@ -2287,8 +2296,8 @@ class SmartPipelineTest {
     }
 
     @Test
-    fun `LlmModelChoice descriptions show exact GB sizes with concise copy and zero speed or RAM claims`() {
-        val gbPattern = Regex("""^\d+\.\d{2} GB$""")
+    fun `LlmModelChoice descriptions show exact sizes with concise copy and zero speed or RAM claims`() {
+        val sizePattern = Regex("""^(\d+\.\d{2} GB|\d+ MB)$""")
         val forbiddenClaimPattern = Regex(
             """\b(tok/s|tokens?/s|ram|gb\+|mb\b|ultra-fast|fastest|sub-second)\b""",
             RegexOption.IGNORE_CASE
@@ -2296,11 +2305,10 @@ class SmartPipelineTest {
 
         for (choice in com.voicebubble.openflow.settings.LlmModelChoice.entries) {
             assertTrue(
-                "Expected X.XX GB for ${choice.id}, got '${choice.speedAndRamSummary}'",
-                gbPattern.matches(choice.speedAndRamSummary)
+                "Expected X.XX GB or XX MB for ${choice.id}, got '${choice.speedAndRamSummary}'",
+                sizePattern.matches(choice.speedAndRamSummary)
             )
-            assertEquals(choice.desertAntModel.sizeGbLabel, choice.sizeGbLabel)
-            assertEquals(choice.sizeGbLabel, choice.speedAndRamSummary)
+            assertEquals(choice.displaySizeLabel, choice.speedAndRamSummary)
             assertTrue(
                 "Description for ${choice.id} must be short (<= 38 chars), got '${choice.description}'",
                 choice.description.length in 8..38
@@ -2781,6 +2789,7 @@ class SmartPipelineTest {
     @Test
     fun `NPU support aligns with model export capabilities and resolveBestModelFile prefers NPU bundle when present`() {
         val npuModels = setOf(
+            com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_TAGGER_V3_1,
             com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_1,
             com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B
         )
@@ -2877,28 +2886,34 @@ class SmartPipelineTest {
     }
 
     @Test
-    fun `Gemma 4 E2B, S1-mini, Cleanup 1 catalog, tier prompts, and legacy storage cleanup work together`() {
+    fun `Gemma 4 E2B, S1-mini, Cleanup 1, CleanupTagger V3_1 catalog, tier prompts, and legacy storage cleanup work together`() {
+        val cleanupTagger = com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_TAGGER_V3_1
         val s1Mini = com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI
         val cleanup1 = com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_1
         val gemma2b = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B
 
         assertEquals(
-            "S1-mini, Cleanup 1, and Gemma 4 E2B are in the local downloadable LLM catalog",
-            listOf(s1Mini, cleanup1, gemma2b),
+            "CleanupTagger V3.1, S1-mini, Cleanup 1, and Gemma 4 E2B are in the local downloadable LLM catalog",
+            listOf(cleanupTagger, s1Mini, cleanup1, gemma2b),
             com.voicebubble.openflow.settings.LlmModelChoice.entries.toList()
         )
-        assertEquals("DEFAULT", s1Mini.badgeLabel)
+        assertEquals("DEFAULT", cleanupTagger.badgeLabel)
+        assertEquals("ENGLISH", s1Mini.badgeLabel)
         assertEquals("7 LANGS", cleanup1.badgeLabel)
         assertEquals("MULTILINGUAL", gemma2b.badgeLabel)
+        assertTrue(cleanupTagger.defaultDisableThinking)
+        assertFalse(cleanupTagger.supportsThinking)
         assertTrue(s1Mini.defaultDisableThinking)
         assertFalse(s1Mini.supportsThinking)
         assertTrue(cleanup1.defaultDisableThinking)
         assertFalse(cleanup1.supportsThinking)
         assertFalse(gemma2b.defaultDisableThinking)
         assertTrue(gemma2b.supportsThinking)
+        assertEquals(com.voicebubble.openflow.settings.LlmPromptTier.ANOMALY_CLEANUP_TAGGER_V3, cleanupTagger.promptTier)
         assertEquals(com.voicebubble.openflow.settings.LlmPromptTier.SUPERWHISPER_S1_MINI, s1Mini.promptTier)
         assertEquals(com.voicebubble.openflow.settings.LlmPromptTier.SPOKENLY_CLEANUP_1, cleanup1.promptTier)
         assertEquals(com.voicebubble.openflow.settings.LlmPromptTier.FLAGSHIP_GEMMA_4, gemma2b.promptTier)
+        assertFalse(cleanupTagger.supportsPrefaceKvPrefill)
         assertTrue(s1Mini.supportsPrefaceKvPrefill)
         assertFalse(cleanup1.supportsPrefaceKvPrefill)
         assertTrue(gemma2b.supportsPrefaceKvPrefill)
@@ -2912,9 +2927,11 @@ class SmartPipelineTest {
             jvmFreeHeadroomMb = 400L,
             nativeAllocatedMb = 1_300L
         )
+        assertFalse(noPrewarmReport.canPrewarmLlmPromptCache(cleanupTagger))
         assertTrue(noPrewarmReport.canPrewarmLlmPromptCache(s1Mini))
         assertFalse(noPrewarmReport.canPrewarmLlmPromptCache(cleanup1))
         assertTrue(noPrewarmReport.canPrewarmLlmPromptCache(gemma2b))
+        assertFalse(cleanupTagger.needsSamplingWhileThinking)
         assertFalse(s1Mini.needsSamplingWhileThinking)
         assertFalse(cleanup1.needsSamplingWhileThinking)
         assertFalse(gemma2b.needsSamplingWhileThinking)

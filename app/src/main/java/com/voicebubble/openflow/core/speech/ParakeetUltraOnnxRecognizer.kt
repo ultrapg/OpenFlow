@@ -24,6 +24,7 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.os.SystemClock
 import com.voicebubble.openflow.core.debug.DebugLogManager
+import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.ParakeetUltraVariant
 import java.io.File
 import java.nio.FloatBuffer
@@ -46,7 +47,15 @@ import kotlin.math.min
 class ParakeetUltraOnnxRecognizer(
     modelDir: File,
     private val variant: ParakeetUltraVariant,
-    lowMemoryPressure: Boolean
+    lowMemoryPressure: Boolean,
+    accelerator: HardwareAccelerator = HardwareAccelerator.AUTO,
+    modelLabel: String = "Parakeet Ultra",
+    preprocessorFileName: String = PREPROCESSOR_FILE,
+    vocabFileName: String = VOCAB_FILE,
+    encoderFileNameOverride: String? = null,
+    decoderFileNameOverride: String? = null,
+    allowNnapiForEncoder: Boolean? = null,
+    backendLabelOverride: String? = null
 ) : ParakeetUltraBackend {
 
     companion object {
@@ -102,9 +111,9 @@ class ParakeetUltraOnnxRecognizer(
 
     init {
         val startedMs = SystemClock.elapsedRealtime()
-        val prepFile = File(modelDir, PREPROCESSOR_FILE)
-        val vocabFile = File(modelDir, VOCAB_FILE)
-        val (encFileName, decFileName) = when (variant) {
+        val prepFile = File(modelDir, preprocessorFileName)
+        val vocabFile = File(modelDir, vocabFileName)
+        val (defaultEncFileName, defaultDecFileName) = when (variant) {
             ParakeetUltraVariant.ONNX_W4A8 -> "onnx_w4a8_encoder.onnx" to "onnx_decoder_int8.onnx"
             ParakeetUltraVariant.ONNX_INT8 -> "onnx_int8_encoder.onnx" to "onnx_decoder_int8.onnx"
             ParakeetUltraVariant.ONNX_Q4F16 -> "onnx_q4f16_encoder.onnx" to "onnx_q4f16_decoder.onnx"
@@ -112,42 +121,59 @@ class ParakeetUltraOnnxRecognizer(
             ParakeetUltraVariant.ONNX_FP32 -> "encoder-model.onnx" to "decoder_joint-model.onnx"
             else -> throw IllegalArgumentException("Unsupported ONNX variant: $variant")
         }
-        val encFile = File(modelDir, encFileName)
-        val decFile = File(modelDir, decFileName)
+        val encFile = File(modelDir, encoderFileNameOverride ?: defaultEncFileName)
+        val decFile = File(modelDir, decoderFileNameOverride ?: defaultDecFileName)
         require(prepFile.isFile && vocabFile.isFile && encFile.isFile && decFile.isFile) {
-            "Missing Parakeet Ultra ONNX files in ${modelDir.absolutePath} for ${variant.shortLabel}"
+            "Missing $modelLabel ONNX files in ${modelDir.absolutePath} for ${variant.shortLabel}"
         }
 
         vocabulary = vocabFile.bufferedReader().useLines { lines ->
             ParakeetUltraDecoderUtils.parseVocabTxt(lines)
         }
         require(vocabulary.size >= ParakeetUltraDecoderUtils.BLANK_ID) {
-            "Invalid Parakeet Ultra vocab.txt table (${vocabulary.size} entries)"
+            "Invalid $modelLabel vocab.txt table (${vocabulary.size} entries)"
         }
 
-        val profile = NpuHardwareManager.detectHardwareProfile()
-        val threads = if (lowMemoryPressure) {
-            profile.recommendedCpuThreads.coerceAtMost(3)
-        } else {
-            profile.recommendedCpuThreads
-        }
-        activeBackendSummary = "${variant.shortLabel} · ONNX CPU ($threads threads)"
+        val isBlockQuantized = variant == ParakeetUltraVariant.ONNX_W4A8 ||
+            variant == ParakeetUltraVariant.ONNX_Q4F16
+        val useEncoderNnapi = allowNnapiForEncoder ?: !isBlockQuantized
 
-        prepOptions = createCpuSessionOptions(2)
-        encOptions = createCpuSessionOptions(threads)
-        decOptions = createCpuSessionOptions(1)
-
-        var tmpPrep: OrtSession? = null
-        var tmpEnc: OrtSession? = null
-        var tmpDec: OrtSession? = null
+        var prepManaged: NpuHardwareManager.ManagedOnnxSession? = null
+        var encManaged: NpuHardwareManager.ManagedOnnxSession? = null
+        var decManaged: NpuHardwareManager.ManagedOnnxSession? = null
         try {
-            tmpPrep = ortEnv.createSession(prepFile.absolutePath, prepOptions)
-            tmpEnc = ortEnv.createSession(encFile.absolutePath, encOptions)
-            tmpDec = ortEnv.createSession(decFile.absolutePath, decOptions)
+            prepManaged = NpuHardwareManager.createAcceleratedOnnxSession(
+                env = ortEnv,
+                modelPath = prepFile.absolutePath,
+                requested = accelerator,
+                lowMemoryPressure = lowMemoryPressure,
+                intraThreadsOverride = 2,
+                allowNnapi = false
+            )
+            encManaged = NpuHardwareManager.createAcceleratedOnnxSession(
+                env = ortEnv,
+                modelPath = encFile.absolutePath,
+                requested = accelerator,
+                lowMemoryPressure = lowMemoryPressure,
+                allowNnapi = useEncoderNnapi
+            )
+            decManaged = NpuHardwareManager.createAcceleratedOnnxSession(
+                env = ortEnv,
+                modelPath = decFile.absolutePath,
+                requested = accelerator,
+                lowMemoryPressure = lowMemoryPressure,
+                intraThreadsOverride = 1,
+                allowNnapi = false
+            )
 
-            prepSession = tmpPrep
-            encSession = tmpEnc
-            decSession = tmpDec
+            prepSession = prepManaged.session
+            prepOptions = prepManaged.options
+            encSession = encManaged.session
+            encOptions = encManaged.options
+            decSession = decManaged.session
+            decOptions = decManaged.options
+            val labelPrefix = backendLabelOverride ?: variant.shortLabel
+            activeBackendSummary = "$labelPrefix · ${encManaged.providerSummary}"
 
             val prepInNames = prepSession.inputNames.toList()
             prepWaveInputName = prepInNames.firstOrNull { it.contains("wave", ignoreCase = true) } ?: prepInNames[0]
@@ -186,26 +212,13 @@ class ParakeetUltraOnnxRecognizer(
             val loadMs = SystemClock.elapsedRealtime() - startedMs
             DebugLogManager.logInfo(
                 TAG,
-                "Loaded Parakeet Ultra ONNX ($activeBackendSummary) in ${loadMs}ms"
+                "Loaded $modelLabel ONNX ($activeBackendSummary) in ${loadMs}ms"
             )
         } catch (t: Throwable) {
-            runCatching { tmpDec?.close() }
-            runCatching { tmpEnc?.close() }
-            runCatching { tmpPrep?.close() }
-            runCatching { decOptions.close() }
-            runCatching { encOptions.close() }
-            runCatching { prepOptions.close() }
+            runCatching { decManaged?.close() }
+            runCatching { encManaged?.close() }
+            runCatching { prepManaged?.close() }
             throw t
-        }
-    }
-
-    private fun createCpuSessionOptions(intraThreads: Int): OrtSession.SessionOptions {
-        return OrtSession.SessionOptions().apply {
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            setIntraOpNumThreads(intraThreads)
-            setInterOpNumThreads(1)
-            setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
-            addCPU(true)
         }
     }
 

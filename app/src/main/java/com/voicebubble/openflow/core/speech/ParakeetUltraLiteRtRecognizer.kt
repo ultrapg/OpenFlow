@@ -598,48 +598,11 @@ class ParakeetUltraLiteRtRecognizer(
     private fun createNpuEnvironment(
         isAotBinary: Boolean,
         profile: NpuHardwareProfile
-    ): Environment? {
-        val vendorDir = LiteRtNpuLibraryManager.resolveNpuDispatchDir(
-            context = appContext,
-            vendor = profile.vendor,
-            includeCompilerPlugin = !isAotBinary
-        ) ?: return null
-
-        val envOptions = buildMap {
-            put(Environment.Option.DispatchLibraryDir, vendorDir.absolutePath)
-            if (!isAotBinary) {
-                put(Environment.Option.CompilerPluginLibraryDir, vendorDir.absolutePath)
-            }
-        }
-        val env = runCatching {
-            if (isAotBinary) {
-                Environment.create(envOptions)
-            } else {
-                Environment.create(appContext, envOptions, true)
-            }
-        }.getOrElse { err ->
-            DebugLogManager.logWarn(
-                TAG,
-                "Failed to create LiteRT NPU Environment (${vendorDir.name}): ${err.message}"
-            )
-            return null
-        }
-
-        val available = runCatching { env.getAvailableAccelerators() }.getOrElse { emptySet() }
-        DebugLogManager.logInfo(
-            TAG,
-            "LiteRT NPU Environment (${vendorDir.absolutePath}, aot=$isAotBinary) accelerators=$available"
-        )
-        if (Accelerator.NPU !in available) {
-            DebugLogManager.logWarn(
-                TAG,
-                "Accelerator.NPU unavailable in LiteRT Environment ($available) for ${profile.vendor.name}"
-            )
-            runCatching { env.close() }
-            return null
-        }
-        return env
-    }
+    ): Environment? = NpuHardwareManager.createLiteRtNpuEnvironment(
+        context = appContext,
+        isAotBinary = isAotBinary,
+        profile = profile
+    )
 
     private fun bindBuffers(
         model: CompiledModel,
