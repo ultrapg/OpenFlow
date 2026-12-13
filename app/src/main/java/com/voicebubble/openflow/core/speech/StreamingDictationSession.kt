@@ -5,6 +5,7 @@ import com.voicebubble.openflow.core.audio.StoppedRecordingTail
 import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.settings.DictationChunkSettings
 import com.voicebubble.openflow.settings.GemmaPromptPreset
+import com.voicebubble.openflow.settings.LlmModelChoice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -106,7 +107,24 @@ class StreamingDictationSession(
                     if (stopRequested.get()) {
                         emitStopPhaseChunkProgress(chunk.index)
                     }
-                    val segment = transcribeChunk(chunk, allowLanguageHint = true)
+                    var segment = transcribeChunk(chunk, allowLanguageHint = true)
+                    if (segment != null &&
+                        segment.normalizedText.isBlank() &&
+                        hasUsableSpeech(chunk.samples, config.silenceThreshold)
+                    ) {
+                        DebugLogManager.logWarn(
+                            TAG,
+                            "Live chunk #${chunk.index} (${chunk.samples.size * 1000L / DictationChunkSettings.SAMPLE_RATE} ms) " +
+                                "returned blank text despite voiced audio; retrying without language hint"
+                        )
+                        if (chunk.index == 0) {
+                            language = null
+                        }
+                        val retried = transcribeChunk(chunk, allowLanguageHint = false)
+                        if (retried != null && retried.normalizedText.isNotBlank()) {
+                            segment = retried
+                        }
+                    }
                     if (segment == null) {
                         val canRetainForRetry = !pipeline.isMemoryCriticallyTight() &&
                             failedBufferedSamples.get() + chunk.samples.size <= MAX_FAILED_RETRY_SAMPLES
@@ -149,11 +167,12 @@ class StreamingDictationSession(
                 // Adaptive buffer-aware sleep: avoid scanning RMS windows while buffered audio is still
                 // well below minLiveChunkSamples (waking early if live Ear pre-detection needs a peek).
                 if (buffered < nearMinChunkSamples) {
+                    val preDetectEligible = isEarlyLanguagePreDetectEligible()
                     val nextWakeTarget = when {
-                        config.reuseLanguage && language == null &&
+                        preDetectEligible &&
                             preDetectAttempts.get() == 0 && PRE_DETECT_FIRST_TRY_SAMPLES < nearMinChunkSamples ->
                             PRE_DETECT_FIRST_TRY_SAMPLES
-                        config.reuseLanguage && language == null &&
+                        preDetectEligible &&
                             preDetectAttempts.get() == 1 && PRE_DETECT_SECOND_TRY_SAMPLES < nearMinChunkSamples ->
                             PRE_DETECT_SECOND_TRY_SAMPLES
                         else -> nearMinChunkSamples
@@ -205,19 +224,24 @@ class StreamingDictationSession(
         }
     }
 
+    private fun isEarlyLanguagePreDetectEligible(): Boolean {
+        if (!config.reuseLanguage || language != null || stopRequested.get() || inFlightChunks.get() > 0) {
+            return false
+        }
+        val activeSnap = pipeline.currentSettings()
+        return !activeSnap.parakeetUltraModeEnabled &&
+            !activeSnap.cohereTranscribeModeEnabled &&
+            !activeSnap.parakeetReduxModeEnabled &&
+            activeSnap.earEnabled &&
+            pipeline.isVozReady
+    }
+
     /**
-     * Peeks at the leading live microphone buffer (~1.2s / ~2.8s) while the user is still speaking
+     * Peeks at the leading live microphone buffer (~1.6s / ~3.0s) while the user is still speaking
      * their first sentence so `Ear` resolves the spoken language before Chunk #0 is even cut.
      */
     private fun maybeScheduleEarlyLanguagePreDetect(bufferedSamples: Int) {
-        if (!config.reuseLanguage || language != null || stopRequested.get()) return
-        val activeSnap = pipeline.currentSettings()
-        if (activeSnap.parakeetUltraModeEnabled ||
-            activeSnap.cohereTranscribeModeEnabled ||
-            activeSnap.parakeetReduxModeEnabled ||
-            !pipeline.isVozReady ||
-            inFlightChunks.get() > 0
-        ) return
+        if (!isEarlyLanguagePreDetectEligible()) return
         val attempts = preDetectAttempts.get()
         val threshold = when (attempts) {
             0 -> PRE_DETECT_FIRST_TRY_SAMPLES
@@ -296,12 +320,12 @@ class StreamingDictationSession(
             null
         } ?: return
 
+        if (cleanedPrefix.isBlank()) return
+
         val newNextUncleanedIdx = nonBlankEntries[commitPlan.commitRelativeEndExclusive].first
         nextUncleanedChunkIndex = newNextUncleanedIdx
-        if (cleanedPrefix.isNotBlank()) {
-            preCleanedSegments.add(cleanedPrefix)
-            lastCleanedTail = GemmaTextProcessor.extractContinuityTail(cleanedPrefix)
-        }
+        preCleanedSegments.add(cleanedPrefix)
+        lastCleanedTail = GemmaTextProcessor.extractContinuityTail(cleanedPrefix)
         DebugLogManager.logInfo(
             TAG,
             "Live LLM overlap cleaned closed sentence group [..${newNextUncleanedIdx - 1}] " +
@@ -414,6 +438,15 @@ class StreamingDictationSession(
                 )
             }
 
+            val effectiveGuardPreset = if (activeSettings.isLocalLlmEnabled &&
+                (activeSettings.selectedLlmModel == LlmModelChoice.S1_MINI ||
+                    activeSettings.selectedLlmModel == LlmModelChoice.CLEANUP_1)
+            ) {
+                GemmaPromptPreset.CLEAN_AND_POLISH
+            } else {
+                activeSettings.gemmaPromptPreset
+            }
+
             if (preCleanedSegments.isEmpty()) {
                 val postProcessed = pipeline.postProcessFinalTranscript(
                     text = fullRawMerged.text,
@@ -424,7 +457,7 @@ class StreamingDictationSession(
                 return reconcileWholeDictationWithRawVoz(
                     rawMergedVoz = fullRawMerged.text,
                     candidateOutput = postProcessed,
-                    preset = activeSettings.gemmaPromptPreset
+                    preset = effectiveGuardPreset
                 )
             }
 
@@ -454,7 +487,7 @@ class StreamingDictationSession(
             return reconcileWholeDictationWithRawVoz(
                 rawMergedVoz = fullRawMerged.text,
                 candidateOutput = joined,
-                preset = activeSettings.gemmaPromptPreset
+                preset = effectiveGuardPreset
             )
         } finally {
             pipeline.completeStreamingSession()
@@ -578,8 +611,8 @@ class StreamingDictationSession(
         private const val COLD_LOAD_POLL_INTERVAL_MS = 140L
         private const val MAX_IDLE_BUFFER_SLEEP_MS = 380L
         private const val POLL_APPROACH_MARGIN_SAMPLES = 4_800 // 300ms before minLiveChunkSamples
-        private const val PRE_DETECT_FIRST_TRY_SAMPLES = 19_200 // ~1.2s of audio
-        private const val PRE_DETECT_SECOND_TRY_SAMPLES = 44_800 // ~2.8s of audio
+        private const val PRE_DETECT_FIRST_TRY_SAMPLES = 25_600 // ~1.6s of audio
+        private const val PRE_DETECT_SECOND_TRY_SAMPLES = 48_000 // ~3.0s of audio
         private const val PRE_DETECT_PEEK_MAX_SAMPLES = 56_000
         private const val MAX_IN_FLIGHT_LIVE_CHUNKS = 4
         private const val MAX_FAILED_RETRY_SAMPLES = 45L * DictationChunkSettings.SAMPLE_RATE

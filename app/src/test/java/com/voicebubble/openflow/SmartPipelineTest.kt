@@ -3853,4 +3853,221 @@ class SmartPipelineTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun `buildChunkTranscriptionSegment rescales millisecond timestamps and rejects corrupt timestamps cleanly`() {
+        // 1. Millisecond timestamps (e.g. 500..1450 ms on a 2.0 s clip) are auto-normalized to seconds
+        val msOut = Transcription(
+            text = "Ship the update now.",
+            words = listOf(
+                Word("Ship", 500.0, 720.0),
+                Word("the", 720.0, 840.0),
+                Word("update", 840.0, 1180.0),
+                Word("now.", 1180.0, 1480.0)
+            ),
+            duration = 2.0
+        )
+        val msSeg = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = msOut,
+            chunkStartSample = 160_000L, // 10.00 s
+            rawChunkSampleCount = 32_000, // 2.00 s
+            prependedLeadSamples = 0
+        )
+        assertTrue("Valid millisecond timestamps should auto-scale reliably", msSeg.hasReliableWordTimestamps)
+        assertEquals(10.50, msSeg.words[0].startSec, 0.05)
+        assertEquals(11.48, msSeg.words[3].endSec, 0.05)
+
+        // 2. NaN timestamps are rejected cleanly with proportional fallback
+        val nanOut = Transcription(
+            text = "Opening phrase stayed intact.",
+            words = listOf(
+                Word("Opening", Double.NaN, Double.NaN),
+                Word("phrase", Double.NaN, Double.NaN),
+                Word("stayed", 0.5, 0.8),
+                Word("intact.", 0.8, 1.2)
+            ),
+            duration = 2.0
+        )
+        val nanSeg = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = nanOut,
+            chunkStartSample = 0L,
+            rawChunkSampleCount = 32_000,
+            prependedLeadSamples = 0
+        )
+        assertFalse(nanSeg.hasReliableWordTimestamps)
+        assertEquals(4, nanSeg.words.size)
+        assertTrue(nanSeg.words.all { it.startSec.isFinite() && it.endSec.isFinite() && it.endSec > it.startSec })
+
+        // 3. Collapsed zero timestamps and out-of-range shifted timestamps are flagged unreliable
+        val zeroSeg = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = Transcription(
+                text = "One two three four.",
+                words = listOf(
+                    Word("One", 0.0, 0.0),
+                    Word("two", 0.0, 0.0),
+                    Word("three", 0.0, 0.0),
+                    Word("four.", 0.0, 0.0)
+                ),
+                duration = 2.0
+            ),
+            chunkStartSample = 0L,
+            rawChunkSampleCount = 32_000,
+            prependedLeadSamples = 0
+        )
+        assertFalse(zeroSeg.hasReliableWordTimestamps)
+
+        val wildSeg = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = Transcription(
+                text = "First second third fourth.",
+                words = listOf(
+                    Word("First", 95.0, 95.3),
+                    Word("second", 95.4, 95.8),
+                    Word("third", 95.9, 96.3),
+                    Word("fourth.", 96.4, 96.9)
+                ),
+                duration = 2.0
+            ),
+            chunkStartSample = 0L,
+            rawChunkSampleCount = 32_000,
+            prependedLeadSamples = 0
+        )
+        assertFalse(wildSeg.hasReliableWordTimestamps)
+        assertEquals(0.0, wildSeg.words[0].startSec, 0.05)
+    }
+
+    @Test
+    fun `mergeTimestampedChunkSegments never drops Chunk 0 on VALLEY_OVERLAP with unreliable or empty timestamps`() {
+        // Case A: Chunk 0 came from Remote Voz with words=emptyList() across [0..18.0s], Chunk 1 overlaps via VALLEY_OVERLAP
+        val seg0NoWords = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = Transcription(
+                text = "Our team recorded the entire opening paragraph cleanly before testing the final architecture.",
+                words = emptyList(),
+                duration = 18.0
+            ),
+            chunkStartSample = 0L,
+            rawChunkSampleCount = 18 * 16_000,
+            prependedLeadSamples = 0
+        )
+        val seg1Overlap = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = Transcription(
+                text = "The final architecture works reliably in production.",
+                words = listOf(
+                    Word("The", 0.05, 0.22),
+                    Word("final", 0.25, 0.60),
+                    Word("architecture", 0.62, 1.18),
+                    Word("works", 1.25, 1.60),
+                    Word("reliably", 1.62, 2.05),
+                    Word("in", 2.08, 2.22),
+                    Word("production.", 2.25, 2.85)
+                ),
+                duration = 7.2
+            ),
+            chunkStartSample = (16.8 * 16_000).toLong(),
+            rawChunkSampleCount = (7.2 * 16_000).toInt(),
+            prependedLeadSamples = 0,
+            nominalCutSampleBefore = (17.4 * 16_000).toLong(),
+            cutKindBefore = com.voicebubble.openflow.core.speech.CutKind.VALLEY_OVERLAP
+        )
+        assertFalse(seg0NoWords.hasReliableWordTimestamps)
+        val lexicalMerged = com.voicebubble.openflow.core.speech.mergeTimestampedChunkSegmentsWithTelemetry(
+            segments = listOf(seg0NoWords, seg1Overlap),
+            language = "en"
+        )
+        assertEquals(1, lexicalMerged.telemetry.anchorAlignedJoins)
+        assertEquals(
+            "Our team recorded the entire opening paragraph cleanly before testing the final architecture works reliably in production.",
+            lexicalMerged.text
+        )
+
+        // Case B: No shared lexical anchor + shifted/corrupt timestamps -> must NEVER wipe out Chunk 0!
+        val seg0CorruptNoAnchor = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = Transcription(
+                text = "Start of the dictation about scheduling.",
+                words = listOf(
+                    Word("Start", 99.0, 99.3),
+                    Word("of", 99.3, 99.5),
+                    Word("the", 99.5, 99.7),
+                    Word("dictation", 99.7, 100.1),
+                    Word("about", 100.1, 100.4),
+                    Word("scheduling.", 100.4, 100.9)
+                ),
+                duration = 18.0
+            ),
+            chunkStartSample = 0L,
+            rawChunkSampleCount = 18 * 16_000,
+            prependedLeadSamples = 0
+        )
+        val seg1DistinctTail = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = Transcription(
+                text = "End of the message.",
+                words = listOf(
+                    Word("End", 0.2, 0.4),
+                    Word("of", 0.4, 0.6),
+                    Word("the", 0.6, 0.8),
+                    Word("message.", 0.8, 1.2)
+                ),
+                duration = 4.2
+            ),
+            chunkStartSample = (16.8 * 16_000).toLong(),
+            rawChunkSampleCount = (4.2 * 16_000).toInt(),
+            prependedLeadSamples = 0,
+            nominalCutSampleBefore = (17.4 * 16_000).toLong(),
+            cutKindBefore = com.voicebubble.openflow.core.speech.CutKind.VALLEY_OVERLAP
+        )
+        val preservedBoth = com.voicebubble.openflow.core.speech.mergeTimestampedChunkSegmentsWithTelemetry(
+            segments = listOf(seg0CorruptNoAnchor, seg1DistinctTail),
+            language = "en"
+        )
+        assertTrue(preservedBoth.text.startsWith("Start of the dictation about scheduling"))
+        assertTrue(preservedBoth.text.endsWith("message."))
+    }
+
+    @Test
+    fun `mergeTimestampedChunkSegments uses pause seam for CONFIDENT_PAUSE even with small silence overlap`() {
+        val seg0 = com.voicebubble.openflow.core.speech.ChunkTranscriptionSegment(
+            normalizedText = "First sentence arrived cleanly.",
+            words = listOf(
+                com.voicebubble.openflow.core.speech.GlobalTimedWord("First", 0.4, 0.7),
+                com.voicebubble.openflow.core.speech.GlobalTimedWord("sentence", 0.75, 1.2),
+                com.voicebubble.openflow.core.speech.GlobalTimedWord("arrived", 1.25, 1.7),
+                com.voicebubble.openflow.core.speech.GlobalTimedWord("cleanly.", 1.75, 2.2)
+            ),
+            chunkStartSec = 0.0,
+            chunkEndSec = 6.20
+        )
+        // 0.15s overlap sits inside the silent pause after a CONFIDENT_PAUSE cut
+        val seg1 = com.voicebubble.openflow.core.speech.ChunkTranscriptionSegment(
+            normalizedText = "Second sentence followed.",
+            words = listOf(
+                com.voicebubble.openflow.core.speech.GlobalTimedWord("Second", 6.50, 6.85),
+                com.voicebubble.openflow.core.speech.GlobalTimedWord("sentence", 6.90, 7.30),
+                com.voicebubble.openflow.core.speech.GlobalTimedWord("followed.", 7.35, 7.90)
+            ),
+            chunkStartSec = 6.05,
+            chunkEndSec = 8.20,
+            nominalCutBeforeSec = 6.12,
+            cutKindBefore = com.voicebubble.openflow.core.speech.CutKind.CONFIDENT_PAUSE
+        )
+        val res = com.voicebubble.openflow.core.speech.mergeTimestampedChunkSegmentsWithTelemetry(
+            segments = listOf(seg0, seg1),
+            language = "en"
+        )
+        assertEquals(1, res.telemetry.pauseBoundaryJoins)
+        assertEquals(0, res.telemetry.timeAlignedJoins)
+        assertEquals("First sentence arrived cleanly. Second sentence followed.", res.text)
+    }
+
+    @Test
+    fun `reconcileWholeDictationWithRawVoz recovers dropped opening sentence on medium dictations`() {
+        val fullRaw = "Opening sentence recorded carefully. Final tail stayed intact."
+        val droppedStart = "Final tail stayed intact."
+        assertEquals(
+            fullRaw,
+            com.voicebubble.openflow.core.speech.reconcileWholeDictationWithRawVoz(
+                rawMergedVoz = fullRaw,
+                candidateOutput = droppedStart,
+                preset = com.voicebubble.openflow.settings.GemmaPromptPreset.CLEAN_AND_POLISH
+            )
+        )
+    }
 }

@@ -100,6 +100,48 @@ private const val ADAPTIVE_PAUSE_FLOOR_RATIO = 0.55f
 /** Adaptive pause reaches its floor once the pending audio is this fraction of the maximum chunk length. */
 private const val ADAPTIVE_PAUSE_FULL_AT_RATIO = 0.75f
 
+/**
+ * Fixed whisper-sensitive RMS floor (independent of user/ambient [adaptiveSilenceThreshold]) and minimum
+ * active frame count below which a buffered prefix can safely be discarded as genuine dead air. Any audio
+ * at or above this floor may be soft opening speech or speech during AGC ramp-up and must NEVER be discarded
+ * from the start of a dictation.
+ */
+private const val SILENCE_DISCARD_DEAD_AIR_RMS = 0.0022f
+private const val SILENCE_DISCARD_CONSECUTIVE_RMS = 0.0020f
+private const val SILENCE_DISCARD_MIN_ACTIVE_FRAMES = 4
+
+/**
+ * Whisper-sensitive dead-air safety check completely independent of `config.silenceThreshold` and
+ * [adaptiveSilenceThreshold]: returns `true` when `[startFrame, endFrameExclusive)` contains either at least
+ * [SILENCE_DISCARD_MIN_ACTIVE_FRAMES] (`80 ms`) frames with RMS `>= SILENCE_DISCARD_DEAD_AIR_RMS` or at least
+ * `3` consecutive frames (`60 ms`) with RMS `>= SILENCE_DISCARD_CONSECUTIVE_RMS`.
+ */
+internal fun hasAnyPossibleSpeechInFrames(
+    frameRms: FloatArray,
+    startFrame: Int,
+    endFrameExclusive: Int
+): Boolean {
+    val start = startFrame.coerceAtLeast(0)
+    val end = min(endFrameExclusive, frameRms.size)
+    if (start >= end) return false
+    var activeFrames = 0
+    var consecutive = 0
+    var maxConsecutive = 0
+    for (f in start until end) {
+        val r = frameRms[f]
+        if (r >= SILENCE_DISCARD_DEAD_AIR_RMS) {
+            activeFrames++
+        }
+        if (r >= SILENCE_DISCARD_CONSECUTIVE_RMS) {
+            consecutive++
+            if (consecutive > maxConsecutive) maxConsecutive = consecutive
+        } else {
+            consecutive = 0
+        }
+    }
+    return activeFrames >= SILENCE_DISCARD_MIN_ACTIVE_FRAMES || maxConsecutive >= 3
+}
+
 /** RMS of every complete [frameLen]-sample frame inside `[start, endExclusive)`. */
 internal fun computeFrameRms(
     samples: FloatArray,
@@ -632,84 +674,105 @@ internal fun findStreamingCut(
     var totalSpeech = 0
     for (s in silent) if (!s) totalSpeech++
     if (totalSpeech < MIN_SPEECH_FRAMES) {
-        val index = usable - LIVE_SILENCE_KEEP_SAMPLES
-        return if (index >= frame) {
-            StreamingCut(
-                index = index,
-                hasSpeech = false,
-                resumeIndex = index,
-                cutKind = CutKind.SILENCE_DISCARD,
-                nominalSplitSample = index
-            )
-        } else {
-            null
-        }
-    }
-
-    data class CandidatePause(val startFrame: Int, val endFrame: Int, val cutSample: Int, val hasSpeechBefore: Boolean) {
-        val runLen: Int get() = endFrame - startFrame
-    }
-
-    val candidates = ArrayList<CandidatePause>()
-    val searchFrames = min(n, maxChunk / frame)
-    val rapidGuardCutoffSamples = (maxChunk * ADAPTIVE_PAUSE_FULL_AT_RATIO).toInt()
-    var i = 0
-    while (i < searchFrames) {
-        if (!silent[i]) {
-            i++
-            continue
-        }
-        var j = i
-        while (j < n && silent[j]) j++
-        val runLen = j - i
-        val pendingAtPause = i * frame
-        val cadenceBonus = if (pendingAtPause < rapidGuardCutoffSamples) {
-            estimateRapidCadencePauseBonusFrames(rms, silent, i)
-        } else {
-            0
-        }
-        val neededFrames = requiredPauseFrames(pendingAtPause, config) + cadenceBonus
-        if (i > 0 && runLen >= neededFrames) {
-            val cut = i * frame + min((runLen * frame * 2) / 3, LIVE_CUT_PAD_SAMPLES)
-            if (cut >= minChunk && cut <= usable) {
-                var speechBefore = 0
-                for (f in 0 until min(n, cut / frame)) if (!silent[f]) speechBefore++
-                candidates.add(
-                    CandidatePause(
-                        startFrame = i,
-                        endFrame = j,
-                        cutSample = cut,
-                        hasSpeechBefore = speechBefore >= MIN_SPEECH_FRAMES
-                    )
+        if (!hasAnyPossibleSpeechInFrames(rms, 0, n)) {
+            val index = usable - LIVE_SILENCE_KEEP_SAMPLES
+            return if (index >= frame) {
+                StreamingCut(
+                    index = index,
+                    hasSpeech = false,
+                    resumeIndex = index,
+                    cutKind = CutKind.SILENCE_DISCARD,
+                    nominalSplitSample = index
                 )
+            } else {
+                null
             }
         }
-        i = j
-    }
-
-    if (candidates.isNotEmpty()) {
-        val longestLen = candidates.maxOf { it.runLen }
-        val baseRequired = max(2, config.pauseSamples / frame)
-        val acceptLen = min(baseRequired, ceil(longestLen * 0.75).toInt())
-        val chosen = candidates.lastOrNull { it.runLen >= acceptLen && it.hasSpeechBefore }
-            ?: candidates.last()
-        val pauseStartSamples = chosen.startFrame * frame
-        val pauseEndSamples = min(usable, chosen.endFrame * frame)
-        val cut = chosen.cutSample
-        val resumeIndex = if (chosen.hasSpeechBefore) {
-            max(pauseStartSamples + frame, min(cut, pauseEndSamples - LIVE_CUT_LEAD_IN_SAMPLES))
-                .coerceIn(1, cut)
-        } else {
-            cut
+        // Soft opening speech fell below adaptiveSilenceThreshold: never discard it! Keep buffering while
+        // below maxChunk, or fall through directly to VALLEY_OVERLAP once usable >= maxChunk.
+        if (usable < maxChunk) {
+            return null
         }
-        val kind = if (chosen.hasSpeechBefore) CutKind.CONFIDENT_PAUSE else CutKind.SILENCE_DISCARD
-        return StreamingCut(
-            index = cut,
-            hasSpeech = chosen.hasSpeechBefore,
-            resumeIndex = resumeIndex,
-            cutKind = kind,
-            nominalSplitSample = (pauseStartSamples + pauseEndSamples) / 2
-        )
+    } else {
+        data class CandidatePause(val startFrame: Int, val endFrame: Int, val cutSample: Int, val hasSpeechBefore: Boolean) {
+            val runLen: Int get() = endFrame - startFrame
+        }
+
+        val candidates = ArrayList<CandidatePause>()
+        val searchFrames = min(n, maxChunk / frame)
+        val rapidGuardCutoffSamples = (maxChunk * ADAPTIVE_PAUSE_FULL_AT_RATIO).toInt()
+        var i = 0
+        while (i < searchFrames) {
+            if (!silent[i]) {
+                i++
+                continue
+            }
+            var j = i
+            while (j < n && silent[j]) j++
+            val runLen = j - i
+            val pendingAtPause = i * frame
+            val cadenceBonus = if (pendingAtPause < rapidGuardCutoffSamples) {
+                estimateRapidCadencePauseBonusFrames(rms, silent, i)
+            } else {
+                0
+            }
+            val neededFrames = requiredPauseFrames(pendingAtPause, config) + cadenceBonus
+            if (i > 0 && runLen >= neededFrames) {
+                val cut = i * frame + min((runLen * frame * 2) / 3, LIVE_CUT_PAD_SAMPLES)
+                if (cut >= minChunk && cut <= usable) {
+                    var speechBefore = 0
+                    for (f in 0 until min(n, cut / frame)) if (!silent[f]) speechBefore++
+                    candidates.add(
+                        CandidatePause(
+                            startFrame = i,
+                            endFrame = j,
+                            cutSample = cut,
+                            hasSpeechBefore = speechBefore >= MIN_SPEECH_FRAMES
+                        )
+                    )
+                }
+            }
+            i = j
+        }
+
+        if (candidates.isNotEmpty()) {
+            val longestLen = candidates.maxOf { it.runLen }
+            val baseRequired = max(2, config.pauseSamples / frame)
+            val acceptLen = min(baseRequired, ceil(longestLen * 0.75).toInt())
+            val chosenWithSpeech = candidates.lastOrNull { it.runLen >= acceptLen && it.hasSpeechBefore }
+            if (chosenWithSpeech != null) {
+                val pauseStartSamples = chosenWithSpeech.startFrame * frame
+                val pauseEndSamples = min(usable, chosenWithSpeech.endFrame * frame)
+                val cut = chosenWithSpeech.cutSample
+                val resumeIndex = max(pauseStartSamples + frame, min(cut, pauseEndSamples - LIVE_CUT_LEAD_IN_SAMPLES))
+                    .coerceIn(1, cut)
+                return StreamingCut(
+                    index = cut,
+                    hasSpeech = true,
+                    resumeIndex = resumeIndex,
+                    cutKind = CutKind.CONFIDENT_PAUSE,
+                    nominalSplitSample = (pauseStartSamples + pauseEndSamples) / 2
+                )
+            }
+
+            val fallback = candidates.last()
+            val cutFrames = min(n, fallback.cutSample / frame)
+            if (!hasAnyPossibleSpeechInFrames(rms, 0, cutFrames)) {
+                val pauseStartSamples = fallback.startFrame * frame
+                val pauseEndSamples = min(usable, fallback.endFrame * frame)
+                val cut = fallback.cutSample
+                return StreamingCut(
+                    index = cut,
+                    hasSpeech = false,
+                    resumeIndex = cut,
+                    cutKind = CutKind.SILENCE_DISCARD,
+                    nominalSplitSample = (pauseStartSamples + pauseEndSamples) / 2
+                )
+            }
+            if (usable < maxChunk) {
+                return null
+            }
+        }
     }
 
     if (usable >= maxChunk) {

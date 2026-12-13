@@ -1560,7 +1560,11 @@ class SmartPipeline(
             return@withContext fallbackLanguage
         }
         val trimmed = trimLeadingAndTrailingSilence(previewSamples, threshold = 0.0020f, padSamples = 2_400)
-        if (trimmed.size < 14_400) return@withContext null // Need >= 0.9s of voiced context for confident early ID
+        // Require >= 1.2s trimmed window and >= 500 ms sustained speech so opening breaths/noise
+        // cannot lock an early wrong Ear language before the user finishes their opening phrase.
+        if (trimmed.size < 19_200 || !hasUsableSpeech(previewSamples, minSpeechFrames = 25)) {
+            return@withContext null
+        }
 
         val slice = if (trimmed.size > MAX_EAR_WINDOW_SAMPLES) {
             trimmed.copyOfRange(0, MAX_EAR_WINDOW_SAMPLES)
@@ -3030,10 +3034,18 @@ class SmartPipeline(
                         onStageProgress = onStageProgress,
                         onProgress = onProgress
                     )
+                    val effectiveGuardPreset = if (activeSettings.isLocalLlmEnabled &&
+                        (activeSettings.selectedLlmModel == LlmModelChoice.S1_MINI ||
+                            activeSettings.selectedLlmModel == LlmModelChoice.CLEANUP_1)
+                    ) {
+                        GemmaPromptPreset.CLEAN_AND_POLISH
+                    } else {
+                        activeSettings.gemmaPromptPreset
+                    }
                     reconcileWholeDictationWithRawVoz(
                         rawMergedVoz = stitchedTranscript,
                         candidateOutput = postProcessed,
-                        preset = activeSettings.gemmaPromptPreset
+                        preset = effectiveGuardPreset
                     )
                 } else {
                     stitchedTranscript
@@ -3151,7 +3163,9 @@ class SmartPipeline(
                     chunkStartSec = outerChunkStartSec,
                     chunkEndSec = outerChunkEndSec,
                     nominalCutBeforeSec = outerNominalCutSec,
-                    cutKindBefore = cutKindBefore
+                    cutKindBefore = cutKindBefore,
+                    hasReliableWordTimestamps = segmentResults.isNotEmpty() &&
+                        segmentResults.all { it.hasReliableWordTimestamps }
                 )
             } catch (t: Throwable) {
                 DebugLogManager.logError(
@@ -4411,6 +4425,29 @@ class SmartPipeline(
             )
             val tx = outcome.transcription
             if (tx != null) {
+                if (tx.text.isBlank() && language.isNotBlank() && hasUsableSpeech(samples, minSpeechFrames = 8)) {
+                    DebugLogManager.logWarn(
+                        TAG,
+                        "Remote Voz (${activeSettings.remoteVozModel}) returned blank text with language='$language' on voiced audio; retrying once with auto-detect"
+                    )
+                    val retryOutcome = OpenAiCompatibleClient.transcribeAudioRemote(
+                        samples = samples,
+                        baseUrl = activeSettings.remoteVozBaseUrl,
+                        apiKey = activeSettings.remoteVozApiKey,
+                        model = activeSettings.remoteVozModel,
+                        language = null,
+                        customVocabulary = customVocabulary,
+                        timeoutSeconds = activeSettings.remoteVozTimeoutSeconds
+                    )
+                    val retryTx = retryOutcome.transcription
+                    if (retryTx != null && retryTx.text.isNotBlank()) {
+                        DebugLogManager.logInfo(
+                            TAG,
+                            "Remote Voz (${activeSettings.remoteVozModel}) auto-detect retry recovered ${retryTx.text.length} chars in ${retryOutcome.latencyMs}ms"
+                        )
+                        return retryTx
+                    }
+                }
                 DebugLogManager.logInfo(
                     TAG,
                     "Remote Voz (${activeSettings.remoteVozModel}) transcribed ${tx.text.length} chars (${tx.words.size} timed words) in ${outcome.latencyMs}ms"

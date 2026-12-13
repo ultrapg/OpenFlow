@@ -2,6 +2,17 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.42.0] - 2026-12-13
+
+### Fixed
+- **Voz + Ear Dictation-Start Cutoff Bug (Both Local `Voz` and Remote `Voz` API — `AudioChunking`, `AudioRecordingController`, `ChunkTimestampAligner`, `StreamingDictationSession`, `SmartPipeline`):**
+  - **Eliminated False `SILENCE_DISCARD` Start Erasure:** Added a whisper-sensitive dead-air safety guard (`hasAnyPossibleSpeechInFrames`, `0.0022f` floor independent of `silenceThreshold` and `adaptiveSilenceThreshold`) in `findStreamingCut()` so soft opening speech or AGC ramp-up audio is never silently dropped from the start of the live PCM buffer (either via the `< MIN_SPEECH_FRAMES` path or the `candidates` fallback path). Also cleared stale `VALLEY_OVERLAP` nominal cut metadata whenever genuine dead air is discarded in `AudioRecordingController.extractStreamingChunkDetailed()`.
+  - **Lossless Word-Timestamp Sanitization & Overlap Alignment (`ChunkTimestampAligner`):**
+    - Sanitized external `Transcription.words` timestamps (`sanitizeRawWordTimestamps`) before alignment: auto-rescales millisecond word timestamps to seconds, rejects `NaN`, collapsed zero-span, and wildly out-of-range timestamps cleanly (falling back to proportional timing with `hasReliableWordTimestamps = false`), and refuses to wipe out earlier chunks (`accWords`) in `applyTimeCrossoverAlignment()` or `findBestOverlapAnchor()`.
+    - Restricted acoustic-overlap merging strictly to `CutKind.VALLEY_OVERLAP` seams (or untagged overlapping boundaries `> 0.25 s`), added a pure lexical boundary overlap matcher (`findBoundaryLexicalOverlapAnchor`), and always fell back to `applyPauseSeamMerge` instead of dropping leading dictation segments.
+  - **Voz + Ear Pre-Detection, Blank Chunk Retry & Prefix Recovery:** Raised early live `Ear` pre-detection thresholds (`>= 1.2 s` trimmed / `>= 500 ms` sustained speech; `1.6 s` / `3.0 s` wake targets and skipped pre-detect polling for non-Voz engines), retried blank-text voiced live chunks & blank Remote `Voz` responses once with auto-detect (no language hint), prevented blank streaming overlap prefixes from advancing `nextUncleanedChunkIndex`, and lowered the whole-dictation head-anchor recovery threshold in `reconcileWholeDictationWithRawVoz()` to `>= 6` words (with cleanup-aware preset handling for `S1-mini` and `Spokenly Cleanup 1`).
+  - Added regression tests across `AudioChunkingTest` and `SmartPipelineTest`.
+
 ## [2.41.0] - 2026-12-08
 
 ### Removed

@@ -257,8 +257,6 @@ class AudioRecordingController {
                 lastPendingCutKind = null
                 lastTrailingSpeechElapsedMs = 0L
                 lastRecentSpeechElapsedMs = 0L
-                lastTrailingSpeechElapsedMs = 0L
-                lastRecentSpeechElapsedMs = 0L
                 pcmBuffer = try {
                     FloatArray(INITIAL_CAPACITY_SAMPLES)
                 } catch (_: OutOfMemoryError) {
@@ -461,10 +459,20 @@ class AudioRecordingController {
                 null
             }
 
+            val droppedOffsetStart = streamBaseSampleOffset
             streamBaseSampleOffset += resumeAt.toLong()
             if (chunk != null) {
                 lastPendingNominalCutSample = nominalCutAtEnd
                 lastPendingCutKind = cut.cutKind
+            } else {
+                // Prevent stale VALLEY_OVERLAP / nominal-cut metadata from an earlier chunk from
+                // bridging across a dead-air SILENCE_DISCARD gap onto the next spoken chunk.
+                lastPendingNominalCutSample = null
+                lastPendingCutKind = null
+                DebugLogManager.logInfo(
+                    "AudioRecordingController",
+                    "Discarded ${resumeAt * 1000L / SAMPLE_RATE} ms of dead air from live buffer (offset=$droppedOffsetStart)"
+                )
             }
 
             val remaining = size - resumeAt
@@ -512,6 +520,26 @@ class AudioRecordingController {
 
     fun extractStreamingChunk(config: DictationChunkSettings): FloatArray? =
         extractStreamingChunkDetailed(config)?.samples
+
+    internal fun seedLiveBufferForTesting(
+        samples: FloatArray,
+        prevNominalCutSample: Long? = null,
+        prevCutKind: CutKind? = null
+    ) {
+        synchronized(bufferLock) {
+            pcmBuffer = samples.copyOf()
+            pcmSize = samples.size
+            streamBaseSampleOffset = 0L
+            lastPendingNominalCutSample = prevNominalCutSample
+            lastPendingCutKind = prevCutKind
+        }
+    }
+
+    internal fun pendingCutKindForTesting(): CutKind? =
+        synchronized(bufferLock) { lastPendingCutKind }
+
+    internal fun pendingNominalCutSampleForTesting(): Long? =
+        synchronized(bufferLock) { lastPendingNominalCutSample }
 
     suspend fun stopRecording(): FloatArray = stopRecordingDetailed().samples
 

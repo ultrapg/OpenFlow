@@ -1,5 +1,6 @@
 package com.voicebubble.openflow.core.speech
 
+import com.voicebubble.openflow.core.audio.AudioRecordingController
 import com.voicebubble.openflow.settings.DictationChunkSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -474,5 +475,50 @@ class AudioChunkingTest {
             overlapSamples >= 14_400
         )
         assertTrue(overlapRanges.all { (it.endExclusive - it.start) <= defaultCfg.effectiveMaxChunkSamples })
+    }
+
+    @Test
+    fun `quiet opening speech below silenceThreshold is never discarded as dead air`() {
+        val defaultCfg = DictationChunkSettings() // min=6s, max=18s, silenceThreshold=0.008f
+        // Quiet opening speech (0.0045f RMS < 0.008f threshold) must NOT be discarded at 6.5s
+        val quietOpening = tone(6.5, 0.0045f)
+        assertNull(
+            "Quiet opening speech (0.0045f) must stay buffered rather than being erased by SILENCE_DISCARD",
+            findStreamingCut(quietOpening, quietOpening.size, defaultCfg)
+        )
+
+        // Even once maxChunk (18s) is reached, quiet opening speech must cut as VALLEY_OVERLAP (hasSpeech = true), never discarded
+        val quietLong = tone(18.5, 0.0045f)
+        val longCut = findStreamingCut(quietLong, quietLong.size, defaultCfg)
+        assertNotNull(longCut)
+        assertTrue("Quiet speech reaching maxChunk must keep hasSpeech=true", longCut!!.hasSpeech)
+        assertEquals(CutKind.VALLEY_OVERLAP, longCut.cutKind)
+    }
+
+    @Test
+    fun `quiet opening speech before a pause and loud ending is never discarded via candidate fallback`() {
+        val defaultCfg = DictationChunkSettings()
+        // 5.2s of soft opening speech (0.0045f) -> 1.0s pause (0.0005f) -> 2.0s loud ending speech (0.25f)
+        val audio = concat(tone(5.2, 0.0045f), tone(1.0, silence), tone(2.0, 0.25f))
+        val cut = findStreamingCut(audio, audio.size, defaultCfg)
+        if (cut != null) {
+            assertTrue("Must never discard soft opening speech via SILENCE_DISCARD", cut.hasSpeech)
+            assertTrue(cut.cutKind != CutKind.SILENCE_DISCARD)
+        }
+    }
+
+    @Test
+    fun `AudioRecordingController clears stale VALLEY_OVERLAP metadata when genuine dead air is discarded`() {
+        val controller = AudioRecordingController()
+        val deadAir = tone(6.5, silence)
+        controller.seedLiveBufferForTesting(
+            samples = deadAir,
+            prevNominalCutSample = 96_000L,
+            prevCutKind = CutKind.VALLEY_OVERLAP
+        )
+        val extracted = controller.extractStreamingChunkDetailed(DictationChunkSettings())
+        assertNull("Genuine dead air should return null (discarded)", extracted)
+        assertNull("Stale VALLEY_OVERLAP cut kind must be cleared on dead-air discard", controller.pendingCutKindForTesting())
+        assertNull("Stale nominal cut sample must be cleared on dead-air discard", controller.pendingNominalCutSampleForTesting())
     }
 }
