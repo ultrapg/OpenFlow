@@ -408,10 +408,30 @@ object OnDeviceAotCompiler {
         syncWriteText(File(compiledDir, META_FILE), obj.toString())
     }
 
+    internal fun supportsSttAotCompilation(engine: SttEngine, settings: ModelSettings): Boolean = when (engine) {
+        SttEngine.PARAKEET_ULTRA ->
+            settings.parakeetUltraVariant == ParakeetUltraVariant.LITERT_NPU ||
+                settings.parakeetUltraVariant == ParakeetUltraVariant.LITERT_FP16
+        SttEngine.PARAKEET_V3 ->
+            settings.parakeetV3Variant == ParakeetV3Variant.LITERT_NPU ||
+                settings.parakeetV3Variant == ParakeetV3Variant.LITERT_INT8
+        else -> false
+    }
+
+    internal fun supportsLocalAiAotCompilation(
+        llmChoice: LlmModelChoice,
+        hasCustomNpuModelFile: Boolean,
+        hasOnDeviceNpuCompilerPlugin: Boolean
+    ): Boolean {
+        if (llmChoice.runtimeBackend != LlmRuntimeBackend.LITERT_LM) return false
+        if (!hasOnDeviceNpuCompilerPlugin) return false
+        return llmChoice.supportsNpuBackend || hasCustomNpuModelFile
+    }
+
     fun resolveSttTarget(context: Context, settings: ModelSettings): AotCompileTarget? {
+        if (!supportsSttAotCompilation(settings.activeSttEngine, settings)) return null
         val appContext = context.applicationContext
-        return when (val engine = settings.activeSttEngine) {
-            SttEngine.VOZ_EAR -> null
+        return when (settings.activeSttEngine) {
             SttEngine.PARAKEET_ULTRA -> {
                 val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.PARAKEET_ULTRA)
                 when (val variant = settings.parakeetUltraVariant) {
@@ -422,7 +442,7 @@ object OnDeviceAotCompiler {
                         val exynosFile = exynosSoc?.parakeetUltraEncoderFileName?.let { File(modelDir, it) }?.takeIf { it.isFile }
                         val portableFile = File(modelDir, "parakeet_ultra_encoder_30s_f16.tflite")
                         when {
-                            aotFile != null && aotSoc != null -> AotCompileTarget.SttLiteRt(
+                            aotSoc != null && aotFile != null -> AotCompileTarget.SttLiteRt(
                                 targetKey = "stt_parakeet_ultra_${variant.id}",
                                 displayName = "Parakeet Ultra (${variant.shortLabel})",
                                 sourceFile = aotFile,
@@ -430,7 +450,7 @@ object OnDeviceAotCompiler {
                                 cacheKeyPrefix = "parakeet_ultra_npu",
                                 preferredGpuPrecision = CompiledModel.GpuOptions.Precision.FP16
                             )
-                            exynosFile != null && exynosSoc != null -> AotCompileTarget.SttLiteRt(
+                            exynosSoc != null && exynosFile != null -> AotCompileTarget.SttLiteRt(
                                 targetKey = "stt_parakeet_ultra_${variant.id}",
                                 displayName = "Parakeet Ultra (${variant.shortLabel})",
                                 sourceFile = exynosFile,
@@ -464,27 +484,7 @@ object OnDeviceAotCompiler {
                         cacheKeyPrefix = "parakeet_ultra_f16",
                         preferredGpuPrecision = CompiledModel.GpuOptions.Precision.FP16
                     )
-                    ParakeetUltraVariant.LITERT_INT8 -> AotCompileTarget.SttLiteRt(
-                        targetKey = "stt_parakeet_ultra_${variant.id}",
-                        displayName = "Parakeet Ultra (${variant.shortLabel})",
-                        sourceFile = File(modelDir, "parakeet_ultra_encoder_30s_i8.tflite"),
-                        precompiledSocLabel = null,
-                        cacheKeyPrefix = "parakeet_ultra_i8",
-                        preferredGpuPrecision = CompiledModel.GpuOptions.Precision.FP32
-                    )
-                    else -> {
-                        val ownOnnx = DesertAntModelStorage.parakeetVariantOwnFiles(variant, null)
-                            .filter { it.endsWith(".onnx") }
-                            .map { File(modelDir, it) }
-                        val extraOnnx = listOf("onnx_decoder_int8.onnx", "nemo128-f32.onnx")
-                            .map { File(modelDir, it) }
-                            .filter { it.isFile }
-                        AotCompileTarget.OnnxModelSet(
-                            targetKey = "stt_parakeet_ultra_${variant.id}",
-                            displayName = "Parakeet Ultra (${variant.shortLabel})",
-                            onnxFiles = (ownOnnx + extraOnnx).distinct()
-                        )
-                    }
+                    else -> null
                 }
             }
             SttEngine.PARAKEET_V3 -> {
@@ -499,7 +499,7 @@ object OnDeviceAotCompiler {
                             ?.firstOrNull { it.isFile }
                         val portableFile = File(modelDir, "parakeet_tdt_0.6b_v3_5s_i8_stateful.tflite")
                         when {
-                            aotFile != null && aotSoc != null -> AotCompileTarget.SttLiteRt(
+                            aotSoc != null && aotFile != null -> AotCompileTarget.SttLiteRt(
                                 targetKey = "stt_parakeet_v3_${variant.id}",
                                 displayName = "Parakeet V3 (${variant.shortLabel})",
                                 sourceFile = aotFile,
@@ -507,7 +507,7 @@ object OnDeviceAotCompiler {
                                 cacheKeyPrefix = "parakeet_v3_npu",
                                 preferredGpuPrecision = CompiledModel.GpuOptions.Precision.FP32
                             )
-                            exynosFile != null && exynosSoc != null -> AotCompileTarget.SttLiteRt(
+                            exynosSoc != null && exynosFile != null -> AotCompileTarget.SttLiteRt(
                                 targetKey = "stt_parakeet_v3_${variant.id}",
                                 displayName = "Parakeet V3 (${variant.shortLabel})",
                                 sourceFile = exynosFile,
@@ -533,118 +533,31 @@ object OnDeviceAotCompiler {
                         cacheKeyPrefix = "parakeet_v3_i8",
                         preferredGpuPrecision = CompiledModel.GpuOptions.Precision.FP32
                     )
-                    ParakeetV3Variant.ONNX_INT8 -> AotCompileTarget.OnnxModelSet(
-                        targetKey = "stt_parakeet_v3_${variant.id}",
-                        displayName = "Parakeet V3 (${variant.shortLabel})",
-                        onnxFiles = DesertAntModelStorage.parakeetV3VariantOwnFiles(variant, null)
-                            .filter { it.endsWith(".onnx") }
-                            .map { File(modelDir, it) }
-                    )
+                    else -> null
                 }
             }
-            SttEngine.FLUID_SPEECH_PRO -> {
-                val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.FLUID_SPEECH_PRO)
-                val variant = settings.fluidSpeechProVariant
-                val mode = settings.fluidSpeechProMode
-                val pair = when (variant) {
-                    FluidSpeechProVariant.ONNX_INT8 -> when (mode) {
-                        FluidSpeechMode.CLEAN -> listOf("encoder-model.clean.int8.onnx", "decoder_joint-model.clean.int8.onnx")
-                        FluidSpeechMode.VERBATIM -> listOf("encoder-model.int8.onnx", "decoder_joint-model.int8.onnx")
-                    }
-                    FluidSpeechProVariant.ONNX_FP32 -> when (mode) {
-                        FluidSpeechMode.CLEAN -> listOf("encoder-model.clean.onnx", "decoder_joint-model.clean.onnx")
-                        FluidSpeechMode.VERBATIM -> listOf("encoder-model.onnx", "decoder_joint-model.onnx")
-                    }
-                }
-                AotCompileTarget.OnnxModelSet(
-                    targetKey = "stt_fluid_speech_pro_${variant.id}_${mode.id}",
-                    displayName = "Fluid Speech Pro (${variant.shortLabel})",
-                    onnxFiles = pair.map { File(modelDir, it) }
-                )
-            }
-            SttEngine.WHISPER_LARGE_V3_TURBO,
-            SttEngine.WHISPER_LARGE_V3,
-            SttEngine.WHISPER_MEDIUM,
-            SttEngine.WHISPER_SMALL -> {
-                val wf = engine.whisperFamily ?: return null
-                val variant = settings.activeWhisperVariant(wf)
-                val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, wf.desertAntModel)
-                if (variant.runtime == WhisperRuntime.LITERT) {
-                    val file = File(modelDir, DesertAntModelStorage.whisperVariantOwnFiles(wf, variant).first())
-                    val qTag = if (variant.id.endsWith("i8")) "i8" else "i4"
-                    AotCompileTarget.SttLiteRt(
-                        targetKey = "stt_${wf.id}_${variant.id}",
-                        displayName = "${wf.shortLabel} (${variant.shortLabel})",
-                        sourceFile = file,
-                        precompiledSocLabel = null,
-                        cacheKeyPrefix = "${wf.id}_$qTag",
-                        preferredGpuPrecision = CompiledModel.GpuOptions.Precision.FP32
-                    )
-                } else {
-                    AotCompileTarget.OnnxModelSet(
-                        targetKey = "stt_${wf.id}_${variant.id}",
-                        displayName = "${wf.shortLabel} (${variant.shortLabel})",
-                        onnxFiles = DesertAntModelStorage.whisperVariantOwnFiles(wf, variant)
-                            .filter { it.endsWith(".onnx") }
-                            .map { File(modelDir, it) }
-                    )
-                }
-            }
-            SttEngine.COHERE_TRANSCRIBE_2_NANO -> {
-                val variant = settings.cohereTranscribeVariant
-                val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
-                val files = DesertAntModelStorage.cohereVariantOwnFiles(variant)
-                    .filter { it.endsWith(".onnx") }
-                    .map { File(modelDir, it) }
-                AotCompileTarget.OnnxModelSet(
-                    targetKey = "stt_cohere_${variant.id}",
-                    displayName = "Cohere (${variant.shortLabel})",
-                    onnxFiles = files
-                )
-            }
-            SttEngine.PARAKEET_REDUX -> {
-                val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.PARAKEET_REDUX)
-                AotCompileTarget.OnnxModelSet(
-                    targetKey = "stt_parakeet_redux",
-                    displayName = "Parakeet Redux",
-                    onnxFiles = listOf(
-                        File(modelDir, "encoder-model.w2a8.onnx"),
-                        File(modelDir, "decoder_joint-model.int8.onnx")
-                    )
-                )
-            }
-            SttEngine.NEMOTRON_3_5_LIVE -> {
-                val chunk = settings.nemotronChunkSize
-                val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.NEMOTRON_3_5_INT8)
-                AotCompileTarget.OnnxModelSet(
-                    targetKey = "stt_nemotron_${chunk.id}",
-                    displayName = "Nemotron (${chunk.shortLabel})",
-                    onnxFiles = listOf(
-                        File(modelDir, chunk.encoderFileName),
-                        File(modelDir, "decoder.int8.onnx"),
-                        File(modelDir, "joiner.int8.onnx")
-                    )
-                )
-            }
+            else -> null
         }
     }
 
     fun resolveLocalAiTarget(context: Context, llmChoice: LlmModelChoice): AotCompileTarget? {
+        if (llmChoice.runtimeBackend != LlmRuntimeBackend.LITERT_LM) return null
         val appContext = context.applicationContext
         val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, llmChoice.desertAntModel)
-        return when (llmChoice.runtimeBackend) {
-            LlmRuntimeBackend.ONNX_TAGGER -> AotCompileTarget.OnnxModelSet(
-                targetKey = "llm_${llmChoice.id}",
-                displayName = llmChoice.title,
-                onnxFiles = listOf(File(modelDir, llmChoice.modelFileName))
+        val npuVariant = File(modelDir, llmChoice.modelFileName.replace(".litertlm", "_npu.litertlm"))
+        val profile = NpuHardwareManager.detectHardwareProfile()
+        val hasPlugin = profile.hasHardwareNpu &&
+            LiteRtNpuLibraryManager.hasOnDeviceCompilerPlugin(appContext, profile.vendor)
+        if (!supportsLocalAiAotCompilation(
+                llmChoice = llmChoice,
+                hasCustomNpuModelFile = npuVariant.isFile,
+                hasOnDeviceNpuCompilerPlugin = hasPlugin
             )
-            LlmRuntimeBackend.LITERT_LM -> {
-                val npuVariant = File(modelDir, llmChoice.modelFileName.replace(".litertlm", "_npu.litertlm"))
-                val targetFile = if (npuVariant.isFile) npuVariant else File(modelDir, llmChoice.modelFileName)
-                AotCompileTarget.LocalLlmLiteRtLm(llmChoice, targetFile)
-            }
-            LlmRuntimeBackend.LLAMA_CPP -> null
+        ) {
+            return null
         }
+        val targetFile = if (npuVariant.isFile) npuVariant else File(modelDir, llmChoice.modelFileName)
+        return AotCompileTarget.LocalLlmLiteRtLm(llmChoice, targetFile)
     }
 
     fun hardwareAoTCapabilitySummary(context: Context): String {
@@ -654,9 +567,9 @@ object OnDeviceAotCompiler {
             NpuVendor.QUALCOMM_HEXAGON -> {
                 val hasPlugin = LiteRtNpuLibraryManager.hasOnDeviceCompilerPlugin(appContext, profile.vendor)
                 if (hasPlugin) {
-                    "${profile.npuArchitecture} · LiteRT & QNN AoT Ready"
+                    "${profile.npuArchitecture} · LiteRT NPU AoT Ready"
                 } else {
-                    "${profile.npuArchitecture} · QNN AoT"
+                    "${profile.npuArchitecture} · GPU OpenCL Cache"
                 }
             }
             NpuVendor.SAMSUNG_EXYNOS -> {

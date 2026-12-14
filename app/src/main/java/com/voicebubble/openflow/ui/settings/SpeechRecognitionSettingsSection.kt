@@ -8259,58 +8259,64 @@ private fun OnDeviceAotCompileCard(
             }
 
             if (effectiveState != AotCompileState.PRECOMPILED_AOT) {
+                val canCompile = effectiveState != AotCompileState.UNSUPPORTED
                 val showClear = !isThisCompiling && info != null &&
                     (info.cacheBytes > 0L ||
                         effectiveState == AotCompileState.FAILED ||
                         effectiveState == AotCompileState.STALE ||
                         effectiveState == AotCompileState.UNSUPPORTED)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = {
-                            OnDeviceAotCompiler.compileTargetAsync(
-                                context = context,
-                                target = target,
-                                smartPipeline = smartPipeline,
-                                onFinished = {
-                                    scope.launch(Dispatchers.Main) {
+                if (canCompile || showClear) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (canCompile) {
+                            Button(
+                                onClick = {
+                                    OnDeviceAotCompiler.compileTargetAsync(
+                                        context = context,
+                                        target = target,
+                                        smartPipeline = smartPipeline,
+                                        onFinished = {
+                                            scope.launch(Dispatchers.Main) {
+                                                onStateChanged()
+                                            }
+                                        }
+                                    )
+                                },
+                                enabled = isModelDownloaded && !compileSession.isCompiling,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Bolt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    when {
+                                        isThisCompiling -> "Compiling..."
+                                        effectiveState == AotCompileState.STALE || effectiveState == AotCompileState.FAILED -> "Recompile AoT"
+                                        else -> "Compile AoT"
+                                    }
+                                )
+                            }
+                        }
+                        if (showClear) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            OnDeviceAotCompiler.clearCompiledCache(context, target.targetKey)
+                                        }
                                         onStateChanged()
                                     }
-                                }
-                            )
-                        },
-                        enabled = isModelDownloaded && !compileSession.isCompiling,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Bolt,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            when {
-                                isThisCompiling -> "Compiling..."
-                                effectiveState == AotCompileState.STALE || effectiveState == AotCompileState.FAILED -> "Recompile AoT"
-                                else -> "Compile AoT"
+                                },
+                                modifier = if (canCompile) Modifier else Modifier.fillMaxWidth()
+                            ) {
+                                Text("Clear")
                             }
-                        )
-                    }
-                    if (showClear) {
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        OnDeviceAotCompiler.clearCompiledCache(context, target.targetKey)
-                                    }
-                                    onStateChanged()
-                                }
-                            }
-                        ) {
-                            Text("Clear")
                         }
                     }
                 }

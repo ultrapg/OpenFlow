@@ -23,7 +23,13 @@ import com.voicebubble.openflow.core.speech.NpuHardwareManager
 import com.voicebubble.openflow.core.speech.NpuVendor
 import com.voicebubble.openflow.core.speech.OnDeviceAotCompiler
 import com.voicebubble.openflow.settings.ExynosAotSoc
+import com.voicebubble.openflow.settings.FluidSpeechProVariant
+import com.voicebubble.openflow.settings.LlmModelChoice
+import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.ParakeetUltraAotSoc
+import com.voicebubble.openflow.settings.ParakeetUltraVariant
+import com.voicebubble.openflow.settings.ParakeetV3Variant
+import com.voicebubble.openflow.settings.SttEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -260,6 +266,141 @@ class ExynosAndAotCompilerTest {
             assertFalse(OnDeviceAotCompiler.containsAsciiMarker(noMatch))
         } finally {
             tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `OnDeviceAotCompiler restricts STT Compile AoT to LiteRT Parakeet Ultra and Parakeet V3 variants`() {
+        val base = ModelSettings()
+
+        // Parakeet Ultra: ONLY LITERT_NPU and LITERT_FP16 support AoT
+        for (variant in ParakeetUltraVariant.entries) {
+            val expected = variant == ParakeetUltraVariant.LITERT_NPU ||
+                variant == ParakeetUltraVariant.LITERT_FP16
+            assertEquals(
+                "Unexpected STT AoT support for Parakeet Ultra ${variant.id}",
+                expected,
+                OnDeviceAotCompiler.supportsSttAotCompilation(
+                    SttEngine.PARAKEET_ULTRA,
+                    base.withSttEngine(SttEngine.PARAKEET_ULTRA).copy(parakeetUltraVariant = variant)
+                )
+            )
+        }
+
+        // Parakeet V3: ONLY LITERT_NPU and LITERT_INT8 support AoT
+        for (variant in ParakeetV3Variant.entries) {
+            val expected = variant == ParakeetV3Variant.LITERT_NPU ||
+                variant == ParakeetV3Variant.LITERT_INT8
+            assertEquals(
+                "Unexpected STT AoT support for Parakeet V3 ${variant.id}",
+                expected,
+                OnDeviceAotCompiler.supportsSttAotCompilation(
+                    SttEngine.PARAKEET_V3,
+                    base.withSttEngine(SttEngine.PARAKEET_V3).copy(parakeetV3Variant = variant)
+                )
+            )
+        }
+
+        // Fluid Speech Pro (all ONNX) -> false
+        for (variant in FluidSpeechProVariant.entries) {
+            assertFalse(
+                OnDeviceAotCompiler.supportsSttAotCompilation(
+                    SttEngine.FLUID_SPEECH_PRO,
+                    base.withSttEngine(SttEngine.FLUID_SPEECH_PRO).copy(fluidSpeechProVariant = variant)
+                )
+            )
+        }
+
+        // All Whisper families & variants (ONNX & dynamic-range LiteRT) -> false
+        for (engine in listOf(
+            SttEngine.WHISPER_LARGE_V3_TURBO,
+            SttEngine.WHISPER_LARGE_V3,
+            SttEngine.WHISPER_MEDIUM,
+            SttEngine.WHISPER_SMALL
+        )) {
+            val wf = engine.whisperFamily!!
+            for (variant in wf.supportedVariants()) {
+                assertFalse(
+                    "Whisper ${wf.id} (${variant.id}) must not expose Compile AoT",
+                    OnDeviceAotCompiler.supportsSttAotCompilation(
+                        engine,
+                        base.withSttEngine(engine).withWhisperVariant(wf, variant)
+                    )
+                )
+            }
+        }
+
+        // Voz + Ear, Cohere Transcribe 2 Nano, Parakeet Redux, Nemotron 3.5 Live -> false
+        for (engine in listOf(
+            SttEngine.VOZ_EAR,
+            SttEngine.COHERE_TRANSCRIBE_2_NANO,
+            SttEngine.PARAKEET_REDUX,
+            SttEngine.NEMOTRON_3_5_LIVE
+        )) {
+            assertFalse(
+                "${engine.id} must not expose Compile AoT",
+                OnDeviceAotCompiler.supportsSttAotCompilation(engine, base.withSttEngine(engine))
+            )
+        }
+    }
+
+    @Test
+    fun `OnDeviceAotCompiler restricts Local AI Compile AoT to NPU-partitionable LiteRT-LM models on plugin-capable hardware`() {
+        // Gemma 4 E2B: NPU-partitionable -> requires on-device NPU compiler plugin
+        assertTrue(
+            OnDeviceAotCompiler.supportsLocalAiAotCompilation(
+                llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                hasCustomNpuModelFile = false,
+                hasOnDeviceNpuCompilerPlugin = true
+            )
+        )
+        assertFalse(
+            OnDeviceAotCompiler.supportsLocalAiAotCompilation(
+                llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                hasCustomNpuModelFile = false,
+                hasOnDeviceNpuCompilerPlugin = false
+            )
+        )
+
+        // S1-mini: standard CPU/GPU export does NOT support NPU AoT unless custom *_npu.litertlm exists
+        assertFalse(
+            OnDeviceAotCompiler.supportsLocalAiAotCompilation(
+                llmChoice = LlmModelChoice.S1_MINI,
+                hasCustomNpuModelFile = false,
+                hasOnDeviceNpuCompilerPlugin = true
+            )
+        )
+        assertTrue(
+            OnDeviceAotCompiler.supportsLocalAiAotCompilation(
+                llmChoice = LlmModelChoice.S1_MINI,
+                hasCustomNpuModelFile = true,
+                hasOnDeviceNpuCompilerPlugin = true
+            )
+        )
+        assertFalse(
+            OnDeviceAotCompiler.supportsLocalAiAotCompilation(
+                llmChoice = LlmModelChoice.S1_MINI,
+                hasCustomNpuModelFile = true,
+                hasOnDeviceNpuCompilerPlugin = false
+            )
+        )
+
+        // CleanupTagger V3.1 (dynamic-shape ONNX) and Cleanup 1 (llama.cpp GGUF) -> always false
+        for (choice in listOf(LlmModelChoice.CLEANUP_TAGGER_V3_1, LlmModelChoice.CLEANUP_1)) {
+            assertFalse(
+                OnDeviceAotCompiler.supportsLocalAiAotCompilation(
+                    llmChoice = choice,
+                    hasCustomNpuModelFile = false,
+                    hasOnDeviceNpuCompilerPlugin = true
+                )
+            )
+            assertFalse(
+                OnDeviceAotCompiler.supportsLocalAiAotCompilation(
+                    llmChoice = choice,
+                    hasCustomNpuModelFile = true,
+                    hasOnDeviceNpuCompilerPlugin = true
+                )
+            )
         }
     }
 }

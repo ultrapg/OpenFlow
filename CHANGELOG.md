@@ -2,6 +2,14 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.49.0] - 2026-12-14
+
+### Changed
+- **Strict Model & Device Eligibility for `"Compile AoT"` (`OnDeviceAotCompiler`, `SpeechRecognitionSettingsSection`, `ExynosAndAotCompilerTest`):**
+  - Restricted the `"Compile AoT"` UI card and `resolveSttTarget` / `resolveLocalAiTarget` strictly to models and runtimes that actually support AoT compilation: **Parakeet Ultra** (`LITERT_NPU`, `LITERT_FP16`), **Parakeet V3** (`LITERT_NPU`, `LITERT_INT8`), and **Gemma 4 E2B** (or custom side-loaded `*_npu.litertlm` models) on devices with an active on-device LiteRT NPU compiler plugin.
+  - Hid `"Compile AoT"` for ONNX/GGUF models (`Fluid Speech Pro`, `Cohere Transcribe 2 Nano`, `Parakeet Redux`, `Nemotron 3.5 Live`, `CleanupTagger V3.1`, `Cleanup 1`, `ONNX_*` variants), `Voz + Ear`, CPU-only `Parakeet Ultra (LRT I8)`, dynamic-range `Whisper` models, and `S1-mini`'s standard CPU/GPU export; also hid the compile button on `UNSUPPORTED` cards while preserving `Clear`.
+  - Added `supportsSttAotCompilation` and `supportsLocalAiAotCompilation` unit tests in `ExynosAndAotCompilerTest`.
+
 ## [2.48.0] - 2026-12-14
 
 ### Changed
