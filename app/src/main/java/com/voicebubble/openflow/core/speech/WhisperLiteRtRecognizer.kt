@@ -23,6 +23,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.CompiledModel
+import com.google.ai.edge.litert.Environment
 import com.google.ai.edge.litert.TensorBuffer
 import com.google.ai.edge.litert.TensorType
 import com.voicebubble.openflow.core.debug.DebugLogManager
@@ -141,6 +142,7 @@ class WhisperLiteRtRecognizer(
         }
     }
 
+    private var npuEnvironment: Environment? = null
     private val compiledModel: CompiledModel
     private val tokenizer: WhisperTokenizer
 
@@ -293,6 +295,8 @@ class WhisperLiteRtRecognizer(
                     )
                 } catch (t: Throwable) {
                     rollback.asReversed().forEach { runCatching { it.close() } }
+                    runCatching { npuEnvironment?.close() }
+                    npuEnvironment = null
                     throw t
                 }
             }
@@ -336,6 +340,81 @@ class WhisperLiteRtRecognizer(
         gpuCacheDir: File,
         cacheTag: String
     ): Pair<CompiledModel, String> {
+        val profile = NpuHardwareManager.detectHardwareProfile()
+        val aotTarget = AotCompileTarget.SttLiteRt(
+            targetKey = "stt_${family.id}_${variant.id}",
+            displayName = "${family.title} (${variant.shortLabel})",
+            sourceFile = modelFile,
+            precompiledSocLabel = null,
+            cacheKeyPrefix = cacheTag,
+            preferredGpuPrecision = CompiledModel.GpuOptions.Precision.FP32
+        )
+        val cachedAot = OnDeviceAotCompiler.resolveLiteRtAotCache(appContext, aotTarget)
+        if (cachedAot?.first == AotArtifactKind.LITERT_NPU_AOT &&
+            accelerator != HardwareAccelerator.CPU &&
+            accelerator != HardwareAccelerator.GPU
+        ) {
+            try {
+                val env = NpuHardwareManager.createLiteRtNpuEnvironment(
+                    context = appContext,
+                    isAotBinary = false,
+                    profile = profile,
+                    compilerCacheDir = cachedAot.second,
+                    includePrepareLib = false
+                )
+                if (env != null) {
+                    npuEnvironment = env
+                    val npuOpts = CompiledModel.Options(setOf(Accelerator.NPU, Accelerator.CPU)).apply {
+                        if (profile.vendor == NpuVendor.QUALCOMM_HEXAGON) {
+                            qualcommOptions = CompiledModel.QualcommOptions(
+                                htpPerformanceMode = CompiledModel.QualcommOptions.HtpPerformanceMode.HIGH_PERFORMANCE
+                            )
+                        }
+                    }
+                    val m = CompiledModel.create(modelFile.absolutePath, npuOpts, env)
+                    return m to "NPU AoT (${profile.npuArchitecture})"
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Whisper cached NPU AoT load failed (${t.message}); cascading")
+                runCatching { npuEnvironment?.close() }
+                npuEnvironment = null
+            }
+        }
+        if (cachedAot?.first == AotArtifactKind.LITERT_GPU_CACHE && accelerator != HardwareAccelerator.CPU) {
+            try {
+                val gpuOpts = CompiledModel.Options(Accelerator.GPU).apply {
+                    gpuOptions = CompiledModel.GpuOptions(
+                        precision = CompiledModel.GpuOptions.Precision.FP32,
+                        serializationDir = cachedAot.second.absolutePath,
+                        modelCacheKey = "${cacheTag}_gpu_aot",
+                        serializeProgramCache = true
+                    )
+                }
+                val m = CompiledModel.create(modelFile.absolutePath, gpuOpts)
+                return m to "GPU OpenCL AoT"
+            } catch (t: Throwable) {
+                Log.w(TAG, "Whisper cached GPU AoT load failed (${t.message}); cascading")
+            }
+        }
+        if (cachedAot?.first == AotArtifactKind.LITERT_XNNPACK_CACHE) {
+            val cacheFile = File(cachedAot.second, "${cacheTag}_xnn.cache")
+            if (cacheFile.isFile) {
+                try {
+                    val cpuOpts = CompiledModel.Options(Accelerator.CPU).apply {
+                        cpuOptions = CompiledModel.CpuOptions(
+                            numThreads = cpuThreads,
+                            xnnPackFlags = null,
+                            xnnPackWeightCachePath = cacheFile.absolutePath
+                        )
+                    }
+                    val m = CompiledModel.create(modelFile.absolutePath, cpuOpts)
+                    return m to "CPU XNNPACK AoT ($cpuThreads threads)"
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Whisper cached XNNPACK AoT load failed (${t.message}); cascading")
+                }
+            }
+        }
+
         // Dynamic-range int4/int8 Whisper LiteRT graphs have no NPU AOT binaries and fail/stall under JIT NPU.
         // CPU XNNPACK is validated and fast; GPU OpenCL FP32 is attempted only when GPU is explicitly selected.
         if (accelerator == HardwareAccelerator.GPU) {
@@ -524,6 +603,8 @@ class WhisperLiteRtRecognizer(
                 runCatching { maskBuffer.close() }
                 runCatching { decOutBuf.close() }
                 runCatching { compiledModel.close() }
+                runCatching { npuEnvironment?.close() }
+                npuEnvironment = null
             }
         } catch (_: Throwable) {
         } finally {

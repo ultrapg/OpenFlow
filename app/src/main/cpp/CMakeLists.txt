@@ -36,3 +36,16 @@ else()
     target_link_options(openflow_llama_jni PRIVATE "-Wl,-z,max-page-size=16384")
     target_link_libraries(openflow_llama_jni log dl)
 endif()
+
+# Self-contained LiteRT v2.4.2 C-ABI dispatch library for Samsung Exynos AI LiteCore (ENN)
+add_library(LiteRtDispatch_Samsung SHARED
+    samsung_dispatch/enn_manager.cc
+    samsung_dispatch/samsung_dispatch.cc
+)
+target_include_directories(LiteRtDispatch_Samsung PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/samsung_dispatch")
+target_compile_options(LiteRtDispatch_Samsung PRIVATE -Os -fvisibility=hidden)
+target_link_options(LiteRtDispatch_Samsung PRIVATE
+    "-Wl,-soname=libLiteRtDispatch_Samsung.so"
+    "-Wl,-z,max-page-size=16384"
+)
+target_link_libraries(LiteRtDispatch_Samsung log dl)

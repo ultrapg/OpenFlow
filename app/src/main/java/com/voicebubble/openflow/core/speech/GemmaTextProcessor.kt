@@ -2497,9 +2497,10 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             llmChoice: LlmModelChoice,
             accelerator: HardwareAccelerator,
             hasHardwareNpu: Boolean,
-            hasCustomNpuModelFile: Boolean
+            hasCustomNpuModelFile: Boolean,
+            hasCompiledAotCache: Boolean = false
         ): Boolean {
-            val modelSupportsNpu = llmChoice.supportsNpuBackend || hasCustomNpuModelFile
+            val modelSupportsNpu = llmChoice.supportsNpuBackend || hasCustomNpuModelFile || hasCompiledAotCache
             if (!modelSupportsNpu) return false
             return accelerator == HardwareAccelerator.NPU ||
                 (accelerator == HardwareAccelerator.AUTO && hasHardwareNpu)
@@ -3072,9 +3073,10 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
 
             val profile = NpuHardwareManager.detectHardwareProfile()
             val metadata = detectModelMetadata(modelFile)
+            val compiledAotDir = OnDeviceAotCompiler.resolveLlmAotCacheDir(appContext, llmChoice, modelFile)
             effectiveSupportsThinking = metadata.supportsThinking
             if (candidates.isEmpty()) {
-                candidates = buildBackendCandidates(profile, metadata)
+                candidates = buildBackendCandidates(profile, metadata, compiledAotDir != null)
             }
 
             val tokenWindowCandidates = selectTokenWindowCandidates(
@@ -3139,13 +3141,22 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                             llmChoice = llmChoice,
                             isCpuBackend = isCpuCandidate
                         )
+                        val effectiveCacheDir = if (
+                            candidate.backend is Backend.NPU &&
+                            guardPlan.effectiveCacheDir != ":nocache" &&
+                            compiledAotDir != null
+                        ) {
+                            compiledAotDir.absolutePath
+                        } else {
+                            guardPlan.effectiveCacheDir
+                        }
                         val primaryConfig = EngineConfig(
                             modelPath = modelFile.absolutePath,
                             backend = candidate.backend,
                             visionBackend = null,
                             audioBackend = null,
                             maxNumTokens = maxTokens,
-                            cacheDir = guardPlan.effectiveCacheDir,
+                            cacheDir = effectiveCacheDir,
                             activationDataType = preferredActivationType
                         )
                         // Keep ExperimentalFlags.enableBenchmark = false in production so liblitertlm_jni.so
@@ -3166,7 +3177,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                                     visionBackend = null,
                                     audioBackend = null,
                                     maxNumTokens = maxTokens,
-                                    cacheDir = guardPlan.effectiveCacheDir,
+                                    cacheDir = effectiveCacheDir,
                                     activationDataType = null
                                 )
                                 ExperimentalFlags.enableBenchmark = false
@@ -3232,7 +3243,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
 
     private fun buildBackendCandidates(
         profile: NpuHardwareProfile,
-        metadata: DetectedModelMetadata
+        metadata: DetectedModelMetadata,
+        hasCompiledAotCache: Boolean = false
     ): List<BackendCandidate> {
         val nativeLibDir = appContext.applicationInfo.nativeLibraryDir ?: ""
         val isLowMem = memoryMode == GemmaMemoryMode.LOW_MEMORY
@@ -3251,7 +3263,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             llmChoice = llmChoice,
             accelerator = accelerator,
             hasHardwareNpu = profile.hasHardwareNpu,
-            hasCustomNpuModelFile = hasCustomNpuModelFile
+            hasCustomNpuModelFile = hasCustomNpuModelFile,
+            hasCompiledAotCache = hasCompiledAotCache
         )
 
         if (allowNpu) {
@@ -3270,10 +3283,11 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                     )
                 )
             }
+            val npuTag = if (hasCompiledAotCache) "LiteRT NPU AoT" else "LiteRT NPU"
             list.add(
                 BackendCandidate(
                     backend = Backend.NPU(nativeLibraryDir = isolatedNpuDir),
-                    label = "${profile.vendor.displayName} (LiteRT NPU)",
+                    label = "${profile.vendor.displayName} ($npuTag)",
                     isNpu = true,
                     enableMtp = false
                 )

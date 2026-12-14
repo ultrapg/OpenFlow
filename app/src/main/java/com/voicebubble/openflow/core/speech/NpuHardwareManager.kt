@@ -20,6 +20,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.providers.NNAPIFlags
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import android.system.Os
 import com.google.ai.edge.litert.Accelerator
@@ -34,7 +35,7 @@ enum class NpuVendor(val displayName: String, val runtimeName: String) {
     QUALCOMM_HEXAGON("Qualcomm Hexagon NPU", "QNN HTP / FastRPC CDSP"),
     MEDIATEK_NEUROPILOT("MediaTek NeuroPilot APU", "Neuron / APU MDLA"),
     GOOGLE_TENSOR("Google Tensor TPU", "EdgeTPU / DarwiNN"),
-    SAMSUNG_EXYNOS("Samsung Exynos NPU", "ENN / EDEN Runtime"),
+    SAMSUNG_EXYNOS("Samsung Exynos NPU", "Exynos AI LiteCore / ENN"),
     HISILICON_KIRIN("HiSilicon Kirin NPU", "HiAI DaVinci"),
     ROCKCHIP_RKNN("Rockchip NPU", "RKNN Runtime"),
     GENERIC_NNAPI("Android NNAPI Accelerator", "NNAPI Hardware HAL"),
@@ -78,6 +79,8 @@ data class NpuHardwareProfile(
  * - Rockchip RKNN & Android NNAPI (`libneuralnetworks.so`)
  */
 object NpuHardwareManager {
+
+    private const val TAG = "NpuHardwareManager"
 
     private val VENDOR_LIB_DIRS = listOf(
         "/vendor/lib64",
@@ -133,6 +136,9 @@ object NpuHardwareManager {
     )
 
     private val SAMSUNG_EXYNOS_LIBS = listOf(
+        "libenn_public_api_cpp.so",
+        "libenn_user.samsung_slsi.so",
+        "libLiteRtDispatch_Samsung.so",
         "libenn_user.so",
         "libenn_Wrapper.so",
         "libeden_rt.so",
@@ -157,6 +163,13 @@ object NpuHardwareManager {
 
     @Volatile
     private var cachedProfile: NpuHardwareProfile? = null
+
+    @Volatile
+    private var cachedAppContext: Context? = null
+
+    fun initAppContext(context: Context) {
+        cachedAppContext = context.applicationContext
+    }
 
     /**
      * Zero-I/O hardware summary suitable for immediate UI/Main-thread initialization while
@@ -333,20 +346,24 @@ object NpuHardwareManager {
             return NpuVendor.GOOGLE_TENSOR to arch
         }
 
-        // 4. Samsung Exynos NPU (ENN / EDEN)
+        // 4. Samsung Exynos NPU (Exynos AI LiteCore / ENN)
         val isExynos = norm.contains("exynos") ||
             norm.contains("s5e99") ||
             norm.contains("s5e88") ||
             norm.contains("s5e98") ||
+            norm.contains("e9965") ||
+            norm.contains("e9955") ||
+            norm.contains("e9945") ||
             norm.contains("erd")
 
         if (isExynos || hasExynosLibs) {
             val arch = when {
+                norm.contains("9965") || norm.contains("2600") -> "Exynos 2600 NPU"
                 norm.contains("9955") || norm.contains("2500") -> "Exynos 2500 NPU"
                 norm.contains("9945") || norm.contains("2400") -> "Exynos 2400 Dual-NPU"
                 norm.contains("9925") || norm.contains("2200") -> "Exynos 2200 Dual-NPU"
                 norm.contains("9840") || norm.contains("2100") -> "Exynos 2100 Triple-NPU"
-                else -> "Exynos ENN NPU"
+                else -> "Exynos AI LiteCore ENN NPU"
             }
             return NpuVendor.SAMSUNG_EXYNOS to arch
         }
@@ -378,6 +395,8 @@ object NpuHardwareManager {
 
     internal fun resolveQualcommHexagonArch(normSoc: String): String {
         return when {
+            normSoc.contains("sm8975") || normSoc.contains("sm8950") || normSoc.contains("8 elite gen 6") ->
+                "Hexagon V85 HTP"
             normSoc.contains("sm8850") || normSoc.contains("canoe") || normSoc.contains("8 elite gen 5") ->
                 "Hexagon V81 HTP"
             normSoc.contains("sm8750") || normSoc.contains("sun") || normSoc.contains("8 elite") ->
@@ -404,6 +423,16 @@ object NpuHardwareManager {
         }
     }
 
+    internal fun detectExynosSocTag(socSignature: String): String? {
+        val norm = socSignature.lowercase(Locale.ROOT)
+        return when {
+            norm.contains("9965") || norm.contains("e9965") || norm.contains("exynos 2600") -> "E9965"
+            norm.contains("9955") || norm.contains("e9955") || norm.contains("exynos 2500") -> "E9955"
+            norm.contains("9945") || norm.contains("e9945") || norm.contains("exynos 2400") -> "E9945"
+            else -> null
+        }
+    }
+
     internal fun computeOptimalCpuThreads(totalCores: Int, vendor: NpuVendor): Int {
         // On heterogeneous big.LITTLE / Prime+Perf+Efficiency mobile SoCs (e.g. 8-core Snapdragon / Dimensity),
         // scheduling more threads than performance cores causes little-core straggler stalls in XNNPACK.
@@ -426,6 +455,7 @@ object NpuHardwareManager {
         requested: HardwareAccelerator,
         lowMemoryPressure: Boolean
     ): String {
+        cachedAppContext = context.applicationContext
         val profile = detectHardwareProfile()
         val npuCacheDir = File(context.cacheDir, "litert_npu_cache").apply { mkdirs() }
         val threads = if (lowMemoryPressure) {
@@ -694,16 +724,17 @@ object NpuHardwareManager {
         if (preferDirectQnn &&
             (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport)
         ) {
-            val htpLib = profile.discoveredLibraries.firstOrNull { it.endsWith("libQnnHtp.so") }
-                ?: "/vendor/lib64/libQnnHtp.so"
-            val qnnOptions = mapOf(
-                "backend_path" to htpLib,
-                "htp_performance_mode" to if (lowMemoryPressure) "balanced" else "sustained_high_performance",
-                "enable_htp_fp16_precision" to "1"
-            )
-            runCatching {
-                sessionOptions.addQnn(qnnOptions)
-                activeProviders.add("QNN-HTP")
+            val htpLib = resolveStagedQnnHtpLibPath(cachedAppContext, profile)
+            if (htpLib != null) {
+                val qnnOptions = mapOf(
+                    "backend_path" to htpLib,
+                    "htp_performance_mode" to if (lowMemoryPressure) "balanced" else "sustained_high_performance",
+                    "enable_htp_fp16_precision" to "1"
+                )
+                runCatching {
+                    sessionOptions.addQnn(qnnOptions)
+                    activeProviders.add("QNN-HTP")
+                }
             }
         }
 
@@ -745,8 +776,34 @@ object NpuHardwareManager {
         return summary
     }
 
+    internal fun resolveStagedQnnHtpLibPath(
+        context: Context?,
+        profile: NpuHardwareProfile
+    ): String? {
+        val stagedDir = context?.let {
+            runCatching { LiteRtNpuLibraryManager.stageQairtRuntime(it) }.getOrNull()
+        }
+        if (stagedDir != null) {
+            val stagedHtp = File(stagedDir, "libQnnHtp.so")
+            if (stagedHtp.isFile) {
+                if (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport) {
+                    val baseDsp = profile.dspLibraryPath
+                        ?: "/vendor/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp"
+                    val dspPath = "${stagedDir.absolutePath};$baseDsp"
+                    runCatching {
+                        Os.setenv("ADSP_LIBRARY_PATH", dspPath, true)
+                        Os.setenv("CDSP_LIBRARY_PATH", dspPath, true)
+                    }
+                }
+                return stagedHtp.absolutePath
+            }
+        }
+        return profile.discoveredLibraries.firstOrNull { it.endsWith("libQnnHtp.so") }
+    }
+
     /**
      * Creates an [OrtSession] using [requested] hardware acceleration with an automatic safe cascade:
+     * 0. Pre-compiled Qualcomm QNN HTP AoT `EPContext` ONNX graph (when compiled via [OnDeviceAotCompiler])
      * 1. NPU/GPU + XNNPACK + CPU (when [allowNnapi] is true and [requested] permits NPU/GPU acceleration)
      * 2. XNNPACK SIMD + CPU fallback if QNN/NNAPI session compilation rejects graph ops
      * 3. Pure ONNX Runtime CPU fallback
@@ -761,6 +818,55 @@ object NpuHardwareManager {
         allowNnapiFp16: Boolean = true,
         disablePrepacking: Boolean = false
     ): ManagedOnnxSession {
+        val appCtx = cachedAppContext
+        val profile = detectHardwareProfile()
+        val compiledCtxFile = if (appCtx != null &&
+            !lowMemoryPressure &&
+            requested != HardwareAccelerator.CPU &&
+            requested != HardwareAccelerator.GPU &&
+            (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport)
+        ) {
+            OnDeviceAotCompiler.resolveCompiledOnnxContextFile(appCtx, modelPath)
+        } else {
+            null
+        }
+        if (compiledCtxFile != null && compiledCtxFile.isFile) {
+            val htpLib = resolveStagedQnnHtpLibPath(appCtx, profile)
+            if (htpLib != null) {
+                val ctxOptions = OrtSession.SessionOptions()
+                try {
+                    val threads = (intraThreadsOverride ?: profile.recommendedCpuThreads).coerceAtLeast(1)
+                    ctxOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                    ctxOptions.setIntraOpNumThreads(threads)
+                    ctxOptions.setInterOpNumThreads(1)
+                    ctxOptions.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+                    ctxOptions.addQnn(
+                        mapOf(
+                            "backend_path" to htpLib,
+                            "htp_performance_mode" to "sustained_high_performance",
+                            "enable_htp_fp16_precision" to "1"
+                        )
+                    )
+                    runCatching {
+                        ctxOptions.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
+                    }
+                    runCatching { ctxOptions.addCPU(true) }
+                    val session = env.createSession(compiledCtxFile.absolutePath, ctxOptions)
+                    DebugLogManager.logInfo(
+                        TAG,
+                        "Loaded QNN-HTP AoT context ${compiledCtxFile.name} for ${File(modelPath).name}"
+                    )
+                    return ManagedOnnxSession(session, ctxOptions, "QNN-HTP AoT -> XNNPACK")
+                } catch (t: Throwable) {
+                    runCatching { ctxOptions.close() }
+                    DebugLogManager.logWarn(
+                        TAG,
+                        "QNN-HTP AoT context load failed for ${compiledCtxFile.name} (${t.message}); falling back to standard model"
+                    )
+                }
+            }
+        }
+
         val attemptNnapi = allowNnapi && !lowMemoryPressure && requested != HardwareAccelerator.CPU
         if (attemptNnapi) {
             val nnapiOptions = OrtSession.SessionOptions()
@@ -827,19 +933,37 @@ object NpuHardwareManager {
     }
 
     /**
-     * Creates a LiteRT NPU [Environment] backed by the bundled/vendor-isolated QAIRT/Neuron/EdgeTPU
+     * Creates a LiteRT NPU [Environment] backed by the bundled/vendor-isolated QAIRT/Neuron/EdgeTPU/Samsung
      * dispatch and compiler plugin libraries, returning `null` if NPU dispatch is unavailable.
      */
     fun createLiteRtNpuEnvironment(
         context: Context,
         isAotBinary: Boolean,
-        profile: NpuHardwareProfile
+        profile: NpuHardwareProfile,
+        compilerCacheDir: File? = null,
+        includePrepareLib: Boolean = false
     ): Environment? {
+        val appContext = context.applicationContext
+        cachedAppContext = appContext
         val vendorDir = LiteRtNpuLibraryManager.resolveNpuDispatchDir(
-            context = context,
+            context = appContext,
             vendor = profile.vendor,
-            includeCompilerPlugin = !isAotBinary
+            includeCompilerPlugin = !isAotBinary,
+            includePrepareLib = includePrepareLib
         ) ?: return null
+
+        if (profile.vendor == NpuVendor.SAMSUNG_EXYNOS) {
+            runCatching { Os.setenv("ENN_PREFER_FP16", "1", true) }
+        } else if (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport) {
+            val baseDspPath = profile.dspLibraryPath
+                ?: "/vendor/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp"
+            val dspPath = "${vendorDir.absolutePath};$baseDspPath"
+            runCatching {
+                Os.setenv("ADSP_LIBRARY_PATH", dspPath, true)
+                Os.setenv("CDSP_LIBRARY_PATH", dspPath, true)
+                Os.setenv("QNN_LIBRARY_PATH", vendorDir.absolutePath, true)
+            }
+        }
 
         val envOptions = buildMap {
             put(Environment.Option.DispatchLibraryDir, vendorDir.absolutePath)
@@ -847,11 +971,21 @@ object NpuHardwareManager {
                 put(Environment.Option.CompilerPluginLibraryDir, vendorDir.absolutePath)
             }
         }
+        val cacheWrappedContext: Context? = if (compilerCacheDir != null) {
+            compilerCacheDir.mkdirs()
+            object : ContextWrapper(appContext) {
+                override fun getCacheDir(): File = compilerCacheDir
+            }
+        } else if (!isAotBinary) {
+            appContext
+        } else {
+            null
+        }
         val env = runCatching {
-            if (isAotBinary) {
+            if (cacheWrappedContext == null) {
                 Environment.create(envOptions)
             } else {
-                Environment.create(context, envOptions, true)
+                Environment.create(cacheWrappedContext, envOptions, true)
             }
         }.getOrElse { err ->
             DebugLogManager.logWarn(

@@ -111,6 +111,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.voicebubble.openflow.core.speech.AotArtifactKind
+import com.voicebubble.openflow.core.speech.AotCompileSessionState
+import com.voicebubble.openflow.core.speech.AotCompileState
+import com.voicebubble.openflow.core.speech.AotCompileTarget
+import com.voicebubble.openflow.core.speech.AotCompiledInfo
 import com.voicebubble.openflow.core.speech.FlowFieldContext
 import com.voicebubble.openflow.core.speech.GemmaTextProcessor
 import com.voicebubble.openflow.core.speech.LlmBenchmarkResult
@@ -118,9 +123,11 @@ import com.voicebubble.openflow.core.speech.LlmSinglePassMetrics
 import com.voicebubble.openflow.core.speech.ModelLoadState
 import com.voicebubble.openflow.core.speech.NpuHardwareManager
 import com.voicebubble.openflow.core.speech.NpuVendor
+import com.voicebubble.openflow.core.speech.OnDeviceAotCompiler
 import com.voicebubble.openflow.core.speech.OpenAiCompatibleClient
 import com.voicebubble.openflow.core.speech.PipelinePhase
 import com.voicebubble.openflow.core.speech.SmartPipeline
+import com.voicebubble.openflow.settings.ExynosAotSoc
 import com.voicebubble.openflow.settings.Cleanup1Tone
 import com.voicebubble.openflow.settings.CleanupTaggerStyle
 import com.voicebubble.openflow.settings.CohereTranscribeVariant
@@ -179,8 +186,10 @@ fun SpeechRecognitionSettingsSection(
     val downloadState by ModelDownloadManager.sessionState.collectAsState()
     val pipelineStatus by smartPipeline.pipelineStatus.collectAsState()
     val storageVersion by DesertAntModelStorage.storageVersion.collectAsState()
+    val aotCompileSession by OnDeviceAotCompiler.compileState.collectAsState()
 
     var storageRefreshTick by remember { mutableIntStateOf(0) }
+    var aotRefreshTick by remember { mutableIntStateOf(0) }
     var newVocabInput by remember { mutableStateOf("") }
     var customPromptDraft by remember { mutableStateOf(settings.gemmaCustomPrompt) }
     LaunchedEffect(settings.gemmaCustomPrompt) {
@@ -361,6 +370,7 @@ fun SpeechRecognitionSettingsSection(
                                     diskBytesMap[model] ?: 0L
                                 )
                                 if (DesertAntModelStorage.deleteModelCache(context, model, allowRequired = true)) {
+                                    clearAotCachesForDesertModel(context, model)
                                     deletedModels.add(model)
                                     freedBytes += bytesBefore
                                 }
@@ -511,6 +521,7 @@ fun SpeechRecognitionSettingsSection(
                             } else {
                                 val variantFreed = DesertAntModelStorage.deleteParakeetVariantCache(context, variant)
                                 if (variantFreed > 0L) {
+                                    OnDeviceAotCompiler.clearCompiledCache(context, "stt_parakeet_ultra_${variant.id}")
                                     deletedVariants.add(variant)
                                     freedBytes += variantFreed
                                 }
@@ -575,6 +586,7 @@ fun SpeechRecognitionSettingsSection(
                             } else {
                                 val variantFreed = DesertAntModelStorage.deleteCohereVariantCache(context, variant)
                                 if (variantFreed > 0L) {
+                                    OnDeviceAotCompiler.clearCompiledCache(context, "stt_cohere_${variant.id}")
                                     deletedVariants.add(variant)
                                     freedBytes += variantFreed
                                 }
@@ -636,6 +648,7 @@ fun SpeechRecognitionSettingsSection(
                             } else {
                                 val f = DesertAntModelStorage.deleteParakeetV3VariantCache(context, variant)
                                 if (f > 0L) {
+                                    OnDeviceAotCompiler.clearCompiledCache(context, "stt_parakeet_v3_${variant.id}")
                                     deleted.add(variant)
                                     freedBytes += f
                                 }
@@ -686,6 +699,7 @@ fun SpeechRecognitionSettingsSection(
                             } else {
                                 val f = DesertAntModelStorage.deleteFluidSpeechProVariantCache(context, variant)
                                 if (f > 0L) {
+                                    OnDeviceAotCompiler.clearCachesForModelPrefix(context, "stt_fluid_speech_pro_${variant.id}_")
                                     deleted.add(variant)
                                     freedBytes += f
                                 }
@@ -737,6 +751,7 @@ fun SpeechRecognitionSettingsSection(
                             } else {
                                 val f = DesertAntModelStorage.deleteWhisperVariantCache(context, wf, variant)
                                 if (f > 0L) {
+                                    OnDeviceAotCompiler.clearCompiledCache(context, "stt_${wf.id}_${variant.id}")
                                     deleted.add(variant)
                                     freedBytes += f
                                 }
@@ -847,6 +862,7 @@ fun SpeechRecognitionSettingsSection(
                                     diskBytesMap[model] ?: 0L
                                 )
                                 if (DesertAntModelStorage.deleteModelCache(context, model, allowRequired = true)) {
+                                    clearAotCachesForDesertModel(context, model)
                                     freedBytes += bytesBefore
                                     removedCount++
                                 }
@@ -859,6 +875,7 @@ fun SpeechRecognitionSettingsSection(
                             } else {
                                 val chunkFreed = DesertAntModelStorage.deleteNemotronChunkCache(context, chunk)
                                 if (chunkFreed > 0L) {
+                                    OnDeviceAotCompiler.clearCompiledCache(context, "stt_nemotron_${chunk.id}")
                                     freedBytes += chunkFreed
                                     removedCount++
                                 }
@@ -871,6 +888,7 @@ fun SpeechRecognitionSettingsSection(
                             } else {
                                 val variantFreed = DesertAntModelStorage.deleteParakeetVariantCache(context, variant)
                                 if (variantFreed > 0L) {
+                                    OnDeviceAotCompiler.clearCompiledCache(context, "stt_parakeet_ultra_${variant.id}")
                                     freedBytes += variantFreed
                                     removedCount++
                                 }
@@ -883,6 +901,7 @@ fun SpeechRecognitionSettingsSection(
                             } else {
                                 val variantFreed = DesertAntModelStorage.deleteCohereVariantCache(context, variant)
                                 if (variantFreed > 0L) {
+                                    OnDeviceAotCompiler.clearCompiledCache(context, "stt_cohere_${variant.id}")
                                     freedBytes += variantFreed
                                     removedCount++
                                 }
@@ -894,6 +913,7 @@ fun SpeechRecognitionSettingsSection(
                             } else {
                                 val freed = DesertAntModelStorage.deleteParakeetV3VariantCache(context, variant)
                                 if (freed > 0L) {
+                                    OnDeviceAotCompiler.clearCompiledCache(context, "stt_parakeet_v3_${variant.id}")
                                     freedBytes += freed
                                     removedCount++
                                 }
@@ -905,6 +925,7 @@ fun SpeechRecognitionSettingsSection(
                             } else {
                                 val freed = DesertAntModelStorage.deleteFluidSpeechProVariantCache(context, variant)
                                 if (freed > 0L) {
+                                    OnDeviceAotCompiler.clearCachesForModelPrefix(context, "stt_fluid_speech_pro_${variant.id}_")
                                     freedBytes += freed
                                     removedCount++
                                 }
@@ -916,6 +937,7 @@ fun SpeechRecognitionSettingsSection(
                             } else {
                                 val freed = DesertAntModelStorage.deleteWhisperVariantCache(context, wf, variant)
                                 if (freed > 0L) {
+                                    OnDeviceAotCompiler.clearCompiledCache(context, "stt_${wf.id}_${variant.id}")
                                     freedBytes += freed
                                     removedCount++
                                 }
@@ -2484,6 +2506,39 @@ fun SpeechRecognitionSettingsSection(
                         onPersistSettings = persistAndReload
                     )
                 }
+
+                val sttAotTarget = remember(settings, storageRefreshTick, storageVersion, aotRefreshTick) {
+                    OnDeviceAotCompiler.resolveSttTarget(context, settings)
+                }
+                val isSelectedSttDownloaded = when (activeEngine) {
+                    SttEngine.VOZ_EAR -> false
+                    SttEngine.PARAKEET_ULTRA -> settings.parakeetUltraVariant in cachedParakeetVariants
+                    SttEngine.PARAKEET_V3 -> settings.parakeetV3Variant in cachedParakeetV3Variants
+                    SttEngine.FLUID_SPEECH_PRO -> settings.fluidSpeechProVariant in cachedFluidSpeechVariants
+                    SttEngine.COHERE_TRANSCRIBE_2_NANO -> settings.cohereTranscribeVariant in cachedCohereVariants
+                    SttEngine.NEMOTRON_3_5_LIVE -> downloadedStatusMap[DesertAntModel.NEMOTRON_3_5_INT8] == true
+                    SttEngine.PARAKEET_REDUX -> downloadedStatusMap[DesertAntModel.PARAKEET_REDUX] == true
+                    SttEngine.WHISPER_LARGE_V3_TURBO,
+                    SttEngine.WHISPER_LARGE_V3,
+                    SttEngine.WHISPER_MEDIUM,
+                    SttEngine.WHISPER_SMALL -> {
+                        val wf = activeEngine.whisperFamily
+                        wf != null && settings.activeWhisperVariant(wf) in cachedWhisperVariants[wf].orEmpty()
+                    }
+                }
+                if (sttAotTarget != null && isSelectedSttDownloaded) {
+                    OnDeviceAotCompileCard(
+                        target = sttAotTarget,
+                        isModelDownloaded = true,
+                        compileSession = aotCompileSession,
+                        refreshTick = aotRefreshTick + storageRefreshTick + storageVersion,
+                        smartPipeline = smartPipeline,
+                        onStateChanged = {
+                            aotRefreshTick++
+                            smartPipeline.reloadSettingsAsync(ModelSettings.load(context))
+                        }
+                    )
+                }
             }
         }
 
@@ -3269,6 +3324,23 @@ fun SpeechRecognitionSettingsSection(
                                         }
                                     }
                                 }
+
+                                val localAiAotTarget = remember(selectedLlm, isSelectedLlmDownloaded, storageRefreshTick, storageVersion, aotRefreshTick) {
+                                    OnDeviceAotCompiler.resolveLocalAiTarget(context, selectedLlm)
+                                }
+                                if (localAiAotTarget != null && isSelectedLlmDownloaded) {
+                                    OnDeviceAotCompileCard(
+                                        target = localAiAotTarget,
+                                        isModelDownloaded = true,
+                                        compileSession = aotCompileSession,
+                                        refreshTick = aotRefreshTick + storageRefreshTick + storageVersion,
+                                        smartPipeline = smartPipeline,
+                                        onStateChanged = {
+                                            aotRefreshTick++
+                                            smartPipeline.reloadSettingsAsync(ModelSettings.load(context))
+                                        }
+                                    )
+                                }
                             }
                             else -> {
                                 key("openai_llm_endpoint") {
@@ -3968,6 +4040,14 @@ fun SpeechRecognitionSettingsSection(
                         Text(
                             text = pipelineStatus.detectedNpuSummary,
                             style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val aotHardwareSummary = remember(pipelineStatus.detectedNpuSummary) {
+                            OnDeviceAotCompiler.hardwareAoTCapabilitySummary(context)
+                        }
+                        Text(
+                            text = aotHardwareSummary,
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -6444,11 +6524,12 @@ internal fun ParakeetUltraVariantSelector(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         if (displayVariant == ParakeetUltraVariant.LITERT_NPU) {
+            val exynosSoc = remember { ExynosAotSoc.detectCurrentDevice() }
             Text(
-                text = if (detectedSoc != null) {
-                    "NPU ready: ${detectedSoc.chipDisplayName}"
-                } else {
-                    "Fallback: JIT NPU / GPU / CPU"
+                text = when {
+                    detectedSoc != null -> "NPU ready: ${detectedSoc.chipDisplayName}"
+                    exynosSoc != null -> "Exynos AI LiteCore ENN (${exynosSoc.chipDisplayName}) · GPU/CPU cache for portable graphs"
+                    else -> "Fallback: JIT NPU / GPU / CPU"
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = if (detectedSoc != null) statusGreenText() else MaterialTheme.colorScheme.onSurfaceVariant
@@ -7742,6 +7823,203 @@ private fun <T> StorageVariantListBlock(
                                 modifier = Modifier.size(16.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun clearAotCachesForDesertModel(context: Context, model: DesertAntModel) {
+    when (model) {
+        DesertAntModel.PARAKEET_ULTRA -> OnDeviceAotCompiler.clearCachesForModelPrefix(context, "stt_parakeet_ultra_")
+        DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> OnDeviceAotCompiler.clearCachesForModelPrefix(context, "stt_cohere_")
+        DesertAntModel.PARAKEET_V3 -> OnDeviceAotCompiler.clearCachesForModelPrefix(context, "stt_parakeet_v3_")
+        DesertAntModel.FLUID_SPEECH_PRO -> OnDeviceAotCompiler.clearCachesForModelPrefix(context, "stt_fluid_speech_pro_")
+        DesertAntModel.WHISPER_LARGE_V3_TURBO,
+        DesertAntModel.WHISPER_LARGE_V3,
+        DesertAntModel.WHISPER_MEDIUM,
+        DesertAntModel.WHISPER_SMALL -> OnDeviceAotCompiler.clearCachesForModelPrefix(context, "stt_${model.id}_")
+        DesertAntModel.PARAKEET_REDUX -> OnDeviceAotCompiler.clearCompiledCache(context, "stt_parakeet_redux")
+        DesertAntModel.NEMOTRON_3_5_INT8 -> OnDeviceAotCompiler.clearCachesForModelPrefix(context, "stt_nemotron_")
+        DesertAntModel.CLEANUP_TAGGER_V3_1,
+        DesertAntModel.S1_MINI,
+        DesertAntModel.GEMMA_4_E2B -> OnDeviceAotCompiler.clearCompiledCache(context, "llm_${model.id}")
+        else -> Unit
+    }
+}
+
+@Composable
+private fun OnDeviceAotCompileCard(
+    target: AotCompileTarget,
+    isModelDownloaded: Boolean,
+    compileSession: AotCompileSessionState,
+    refreshTick: Int,
+    smartPipeline: SmartPipeline,
+    onStateChanged: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var aotInfo by remember(target.targetKey) { mutableStateOf<AotCompiledInfo?>(null) }
+
+    LaunchedEffect(
+        target.targetKey,
+        refreshTick,
+        compileSession.isCompiling,
+        compileSession.activeTargetKey
+    ) {
+        val loaded = withContext(Dispatchers.IO) {
+            OnDeviceAotCompiler.inspectStatus(context, target)
+        }
+        aotInfo = loaded
+    }
+
+    val info = aotInfo
+    val isThisCompiling = compileSession.isCompiling && compileSession.activeTargetKey == target.targetKey
+    val effectiveState = when {
+        isThisCompiling -> AotCompileState.COMPILING
+        info != null -> info.state
+        else -> AotCompileState.NOT_COMPILED
+    }
+
+    val badgeText = when (effectiveState) {
+        AotCompileState.COMPILING -> "Compiling..."
+        AotCompileState.PRECOMPILED_AOT -> "Pre-compiled AoT"
+        AotCompileState.COMPILED -> "AoT Ready"
+        AotCompileState.STALE -> "Stale"
+        AotCompileState.FAILED -> "Failed"
+        AotCompileState.UNSUPPORTED -> "Info"
+        AotCompileState.NOT_COMPILED -> "Not Compiled"
+    }
+    val badgeEmphasized = effectiveState == AotCompileState.PRECOMPILED_AOT ||
+        effectiveState == AotCompileState.COMPILED ||
+        effectiveState == AotCompileState.COMPILING
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "On-Device AoT",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                CapabilityBadge(
+                    text = badgeText,
+                    emphasized = badgeEmphasized
+                )
+            }
+
+            if (isThisCompiling) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = compileSession.statusMessage.ifBlank { "Compiling ${target.displayName}..." },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                val hardwareSummary = remember(target.targetKey) {
+                    OnDeviceAotCompiler.hardwareAoTCapabilitySummary(context)
+                }
+                val detailText = when (effectiveState) {
+                    AotCompileState.PRECOMPILED_AOT -> {
+                        val sizeStr = info?.cacheBytes?.let { formatStorageBytesLabel(it) } ?: ""
+                        "Using pre-compiled ${info?.backendLabel ?: "NPU"} AoT binary${if (sizeStr.isNotEmpty()) " ($sizeStr)" else ""}."
+                    }
+                    AotCompileState.COMPILED -> {
+                        val sizeStr = info?.cacheBytes?.let { formatStorageBytesLabel(it) } ?: ""
+                        val durStr = if ((info?.compileDurationMs ?: 0L) > 0L) {
+                            String.format(Locale.US, " · %.1fs", (info?.compileDurationMs ?: 0L) / 1000.0)
+                        } else ""
+                        "${info?.backendLabel ?: info?.artifactKind?.label ?: "AoT"} · $sizeStr$durStr"
+                    }
+                    AotCompileState.FAILED -> info?.errorMessage ?: "On-device AoT compilation failed."
+                    AotCompileState.UNSUPPORTED -> info?.errorMessage ?: hardwareSummary
+                    else -> hardwareSummary
+                }
+                Text(
+                    text = detailText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (effectiveState == AotCompileState.FAILED) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                if (effectiveState == AotCompileState.COMPILED && !info?.errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = info?.errorMessage ?: "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (effectiveState != AotCompileState.PRECOMPILED_AOT) {
+                val showClear = !isThisCompiling && info != null &&
+                    (info.cacheBytes > 0L ||
+                        effectiveState == AotCompileState.FAILED ||
+                        effectiveState == AotCompileState.STALE ||
+                        effectiveState == AotCompileState.UNSUPPORTED)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = {
+                            OnDeviceAotCompiler.compileTargetAsync(
+                                context = context,
+                                target = target,
+                                smartPipeline = smartPipeline,
+                                onFinished = {
+                                    scope.launch(Dispatchers.Main) {
+                                        onStateChanged()
+                                    }
+                                }
+                            )
+                        },
+                        enabled = isModelDownloaded && !compileSession.isCompiling,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Bolt,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            when {
+                                isThisCompiling -> "Compiling..."
+                                effectiveState == AotCompileState.STALE || effectiveState == AotCompileState.FAILED -> "Recompile AoT"
+                                else -> "Compile AoT"
+                            }
+                        )
+                    }
+                    if (showClear) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        OnDeviceAotCompiler.clearCompiledCache(context, target.targetKey)
+                                    }
+                                    onStateChanged()
+                                }
+                            }
+                        ) {
+                            Text("Clear")
                         }
                     }
                 }

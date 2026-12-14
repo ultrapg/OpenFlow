@@ -27,6 +27,7 @@ import com.google.ai.edge.litert.Environment
 import com.google.ai.edge.litert.TensorBuffer
 import com.google.ai.edge.litert.TensorType
 import com.voicebubble.openflow.core.debug.DebugLogManager
+import com.voicebubble.openflow.settings.ExynosAotSoc
 import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.ParakeetV3AotSoc
 import com.voicebubble.openflow.settings.ParakeetV3Variant
@@ -349,6 +350,10 @@ class ParakeetV3LiteRtRecognizer(
         gpuCacheDir: File
     ): Pair<CompiledModel, String> {
         val aotFile = aotSoc?.fileName?.let { File(modelDir, it) }?.takeIf { it.isFile }
+        val exynosSoc = ExynosAotSoc.detectCurrentDevice()
+        val exynosAotFile = exynosSoc?.parakeetV3CandidateFileNames
+            ?.map { File(modelDir, it) }
+            ?.firstOrNull { it.isFile }
         val portableFile = File(modelDir, PORTABLE_I8_FILE)
 
         fun createCpuModel(modelFile: File, cacheTag: String): CompiledModel {
@@ -370,6 +375,21 @@ class ParakeetV3LiteRtRecognizer(
                         cpuOptions = CompiledModel.CpuOptions(numThreads = cpuThreads, xnnPackFlags = null)
                     }
                 )
+            }
+        }
+
+        if (variant == ParakeetV3Variant.LITERT_NPU && exynosAotFile != null && exynosSoc != null && aotFile == null) {
+            try {
+                val env = NpuHardwareManager.createLiteRtNpuEnvironment(appContext, isAotBinary = true, profile = profile)
+                    ?: throw IllegalStateException("Exynos AI LiteCore ENN dispatch unavailable")
+                npuEnvironment = env
+                val opts = CompiledModel.Options(setOf(Accelerator.NPU, Accelerator.CPU))
+                val model = CompiledModel.create(exynosAotFile.absolutePath, opts, env)
+                return model to "NPU AOT (${exynosSoc.chipDisplayName} · Exynos LiteCore)"
+            } catch (t: Throwable) {
+                runCatching { npuEnvironment?.close() }
+                npuEnvironment = null
+                if (!portableFile.isFile) throw t
             }
         }
 
@@ -403,6 +423,80 @@ class ParakeetV3LiteRtRecognizer(
         }
 
         require(portableFile.isFile) { "Missing ${portableFile.name} in ${modelDir.absolutePath}" }
+
+        val aotTarget = AotCompileTarget.SttLiteRt(
+            targetKey = "stt_parakeet_v3_${variant.id}",
+            displayName = "Parakeet V3 (${variant.shortLabel})",
+            sourceFile = portableFile,
+            precompiledSocLabel = null,
+            cacheKeyPrefix = "parakeet_v3_i8",
+            preferredGpuPrecision = CompiledModel.GpuOptions.Precision.FP32
+        )
+        val cachedAot = OnDeviceAotCompiler.resolveLiteRtAotCache(appContext, aotTarget)
+        if (cachedAot?.first == AotArtifactKind.LITERT_NPU_AOT &&
+            accelerator != HardwareAccelerator.CPU &&
+            accelerator != HardwareAccelerator.GPU
+        ) {
+            try {
+                val env = NpuHardwareManager.createLiteRtNpuEnvironment(
+                    context = appContext,
+                    isAotBinary = false,
+                    profile = profile,
+                    compilerCacheDir = cachedAot.second,
+                    includePrepareLib = false
+                )
+                if (env != null) {
+                    npuEnvironment = env
+                    val opts = CompiledModel.Options(setOf(Accelerator.NPU, Accelerator.CPU)).apply {
+                        if (profile.vendor == NpuVendor.QUALCOMM_HEXAGON) {
+                            qualcommOptions = CompiledModel.QualcommOptions(
+                                htpPerformanceMode = CompiledModel.QualcommOptions.HtpPerformanceMode.HIGH_PERFORMANCE
+                            )
+                        }
+                    }
+                    val model = CompiledModel.create(portableFile.absolutePath, opts, env)
+                    return model to "NPU AoT (${profile.npuArchitecture})"
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Parakeet V3 cached NPU AoT load failed (${t.message})")
+                runCatching { npuEnvironment?.close() }
+                npuEnvironment = null
+            }
+        }
+        if (cachedAot?.first == AotArtifactKind.LITERT_GPU_CACHE && accelerator != HardwareAccelerator.CPU) {
+            try {
+                val gpuOpts = CompiledModel.Options(Accelerator.GPU).apply {
+                    gpuOptions = CompiledModel.GpuOptions(
+                        precision = CompiledModel.GpuOptions.Precision.FP32,
+                        serializationDir = cachedAot.second.absolutePath,
+                        modelCacheKey = "${aotTarget.cacheKeyPrefix}_gpu_aot",
+                        serializeProgramCache = true
+                    )
+                }
+                val model = CompiledModel.create(portableFile.absolutePath, gpuOpts)
+                return model to "GPU OpenCL AoT"
+            } catch (t: Throwable) {
+                Log.w(TAG, "Parakeet V3 cached GPU AoT load failed (${t.message})")
+            }
+        }
+        if (cachedAot?.first == AotArtifactKind.LITERT_XNNPACK_CACHE) {
+            val cacheFile = File(cachedAot.second, "${aotTarget.cacheKeyPrefix}_xnn.cache")
+            if (cacheFile.isFile) {
+                try {
+                    val opts = CompiledModel.Options(Accelerator.CPU).apply {
+                        cpuOptions = CompiledModel.CpuOptions(
+                            numThreads = cpuThreads,
+                            xnnPackFlags = null,
+                            xnnPackWeightCachePath = cacheFile.absolutePath
+                        )
+                    }
+                    val model = CompiledModel.create(portableFile.absolutePath, opts)
+                    return model to "CPU XNNPACK AoT ($cpuThreads threads)"
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Parakeet V3 cached XNNPACK AoT load failed (${t.message})")
+                }
+            }
+        }
 
         if (accelerator == HardwareAccelerator.NPU) {
             try {
@@ -528,6 +622,11 @@ class ParakeetV3LiteRtRecognizer(
             TensorType.ElementType.INT -> encIn[0].writeInt(IntArray(encInputFloats.size) { encInputFloats[it].toInt() })
             TensorType.ElementType.INT64 -> encIn[0].writeLong(LongArray(encInputFloats.size) { encInputFloats[it].toLong() })
             TensorType.ElementType.INT8 -> encIn[0].writeInt8(ByteArray(encInputFloats.size) { encInputFloats[it].toInt().toByte() })
+            TensorType.ElementType.INT16 -> encIn[0].writeInt16(
+                ShortArray(encInputFloats.size) {
+                    encInputFloats[it].toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                }
+            )
             TensorType.ElementType.BOOLEAN -> encIn[0].writeBoolean(BooleanArray(encInputFloats.size) { encInputFloats[it] > 0.5f })
         }
         compiledModel.run(encIn, encOut, SIG_ENCODE)

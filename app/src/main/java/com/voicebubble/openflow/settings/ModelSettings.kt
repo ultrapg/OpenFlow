@@ -338,6 +338,18 @@ enum class ParakeetUltraAotSoc(
         encoderSizeBytes = 1_243_877_696L,
         encoderSha256 = "0f78fbfd8471b12bb19dafb82e2320107d853067befba86e941f3908a453454c"
     ),
+    QUALCOMM_SM8950(
+        socTag = "Qualcomm_SM8950",
+        chipDisplayName = "Snapdragon 8 Elite Gen 6",
+        encoderSizeBytes = 1_250_621_216L,
+        encoderSha256 = "611dc4b622e6f7fd9c3721764967cbd542e8ea7d29921032cdc0b4026937ebbb"
+    ),
+    QUALCOMM_SM8975(
+        socTag = "Qualcomm_SM8975",
+        chipDisplayName = "Snapdragon 8 Elite Extreme Gen 6",
+        encoderSizeBytes = 1_252_284_192L,
+        encoderSha256 = "7d5986ac54ef241fa0c6ad4784078799b14b01a114f82e0783dfa6877d7b49ef"
+    ),
     MEDIATEK_MT6991(
         socTag = "MediaTek_MT6991",
         chipDisplayName = "Dimensity 9400",
@@ -373,6 +385,10 @@ enum class ParakeetUltraAotSoc(
         fun detect(socSignature: String, sdkInt: Int): ParakeetUltraAotSoc? {
             val norm = socSignature.lowercase(Locale.ROOT)
             return when {
+                norm.contains("sm8975") || norm.contains("8 elite extreme gen 6") ->
+                    QUALCOMM_SM8975
+                norm.contains("sm8950") || norm.contains("8 elite gen 6") ->
+                    QUALCOMM_SM8950
                 norm.contains("sm8850") || Regex("\\bcanoe\\b").containsMatchIn(norm) || norm.contains("8 elite gen 5") ->
                     QUALCOMM_SM8850
                 norm.contains("sm8750") || Regex("\\bsun\\b").containsMatchIn(norm) || norm.contains("8 elite") ->
@@ -397,6 +413,64 @@ enum class ParakeetUltraAotSoc(
             return runCatching {
                 val profile = NpuHardwareManager.detectHardwareProfile()
                 detect(profile.socModel, Build.VERSION.SDK_INT)
+            }.getOrNull()
+        }
+    }
+}
+
+/**
+ * Samsung Exynos AI LiteCore SoC targets (`libenn_public_api_cpp.so` ENN NPU runtime).
+ * Used to match local/pre-compiled Exynos AoT binaries (`Samsung_E9965` / `E9955` / `E9945`)
+ * without broken remote downloads when upstream repositories do not host Exynos AoT files.
+ */
+enum class ExynosAotSoc(
+    val socTag: String,
+    val socModelId: String,
+    val chipDisplayName: String
+) {
+    SAMSUNG_E9965(
+        socTag = "Samsung_E9965",
+        socModelId = "E9965",
+        chipDisplayName = "Exynos 2600"
+    ),
+    SAMSUNG_E9955(
+        socTag = "Samsung_E9955",
+        socModelId = "E9955",
+        chipDisplayName = "Exynos 2500"
+    ),
+    SAMSUNG_E9945(
+        socTag = "Samsung_E9945",
+        socModelId = "E9945",
+        chipDisplayName = "Exynos 2400"
+    );
+
+    val parakeetUltraEncoderFileName: String
+        get() = "parakeet_ultra_encoder_30s_f16_${socTag}.tflite"
+
+    val parakeetV3CandidateFileNames: List<String>
+        get() = listOf(
+            "parakeet_tdt_0.6b_v3_5s_f32_stateful_${socTag}.tflite",
+            "parakeet_tdt_0.6b_v3_5s_i8_stateful_${socTag}.tflite"
+        )
+
+    companion object {
+        fun detect(socSignature: String): ExynosAotSoc? {
+            val norm = socSignature.lowercase(Locale.ROOT)
+            return when {
+                norm.contains("9965") || norm.contains("e9965") || norm.contains("exynos 2600") ->
+                    SAMSUNG_E9965
+                norm.contains("9955") || norm.contains("e9955") || norm.contains("exynos 2500") ->
+                    SAMSUNG_E9955
+                norm.contains("9945") || norm.contains("e9945") || norm.contains("exynos 2400") ->
+                    SAMSUNG_E9945
+                else -> null
+            }
+        }
+
+        fun detectCurrentDevice(): ExynosAotSoc? {
+            return runCatching {
+                val profile = NpuHardwareManager.detectHardwareProfile()
+                detect(profile.socModel)
             }.getOrNull()
         }
     }
@@ -3310,7 +3384,12 @@ object DesertAntModelStorage {
             if (cached != null) {
                 val dirLastMod = targetDir.lastModified()
                 if (dirLastMod > 0L && dirLastMod == cached.first && artifacts.size.toLong() == cached.second) {
-                    return true
+                    val hasPartFile = artifacts.any { File(targetDir, "${it.relativePath}.part").exists() }
+                    if (!hasPartFile) {
+                        return true
+                    }
+                    directoryCompleteCache.remove(dirKey)
+                    return false
                 }
             }
         }

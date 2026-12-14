@@ -38,9 +38,19 @@ internal data class VendorDispatchSpec(
 object LiteRtNpuLibraryManager {
 
     private const val TAG = "LiteRtNpuLibraryManager"
-    const val QAIRT_VERSION = "2.50"
+    const val QAIRT_VERSION = "2.52"
     const val QAIRT_ASSET_DIR = "qnnlibs_litert"
-    private const val QAIRT_STORE_DIR_NAME = "litert_npu_qnn_250"
+    const val QAIRT_PREPARE_ASSET_DIR = "qnnlibs_prepare"
+    const val QAIRT_PREPARE_LIB_NAME = "libQnnHtpPrepare.so"
+    private const val QAIRT_STORE_DIR_NAME = "litert_npu_qnn_252"
+    private const val QAIRT_PREPARE_STORE_DIR_NAME = "litert_npu_qnn_252_prepare"
+
+    private val ENN_SYSTEM_RUNTIME_PATHS = listOf(
+        "/vendor/lib64/libenn_public_api_cpp.so",
+        "/odm/lib64/libenn_public_api_cpp.so",
+        "/system/vendor/lib64/libenn_public_api_cpp.so",
+        "/system/lib64/libenn_public_api_cpp.so"
+    )
 
     private val stagingLock = Any()
 
@@ -60,7 +70,48 @@ object LiteRtNpuLibraryManager {
             dispatchLibName = "libLiteRtDispatch_GoogleTensor.so",
             compilerPluginLibName = "libLiteRtCompilerPlugin_google_tensor.so"
         )
+        NpuVendor.SAMSUNG_EXYNOS -> VendorDispatchSpec(
+            vendorName = "Samsung",
+            dispatchLibName = "libLiteRtDispatch_Samsung.so",
+            compilerPluginLibName = "libLiteRtCompilerPlugin_Samsung.so"
+        )
         else -> null
+    }
+
+    fun hasSamsungEnnSystemRuntime(): Boolean {
+        return ENN_SYSTEM_RUNTIME_PATHS.any { File(it).exists() }
+    }
+
+    fun hasOnDeviceCompilerPlugin(context: Context, vendor: NpuVendor): Boolean {
+        val spec = vendorSpecFor(vendor) ?: return false
+        val appContext = context.applicationContext
+        val nativeLibDir = appContext.applicationInfo?.nativeLibraryDir
+            ?.takeIf { it.isNotBlank() }
+            ?.let { File(it) }
+            ?: return false
+        if (!File(nativeLibDir, spec.dispatchLibName).isFile ||
+            !File(nativeLibDir, spec.compilerPluginLibName).isFile
+        ) {
+            return false
+        }
+        return when (vendor) {
+            NpuVendor.QUALCOMM_HEXAGON -> {
+                val stagedPrepare = File(
+                    File(appContext.noBackupFilesDir, QAIRT_PREPARE_STORE_DIR_NAME),
+                    QAIRT_PREPARE_LIB_NAME
+                ).isFile
+                val assetPrepare = runCatching {
+                    appContext.assets.list(QAIRT_PREPARE_ASSET_DIR)?.contains(QAIRT_PREPARE_LIB_NAME) == true
+                }.getOrDefault(false)
+                stagedPrepare || assetPrepare
+            }
+            NpuVendor.SAMSUNG_EXYNOS -> {
+                hasSamsungEnnSystemRuntime() &&
+                    File(nativeLibDir, "libgraph_wrapper.so").isFile &&
+                    File(nativeLibDir, "libgraphgen_api.so").isFile
+            }
+            else -> true
+        }
     }
 
     /**
@@ -110,12 +161,15 @@ object LiteRtNpuLibraryManager {
     }
 
     /**
-     * Extracts QAIRT 2.50.0 shared libraries from APK `assets/qnnlibs_litert` into
-     * `noBackupFilesDir/litert_npu_qnn_250` on first use. Returns `null` if unavailable.
+     * Extracts QAIRT 2.52.0 shared libraries from APK `assets/qnnlibs_litert` into
+     * `noBackupFilesDir/litert_npu_qnn_252` on first use. Returns `null` if unavailable.
      */
     fun stageQairtRuntime(context: Context): File? {
         val appContext = context.applicationContext
         synchronized(stagingLock) {
+            listOf("litert_npu_qnn_250", "litert_npu_qnn_250_jit").forEach { legacy ->
+                runCatching { File(appContext.noBackupFilesDir, legacy).deleteRecursively() }
+            }
             val names = runCatching { appContext.assets.list(QAIRT_ASSET_DIR) }
                 .getOrNull()
                 ?.filter { it.endsWith(".so") }
@@ -150,13 +204,57 @@ object LiteRtNpuLibraryManager {
     }
 
     /**
+     * Extracts `libQnnHtpPrepare.so` on demand from APK `assets/qnnlibs_prepare/` into
+     * `noBackupFilesDir/litert_npu_qnn_252_prepare/libQnnHtpPrepare.so` for on-device AoT compilation.
+     */
+    fun stageQairtPrepareLibrary(context: Context): File? {
+        val appContext = context.applicationContext
+        synchronized(stagingLock) {
+            val prepareAssets = runCatching { appContext.assets.list(QAIRT_PREPARE_ASSET_DIR) }
+                .getOrNull()
+                .orEmpty()
+            if (QAIRT_PREPARE_LIB_NAME !in prepareAssets) {
+                return null
+            }
+            val storeDir = File(appContext.noBackupFilesDir, QAIRT_PREPARE_STORE_DIR_NAME).apply { mkdirs() }
+            val target = File(storeDir, QAIRT_PREPARE_LIB_NAME)
+            if (target.isFile && target.length() > 0L) {
+                target.setReadable(true, false)
+                target.setExecutable(true, false)
+                return target
+            }
+            val tmp = File(storeDir, "$QAIRT_PREPARE_LIB_NAME.tmp")
+            return try {
+                appContext.assets.open("$QAIRT_PREPARE_ASSET_DIR/$QAIRT_PREPARE_LIB_NAME").use { input ->
+                    tmp.outputStream().use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                    }
+                }
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                target.setReadable(true, false)
+                target.setExecutable(true, false)
+                target
+            } catch (t: Throwable) {
+                runCatching { tmp.delete() }
+                DebugLogManager.logWarn(TAG, "Failed to extract $QAIRT_PREPARE_LIB_NAME: ${t.message}")
+                null
+            }
+        }
+    }
+
+    /**
      * Resolves an isolated `DispatchLibraryDir` (and optional `CompilerPluginLibraryDir`) for
      * [vendor], containing only [vendor]'s dispatch library plus staged QAIRT libs on Qualcomm.
      */
     fun resolveNpuDispatchDir(
         context: Context,
         vendor: NpuVendor,
-        includeCompilerPlugin: Boolean = false
+        includeCompilerPlugin: Boolean = false,
+        includePrepareLib: Boolean = false
     ): File? {
         val spec = vendorSpecFor(vendor) ?: return null
         val appContext = context.applicationContext
@@ -168,7 +266,8 @@ object LiteRtNpuLibraryManager {
             try {
                 if (vendor == NpuVendor.QUALCOMM_HEXAGON) {
                     val storeDir = stageQairtRuntime(appContext)
-                    val dirName = if (includeCompilerPlugin) {
+                    val needsPrepareDir = includeCompilerPlugin || includePrepareLib
+                    val dirName = if (needsPrepareDir) {
                         "${QAIRT_STORE_DIR_NAME}_jit"
                     } else {
                         QAIRT_STORE_DIR_NAME
@@ -181,6 +280,12 @@ object LiteRtNpuLibraryManager {
                             TAG,
                             "QAIRT $QAIRT_VERSION libraries missing from assets/$QAIRT_ASSET_DIR; Qualcomm NPU may fail"
                         )
+                    }
+                    if (includePrepareLib) {
+                        val prepareFile = stageQairtPrepareLibrary(appContext)
+                        if (prepareFile != null && prepareFile.isFile) {
+                            linkFileIntoDir(prepareFile, targetDir)
+                        }
                     }
                     val ready = stageIsolatedVendorLibraries(
                         nativeLibDir = nativeLibDir,
@@ -214,24 +319,28 @@ object LiteRtNpuLibraryManager {
         }
     }
 
+    private fun linkFileIntoDir(stored: File, targetDir: File) {
+        val link = File(targetDir, stored.name)
+        val alreadyValid = runCatching {
+            link.exists() && link.canonicalPath == stored.canonicalPath
+        }.getOrDefault(false)
+        if (alreadyValid) return
+        runCatching { link.delete() }
+        val linked = runCatching {
+            Os.symlink(stored.absolutePath, link.absolutePath)
+            true
+        }.getOrDefault(false)
+        if (!linked) {
+            stored.copyTo(link, overwrite = true)
+            link.setReadable(true, false)
+            link.setExecutable(true, false)
+        }
+    }
+
     private fun linkQairtStoreIntoDir(storeDir: File, targetDir: File) {
         val storeFiles = storeDir.listFiles()?.filter { it.isFile && it.name.startsWith("libQnn") }.orEmpty()
         for (stored in storeFiles) {
-            val link = File(targetDir, stored.name)
-            val alreadyValid = runCatching {
-                link.exists() && link.canonicalPath == stored.canonicalPath
-            }.getOrDefault(false)
-            if (alreadyValid) continue
-            runCatching { link.delete() }
-            val linked = runCatching {
-                Os.symlink(stored.absolutePath, link.absolutePath)
-                true
-            }.getOrDefault(false)
-            if (!linked) {
-                stored.copyTo(link, overwrite = true)
-                link.setReadable(true, false)
-                link.setExecutable(true, false)
-            }
+            linkFileIntoDir(stored, targetDir)
         }
     }
 }

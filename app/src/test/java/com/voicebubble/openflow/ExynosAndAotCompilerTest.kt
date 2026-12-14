@@ -1,0 +1,265 @@
+/*
+ * Copyright 2026 OpenFlow Contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.voicebubble.openflow
+
+import com.voicebubble.openflow.core.speech.AotArtifactKind
+import com.voicebubble.openflow.core.speech.AotCompileState
+import com.voicebubble.openflow.core.speech.LiteRtNpuLibraryManager
+import com.voicebubble.openflow.core.speech.NpuHardwareManager
+import com.voicebubble.openflow.core.speech.NpuVendor
+import com.voicebubble.openflow.core.speech.OnDeviceAotCompiler
+import com.voicebubble.openflow.settings.ExynosAotSoc
+import com.voicebubble.openflow.settings.ParakeetUltraAotSoc
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+
+class ExynosAndAotCompilerTest {
+
+    @Test
+    fun `NpuHardwareManager classifies Exynos 2400 2500 2600 and ENN libs as SAMSUNG_EXYNOS`() {
+        val (e2600Vendor, e2600Arch) = NpuHardwareManager.classifySocAndVendor(socSignature = "samsung s5e9965")
+        assertEquals(NpuVendor.SAMSUNG_EXYNOS, e2600Vendor)
+        assertEquals("Exynos AI LiteCore / ENN", e2600Vendor.runtimeName)
+        assertTrue(e2600Arch.contains("2600"))
+
+        val (e2500Vendor, e2500Arch) = NpuHardwareManager.classifySocAndVendor(socSignature = "Samsung E9955 Exynos")
+        assertEquals(NpuVendor.SAMSUNG_EXYNOS, e2500Vendor)
+        assertTrue(e2500Arch.contains("2500"))
+
+        val (e2400Vendor, e2400Arch) = NpuHardwareManager.classifySocAndVendor(socSignature = "s5e9945")
+        assertEquals(NpuVendor.SAMSUNG_EXYNOS, e2400Vendor)
+        assertTrue(e2400Arch.contains("2400"))
+
+        val (ennLibVendor, ennLibArch) = NpuHardwareManager.classifySocAndVendor(
+            socSignature = "generic-unknown-soc",
+            hasExynosLibs = true,
+            hasNnapi = false
+        )
+        assertEquals(NpuVendor.SAMSUNG_EXYNOS, ennLibVendor)
+        assertEquals("Exynos AI LiteCore ENN NPU", ennLibArch)
+    }
+
+    @Test
+    fun `NpuHardwareManager detects Exynos SoC tags and Qualcomm V85 Hexagon arch`() {
+        assertEquals("E9965", NpuHardwareManager.detectExynosSocTag("Samsung S5E9965"))
+        assertEquals("E9965", NpuHardwareManager.detectExynosSocTag("Exynos 2600"))
+        assertEquals("E9955", NpuHardwareManager.detectExynosSocTag("e9955"))
+        assertEquals("E9945", NpuHardwareManager.detectExynosSocTag("s5e9945"))
+        assertNull(NpuHardwareManager.detectExynosSocTag("qcom sm8750 sun"))
+
+        assertEquals("Hexagon V85 HTP", NpuHardwareManager.resolveQualcommHexagonArch("qualcomm sm8950"))
+        assertEquals("Hexagon V85 HTP", NpuHardwareManager.resolveQualcommHexagonArch("qualcomm sm8975"))
+    }
+
+    @Test
+    fun `ExynosAotSoc and ParakeetUltraAotSoc detect flagship SoCs and valid metadata`() {
+        assertEquals(ExynosAotSoc.SAMSUNG_E9965, ExynosAotSoc.detect("Samsung S5E9965"))
+        assertEquals(ExynosAotSoc.SAMSUNG_E9965, ExynosAotSoc.detect("Galaxy Exynos 2600"))
+        assertEquals(ExynosAotSoc.SAMSUNG_E9955, ExynosAotSoc.detect("Samsung s5e9955"))
+        assertEquals(ExynosAotSoc.SAMSUNG_E9955, ExynosAotSoc.detect("Exynos 2500"))
+        assertEquals(ExynosAotSoc.SAMSUNG_E9945, ExynosAotSoc.detect("Samsung s5e9945"))
+        assertEquals(ExynosAotSoc.SAMSUNG_E9945, ExynosAotSoc.detect("Exynos 2400"))
+        assertNull(ExynosAotSoc.detect("Qualcomm SM8750 Snapdragon 8 Elite"))
+
+        assertEquals(
+            "parakeet_ultra_encoder_30s_f16_Samsung_E9965.tflite",
+            ExynosAotSoc.SAMSUNG_E9965.parakeetUltraEncoderFileName
+        )
+        assertEquals(
+            listOf(
+                "parakeet_tdt_0.6b_v3_5s_f32_stateful_Samsung_E9945.tflite",
+                "parakeet_tdt_0.6b_v3_5s_i8_stateful_Samsung_E9945.tflite"
+            ),
+            ExynosAotSoc.SAMSUNG_E9945.parakeetV3CandidateFileNames
+        )
+
+        val sha256Regex = Regex("^[0-9a-f]{64}$")
+        for (soc in listOf(
+            ParakeetUltraAotSoc.QUALCOMM_SM8750 to "Snapdragon 8 Elite sm8750",
+            ParakeetUltraAotSoc.QUALCOMM_SM8950 to "Qualcomm SM8950",
+            ParakeetUltraAotSoc.QUALCOMM_SM8975 to "Qualcomm SM8975"
+        )) {
+            val (expectedSoc, signature) = soc
+            val detected = ParakeetUltraAotSoc.detect(signature, sdkInt = 36)
+            assertEquals(expectedSoc, detected)
+            assertTrue(sha256Regex.matches(expectedSoc.encoderSha256))
+            assertTrue(expectedSoc.encoderSizeBytes > 1_000_000_000L)
+        }
+    }
+
+    @Test
+    fun `LiteRtNpuLibraryManager isolates libLiteRtDispatch_Samsung and removes conflicting vendors`() {
+        val samsungSpec = LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.SAMSUNG_EXYNOS)
+        assertNotNull(samsungSpec)
+        assertEquals("libLiteRtDispatch_Samsung.so", samsungSpec!!.dispatchLibName)
+        assertEquals("libLiteRtCompilerPlugin_Samsung.so", samsungSpec.compilerPluginLibName)
+
+        val tempRoot = Files.createTempDirectory("exynos_dispatch_isolation_test").toFile()
+        try {
+            val nativeDir = File(tempRoot, "jniLibs").apply { mkdirs() }
+            val targetDir = File(tempRoot, "isolated_samsung").apply { mkdirs() }
+
+            listOf(
+                "libLiteRtDispatch_Samsung.so",
+                "libLiteRtDispatch_Qualcomm.so",
+                "libLiteRtDispatch_MediaTek.so",
+                "libLiteRtDispatch_GoogleTensor.so",
+                "libLiteRtCompilerPlugin_Qualcomm.so",
+                "libLiteRtCompilerPlugin_Samsung.so"
+            ).forEach { File(nativeDir, it).writeBytes(ByteArray(32)) }
+
+            File(targetDir, "libLiteRtDispatch_Qualcomm.so").writeBytes(ByteArray(16))
+            File(targetDir, "libLiteRtCompilerPlugin_Qualcomm.so").writeBytes(ByteArray(16))
+
+            val stagedDispatchOnly = LiteRtNpuLibraryManager.stageIsolatedVendorLibraries(
+                nativeLibDir = nativeDir,
+                targetDir = targetDir,
+                spec = samsungSpec,
+                includeCompilerPlugin = false
+            )
+            assertTrue(stagedDispatchOnly)
+            assertTrue(File(targetDir, "libLiteRtDispatch_Samsung.so").isFile)
+            assertFalse(File(targetDir, "libLiteRtCompilerPlugin_Samsung.so").exists())
+            assertFalse(File(targetDir, "libLiteRtDispatch_Qualcomm.so").exists())
+            assertFalse(File(targetDir, "libLiteRtDispatch_MediaTek.so").exists())
+            assertFalse(File(targetDir, "libLiteRtDispatch_GoogleTensor.so").exists())
+            assertFalse(File(targetDir, "libLiteRtCompilerPlugin_Qualcomm.so").exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `OnDeviceAotCompiler tracks NOT_COMPILED, COMPILED, STALE, and crash-lock FAILED states`() {
+        val tempRoot = Files.createTempDirectory("aot_compiler_state_test").toFile()
+        try {
+            val compiledDir = File(tempRoot, "target_model")
+            val sourceFp = "model.tflite:4096:1700000000000"
+            val buildFp = "google/husky/15/AP4A"
+
+            // Non-existent dir -> NOT_COMPILED
+            val emptyInfo = OnDeviceAotCompiler.inspectCompiledDirectory(
+                compiledDir = compiledDir,
+                expectedSourceFingerprint = sourceFp,
+                buildFingerprint = buildFp
+            )
+            assertEquals(AotCompileState.NOT_COMPILED, emptyInfo.state)
+            assertEquals(0L, emptyInfo.cacheBytes)
+
+            // Valid artifact + matching metadata -> COMPILED
+            val cacheSubdir = File(compiledDir, OnDeviceAotCompiler.LITERT_NPU_SUBDIR).apply { mkdirs() }
+            val artifactFile = File(cacheSubdir, "model_cache.bin").apply { writeBytes(ByteArray(256)) }
+            assertTrue(artifactFile.isFile)
+            OnDeviceAotCompiler.writeCompiledMetadata(
+                compiledDir = compiledDir,
+                status = AotCompileState.COMPILED.name,
+                artifactKind = AotArtifactKind.LITERT_NPU_AOT,
+                sourceFingerprint = sourceFp,
+                buildFingerprint = buildFp,
+                backendLabel = "LiteRT NPU AoT",
+                compileDurationMs = 1234L
+            )
+
+            val freshInfo = OnDeviceAotCompiler.inspectCompiledDirectory(
+                compiledDir = compiledDir,
+                expectedSourceFingerprint = sourceFp,
+                buildFingerprint = buildFp
+            )
+            assertEquals(AotCompileState.COMPILED, freshInfo.state)
+            assertEquals(AotArtifactKind.LITERT_NPU_AOT, freshInfo.artifactKind)
+            assertEquals(256L, freshInfo.cacheBytes)
+            assertEquals("LiteRT NPU AoT", freshInfo.backendLabel)
+            assertEquals(1234L, freshInfo.compileDurationMs)
+
+            // Changed source fingerprint -> STALE
+            val staleSourceInfo = OnDeviceAotCompiler.inspectCompiledDirectory(
+                compiledDir = compiledDir,
+                expectedSourceFingerprint = "model.tflite:8192:1700000005000",
+                buildFingerprint = buildFp
+            )
+            assertEquals(AotCompileState.STALE, staleSourceInfo.state)
+
+            // Changed build fingerprint -> STALE
+            val staleBuildInfo = OnDeviceAotCompiler.inspectCompiledDirectory(
+                compiledDir = compiledDir,
+                expectedSourceFingerprint = sourceFp,
+                buildFingerprint = "google/husky/16/BP2A"
+            )
+            assertEquals(AotCompileState.STALE, staleBuildInfo.state)
+
+            // Changed runtime stamp -> STALE
+            val staleRuntimeInfo = OnDeviceAotCompiler.inspectCompiledDirectory(
+                compiledDir = compiledDir,
+                expectedSourceFingerprint = sourceFp,
+                buildFingerprint = buildFp,
+                runtimeVersion = "older_runtime_stamp"
+            )
+            assertEquals(AotCompileState.STALE, staleRuntimeInfo.state)
+
+            // Crash lockfile recovery -> FAILED and clears partial cache + lockfile
+            File(compiledDir, OnDeviceAotCompiler.LOCK_FILE).writeText("compiling")
+            val failedInfo = OnDeviceAotCompiler.inspectCompiledDirectory(
+                compiledDir = compiledDir,
+                expectedSourceFingerprint = sourceFp,
+                buildFingerprint = buildFp
+            )
+            assertEquals(AotCompileState.FAILED, failedInfo.state)
+            assertEquals(0L, failedInfo.cacheBytes)
+            assertFalse(File(compiledDir, OnDeviceAotCompiler.LOCK_FILE).exists())
+            assertFalse(artifactFile.exists())
+            assertNotNull(failedInfo.errorMessage)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `OnDeviceAotCompiler containsAsciiMarker finds EPContext within and across 64KB chunk boundaries`() {
+        val tempRoot = Files.createTempDirectory("aot_marker_scan_test").toFile()
+        try {
+            // 1. Inside a small file
+            val smallMatch = File(tempRoot, "small_ctx.onnx")
+            smallMatch.writeBytes("header_bytes_EPContext_footer".toByteArray(Charsets.US_ASCII))
+            assertTrue(OnDeviceAotCompiler.containsAsciiMarker(smallMatch))
+
+            // 2. Straddling the exact 64 KB buffer boundary ("EPCo" + "ntext")
+            val boundaryMatch = File(tempRoot, "boundary_ctx.onnx")
+            val prefix = ByteArray(64 * 1024 - 4) { 0x41 } // 'A'
+            val marker = "EPContext".toByteArray(Charsets.US_ASCII)
+            val suffix = ByteArray(1024) { 0x42 } // 'B'
+            boundaryMatch.outputStream().use { out ->
+                out.write(prefix)
+                out.write(marker)
+                out.write(suffix)
+            }
+            assertTrue(OnDeviceAotCompiler.containsAsciiMarker(boundaryMatch))
+
+            // 3. Absent or truncated marker -> false
+            val noMatch = File(tempRoot, "no_ctx.onnx")
+            noMatch.writeBytes(ByteArray(70_000) { 0x43 } + "EPContex".toByteArray(Charsets.US_ASCII))
+            assertFalse(OnDeviceAotCompiler.containsAsciiMarker(noMatch))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+}

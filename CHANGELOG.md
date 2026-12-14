@@ -2,6 +2,24 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.46.0] - 2026-12-14
+
+### Added
+- **Samsung Exynos AI LiteCore / ENN Dispatch (`libLiteRtDispatch_Samsung.so`, `LiteRtNpuLibraryManager`, `NpuHardwareManager`, `ExynosAotSoc`):**
+  - Compiled a self-contained Apache-2.0 native LiteRT dispatch plugin (`app/src/main/cpp/samsung_dispatch/`) implementing LiteRT `v2.4.2`'s `LiteRtDispatchInterface_V1` (`LiteRtDispatchQueryInterface`), `"LSSH"` FlatBuffers header parsing with separated weights & DMA-BUF tensor buffers, and dynamic runtime resolution of Samsung's system `libenn_public_api_cpp.so`.
+  - Added Exynos 2400 (`S5E9945`), Exynos 2500 (`S5E9955`), and Exynos 2600 (`S5E9965`) hardware detection (`NpuVendor.SAMSUNG_EXYNOS`) and local Exynos AoT `.tflite` binary discovery (`Samsung_E9965` / `E9955` / `E9945`) for Parakeet Ultra and Parakeet V3 without broken upstream URLs.
+- **Universal On-Device `"Compile AoT"` Compiler (`OnDeviceAotCompiler`, `SpeechRecognitionSettingsSection`):**
+  - Added an on-device **"Compile AoT"** card inside both the **Speech Recognition Engine** and **Local AI** Settings sections with progress status, recompile/clear actions, active-model RAM eviction before compilation, crash-lockfile (`_openflow_aot_compile.lock`) recovery, and automatic stale cache invalidation on model/OS/runtime changes.
+  - Compiles LiteRT NPU `CompilationCache` binaries (with fallback to GPU OpenCL AoT program caches and CPU XNNPACK weight caches), ONNX Runtime Qualcomm QNN HTP `EPContext` models (`ep.context_enable=1` + `ep.context_embed_mode=1` + `onnx_ctx_map.json`), and LiteRT-LM NPU caches across Whisper, Parakeet, Fluid Speech Pro, Cohere, Nemotron, and Local AI models.
+- **Flagship Snapdragon 8 Elite Gen 6 Support & Unit Tests (`ParakeetUltraAotSoc`, `ExynosAndAotCompilerTest`, `ParakeetUltraTest`):**
+  - Added verified Parakeet Ultra AoT binaries for `QUALCOMM_SM8950` and `QUALCOMM_SM8975` (`Hexagon V85 HTP`) alongside Galaxy S25 Snapdragon 8 Elite (`SM8750`) / `SM8850`.
+  - Added `ExynosAndAotCompilerTest` and updated `ParakeetUltraTest` covering Exynos classification, isolation of `libLiteRtDispatch_Samsung.so`, `SM8950`/`SM8975`, `EPContext` marker boundary scans, and `OnDeviceAotCompiler` state/crash-lock transitions.
+
+### Changed
+- **LiteRT `2.4.2`, LiteRT-LM `0.19.1`, & Qualcomm QAIRT `2.52.0` Alignment (`app/build.gradle.kts`, `NpuHardwareManager`, `GemmaTextProcessor`):**
+  - Upgraded LiteRT runtime/NPU dispatch dependencies to `2.4.2`, LiteRT-LM to `0.19.1` (JDK 21 compatible + `LiteRtDispatchQueryInterface` ABI), and `com.qualcomm.qti:qnn-runtime` to `2.52.0@aar` (staging `libQnnHtpV85Skel/Stub.so` and extracting `libQnnHtpPrepare.so` on demand from compressed assets for on-device Qualcomm HTP graph compilation).
+  - Fixed `NpuHardwareManager` ONNX QNN `backend_path` to resolve the staged QAIRT `libQnnHtp.so` (`resolveStagedQnnHtpLibPath`) and wired persistent AoT caches into `ParakeetUltraLiteRtRecognizer`, `ParakeetV3LiteRtRecognizer`, `WhisperLiteRtRecognizer`, and `GemmaTextProcessor`.
+
 ## [2.45.0] - 2026-12-14
 
 ### Changed

@@ -88,11 +88,13 @@ class ParakeetUltraTest {
     }
 
     @Test
-    fun `ParakeetUltraAotSoc detects all 8 flagship SoCs and enforces Android 17 Tensor G5 guard`() {
+    fun `ParakeetUltraAotSoc detects all 10 flagship SoCs and enforces Android 17 Tensor G5 guard`() {
         assertEquals(ParakeetUltraAotSoc.QUALCOMM_SM8550, ParakeetUltraAotSoc.detect("qcom kalama sm8550", 35))
         assertEquals(ParakeetUltraAotSoc.QUALCOMM_SM8650, ParakeetUltraAotSoc.detect("Qualcomm SM8650 Pineapple", 35))
         assertEquals(ParakeetUltraAotSoc.QUALCOMM_SM8750, ParakeetUltraAotSoc.detect("Snapdragon 8 Elite (sun)", 36))
         assertEquals(ParakeetUltraAotSoc.QUALCOMM_SM8850, ParakeetUltraAotSoc.detect("Qualcomm sm8850 canoe", 36))
+        assertEquals(ParakeetUltraAotSoc.QUALCOMM_SM8950, ParakeetUltraAotSoc.detect("Qualcomm SM8950", 37))
+        assertEquals(ParakeetUltraAotSoc.QUALCOMM_SM8975, ParakeetUltraAotSoc.detect("Qualcomm SM8975", 37))
         assertEquals(ParakeetUltraAotSoc.MEDIATEK_MT6991, ParakeetUltraAotSoc.detect("MediaTek Dimensity 9400 mt6991", 35))
         assertEquals(ParakeetUltraAotSoc.MEDIATEK_MT6993, ParakeetUltraAotSoc.detect("MediaTek MT6993 (9500)", 36))
         assertEquals(ParakeetUltraAotSoc.GOOGLE_TENSOR_G6, ParakeetUltraAotSoc.detect("Google Tensor G6 Malibu", 37))
@@ -292,7 +294,10 @@ class ParakeetUltraTest {
             "libLiteRtDispatch_GoogleTensor.so",
             LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.GOOGLE_TENSOR)?.dispatchLibName
         )
-        assertNull(LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.SAMSUNG_EXYNOS))
+        assertEquals(
+            "libLiteRtDispatch_Samsung.so",
+            LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.SAMSUNG_EXYNOS)?.dispatchLibName
+        )
         assertNull(LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.HISILICON_KIRIN))
         assertNull(LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.GENERIC_NNAPI))
         assertNull(LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.NONE))
@@ -302,18 +307,21 @@ class ParakeetUltraTest {
             val nativeDir = File(tempRoot, "jniLibs").apply { mkdirs() }
             val targetDir = File(tempRoot, "isolated_qualcomm").apply { mkdirs() }
 
-            // Simulate all 3 vendor dispatch + compiler plugin libs packaged in nativeLibraryDir
+            // Simulate all 4 vendor dispatch + compiler plugin libs packaged in nativeLibraryDir
             listOf(
                 "libLiteRtDispatch_GoogleTensor.so",
                 "libLiteRtDispatch_MediaTek.so",
                 "libLiteRtDispatch_Qualcomm.so",
+                "libLiteRtDispatch_Samsung.so",
                 "libLiteRtCompilerPlugin_google_tensor.so",
                 "libLiteRtCompilerPlugin_MediaTek.so",
-                "libLiteRtCompilerPlugin_Qualcomm.so"
+                "libLiteRtCompilerPlugin_Qualcomm.so",
+                "libLiteRtCompilerPlugin_Samsung.so"
             ).forEach { File(nativeDir, it).writeBytes(ByteArray(32)) }
 
             // Pre-populate stale conflicting vendor dispatch & compiler plugin in targetDir
             File(targetDir, "libLiteRtDispatch_GoogleTensor.so").writeBytes(ByteArray(16))
+            File(targetDir, "libLiteRtDispatch_Samsung.so").writeBytes(ByteArray(16))
             File(targetDir, "libLiteRtCompilerPlugin_Qualcomm.so").writeBytes(ByteArray(16))
             // QAIRT library in targetDir must remain untouched
             File(targetDir, "libQnnHtp.so").writeBytes(ByteArray(64))
@@ -330,8 +338,10 @@ class ParakeetUltraTest {
             assertTrue(File(targetDir, "libQnnHtp.so").isFile)
             assertFalse(File(targetDir, "libLiteRtDispatch_GoogleTensor.so").exists())
             assertFalse(File(targetDir, "libLiteRtDispatch_MediaTek.so").exists())
+            assertFalse(File(targetDir, "libLiteRtDispatch_Samsung.so").exists())
             assertFalse(File(targetDir, "libLiteRtCompilerPlugin_Qualcomm.so").exists())
             assertFalse(File(targetDir, "libLiteRtCompilerPlugin_google_tensor.so").exists())
+            assertFalse(File(targetDir, "libLiteRtCompilerPlugin_Samsung.so").exists())
 
             val okJit = LiteRtNpuLibraryManager.stageIsolatedVendorLibraries(
                 nativeLibDir = nativeDir,
@@ -343,7 +353,9 @@ class ParakeetUltraTest {
             assertTrue(File(targetDir, "libLiteRtDispatch_Qualcomm.so").isFile)
             assertTrue(File(targetDir, "libLiteRtCompilerPlugin_Qualcomm.so").isFile)
             assertFalse(File(targetDir, "libLiteRtDispatch_GoogleTensor.so").exists())
+            assertFalse(File(targetDir, "libLiteRtDispatch_Samsung.so").exists())
             assertFalse(File(targetDir, "libLiteRtCompilerPlugin_MediaTek.so").exists())
+            assertFalse(File(targetDir, "libLiteRtCompilerPlugin_Samsung.so").exists())
         } finally {
             tempRoot.deleteRecursively()
         }
