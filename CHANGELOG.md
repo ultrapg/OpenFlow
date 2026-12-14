@@ -2,6 +2,20 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.47.0] - 2026-12-14
+
+### Added
+- **Direct Local <-> Remote API Switcher for `Voz + Ear` (`ModelSettings`, `SpeechRecognitionSettingsSection`, `RemoteEndpointSettingsComponents`):**
+  - Added `VozEarMode` (`LOCAL`, `REMOTE`, `HYBRID`) and state-preserving transition helpers (`withLocalVozAndEar()`, `withRemoteVozAndEar()`, `withVozRemote(...)`, `withEarRemote(...)`) in `ModelSettings`.
+  - Added a top-level **Local | Remote API** 2-tile switcher directly inside the **Voz + Ear** recognition card along with per-model **Local | Remote** segmented pills (`VozEarSourceToggle`) on both **Voz** and **Ear** and a unified **Download Voz / Download Voz + Ear** action button whenever local weights are missing.
+  - Updated `RemoteAudioModelsCollapsibleSection` to label clearly as **Remote Endpoint Settings**, auto-expand whenever remote mode needs URL/model setup, and avoid duplicate remote switches.
+
+### Fixed
+- **Unconfigured Remote Voz/Ear Pipeline & Bubble Transitions (`SmartPipeline`, `FloatingBubbleService`, `SpeechRecognitionSettingsSection`):**
+  - Updated `SmartPipeline` (`initialize`, `prewarmForRecording`, `reloadSettings`, `ensureVozLocked`, `ensureAuxiliaryModelsLocked`, `areEnabledModelsReadyOrStandbyLocked`, `isActiveSttDownloadedLocked`) and `FloatingBubbleService` so switching to Remote Voz or Remote Ear before finishing endpoint URL/model entry cleanly closes local models and reports setup-needed status instead of loading or falling back to local Voz/Ear.
+  - Fixed `handleOptionalToggle` for `DesertAntModel.EAR` so toggling Ear on while Remote Ear is selected never triggers an accidental local Ear download.
+  - Added unit tests in `SmartPipelineTest` covering `VozEarMode` and `Local`/`Remote`/`Hybrid` switching helpers.
+
 ## [2.46.0] - 2026-12-14
 
 ### Added

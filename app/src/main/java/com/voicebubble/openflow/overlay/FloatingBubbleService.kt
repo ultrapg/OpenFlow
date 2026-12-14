@@ -802,15 +802,12 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                 DesertAntModelStorage.isWhisperVariantDownloaded(this, wf, variant) to
                     "Please download ${wf.title} (${variant.shortLabel}) in OpenFlow Settings first."
             }
-            SttEngine.VOZ_EAR -> {
-                val ok = activeSettings.isRemoteVozActive ||
-                    DesertAntModelStorage.isModelDownloaded(this, DesertAntModel.VOZ)
-                val msg = if (activeSettings.remoteVozEnabled && !activeSettings.isRemoteVozConfigured) {
+            SttEngine.VOZ_EAR -> if (activeSettings.remoteVozEnabled) {
+                activeSettings.isRemoteVozConfigured to
                     "Please finish configuring the Remote Voz endpoint in OpenFlow."
-                } else {
+            } else {
+                DesertAntModelStorage.isModelDownloaded(this, DesertAntModel.VOZ) to
                     "Please download the Voz speech model in OpenFlow first."
-                }
-                ok to msg
             }
         }
     }

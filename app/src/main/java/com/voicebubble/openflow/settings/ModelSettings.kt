@@ -1233,6 +1233,12 @@ fun defaultWhisperLanguage(): String {
     return if (sys in WHISPER_SUPPORTED_LANGUAGES) sys else "en"
 }
 
+enum class VozEarMode(val label: String) {
+    LOCAL("Local"),
+    REMOTE("Remote API"),
+    HYBRID("Hybrid")
+}
+
 enum class SttEngineCategory(val label: String) {
     RECOMMENDED("Recommended"),
     WHISPER("Whisper · 99 langs"),
@@ -2094,6 +2100,32 @@ data class ModelSettings(
             remoteVozEnabled || (earEnabled && remoteEarEnabled) -> "Setup needed"
             else -> "Local"
         }
+
+    val vozEarMode: VozEarMode
+        get() = when {
+            !remoteVozEnabled && (!earEnabled || !remoteEarEnabled) -> VozEarMode.LOCAL
+            remoteVozEnabled && (!earEnabled || remoteEarEnabled) -> VozEarMode.REMOTE
+            else -> VozEarMode.HYBRID
+        }
+
+    fun withLocalVozAndEar(): ModelSettings = withSttEngine(SttEngine.VOZ_EAR).copy(
+        remoteVozEnabled = false,
+        remoteEarEnabled = false
+    )
+
+    fun withRemoteVozAndEar(): ModelSettings = withSttEngine(SttEngine.VOZ_EAR).copy(
+        remoteVozEnabled = true,
+        remoteEarEnabled = earEnabled
+    )
+
+    fun withVozRemote(remote: Boolean): ModelSettings = copy(
+        remoteVozEnabled = remote
+    )
+
+    fun withEarRemote(remote: Boolean): ModelSettings = copy(
+        earEnabled = if (remote) true else earEnabled,
+        remoteEarEnabled = remote
+    )
 
     /** `true` when AI post-processing is enabled in local LiteRT-LM mode (`Gemma 4 E2B`). */
     val isLocalLlmEnabled: Boolean

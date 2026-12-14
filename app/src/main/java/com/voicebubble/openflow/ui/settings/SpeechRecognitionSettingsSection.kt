@@ -158,6 +158,7 @@ import com.voicebubble.openflow.settings.S1MiniStructure
 import com.voicebubble.openflow.settings.S1MiniStyling
 import com.voicebubble.openflow.settings.SttEngine
 import com.voicebubble.openflow.settings.SttEngineCategory
+import com.voicebubble.openflow.settings.VozEarMode
 import com.voicebubble.openflow.settings.WHISPER_SUPPORTED_LANGUAGES
 import com.voicebubble.openflow.settings.WhisperModelFamily
 import com.voicebubble.openflow.settings.WhisperRuntime
@@ -1087,7 +1088,7 @@ fun SpeechRecognitionSettingsSection(
                     smartPipeline.reloadSettingsAsync(latest)
                 }
             )
-        } else if (model == DesertAntModel.EAR && settings.remoteEarEnabled && settings.isRemoteEarConfigured) {
+        } else if (model == DesertAntModel.EAR && settings.remoteEarEnabled) {
             persistAndReload(settings.copy(earEnabled = true))
         } else {
             scope.launch {
@@ -1238,8 +1239,15 @@ fun SpeechRecognitionSettingsSection(
 
         // 1. Top Speech Recognition Engine Sheet Picker + Active Engine Controls
         var engineSheetExpanded by remember { mutableStateOf(false) }
-        val isActiveEngineDownloaded = downloadedStatusMap[activeEngine.desertAntModel] == true ||
-            (activeEngine == SttEngine.VOZ_EAR && settings.isRemoteVozActive)
+        val isActiveEngineDownloaded = when (activeEngine) {
+            SttEngine.VOZ_EAR -> if (settings.remoteVozEnabled) {
+                settings.isRemoteVozConfigured
+            } else {
+                downloadedStatusMap[DesertAntModel.VOZ] == true &&
+                    (!settings.earEnabled || settings.remoteEarEnabled || downloadedStatusMap[DesertAntModel.EAR] == true)
+            }
+            else -> downloadedStatusMap[activeEngine.desertAntModel] == true
+        }
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -1291,8 +1299,12 @@ fun SpeechRecognitionSettingsSection(
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
                                 CapabilityBadge(
-                                    text = activeEngine.badgeText,
-                                    emphasized = activeEngine != SttEngine.VOZ_EAR
+                                    text = if (activeEngine == SttEngine.VOZ_EAR) {
+                                        settings.vozEarMode.label
+                                    } else {
+                                        activeEngine.badgeText
+                                    },
+                                    emphasized = activeEngine != SttEngine.VOZ_EAR || settings.vozEarMode != VozEarMode.LOCAL
                                 )
                             }
                             Row(
@@ -1329,8 +1341,22 @@ fun SpeechRecognitionSettingsSection(
                                         val langLabel = if (settings.whisperAutoLanguage) "Auto" else settings.whisperLanguage.uppercase(Locale.ROOT)
                                         "${wv.displayLabel} · $langLabel · 99 langs"
                                     }
-                                    SttEngine.VOZ_EAR ->
-                                        if (settings.isRemoteVozActive) "Remote API" else "25 langs · On-device"
+                                    SttEngine.VOZ_EAR -> when {
+                                        settings.isRemoteVozActive && settings.isRemoteEarActive ->
+                                            "Remote API · Voz + Ear"
+                                        settings.isRemoteVozActive && settings.earEnabled ->
+                                            "Remote Voz · Local Ear"
+                                        settings.isRemoteVozActive ->
+                                            "Remote API · ${settings.remoteVozModel.trim()}"
+                                        settings.remoteVozEnabled ->
+                                            "Remote API · Setup needed"
+                                        settings.isRemoteEarActive ->
+                                            "Local Voz · Remote Ear"
+                                        settings.earEnabled && settings.remoteEarEnabled ->
+                                            "Local Voz · Ear setup needed"
+                                        else ->
+                                            "Local · 25 langs"
+                                    }
                                 }
                                 Text(
                                     text = engineSubtitle,
@@ -2346,41 +2372,245 @@ fun SpeechRecognitionSettingsSection(
                         )
                     }
                 } else {
-                    // Voz (Local or Remote API)
-                    val vozTitle = if (settings.isRemoteVozActive) {
+                    val vozDownloaded = downloadedStatusMap[DesertAntModel.VOZ] == true
+                    val earDownloaded = downloadedStatusMap[DesertAntModel.EAR] == true
+                    val localMissingMb = (if (!vozDownloaded) DesertAntModel.VOZ.sizeMb else 0) +
+                        (if (settings.earEnabled && !earDownloaded) DesertAntModel.EAR.sizeMb else 0)
+
+                    // Top-level Local <-> Remote API mode switcher for Voz + Ear
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AiFormatterModeCard(
+                            title = "Local",
+                            subtitle = if (localMissingMb == 0) {
+                                "On-device · Ready"
+                            } else {
+                                "On-device · ${ModelSettings.formatModelSizeMb(localMissingMb)}"
+                            },
+                            selected = settings.vozEarMode == VozEarMode.LOCAL,
+                            icon = Icons.Default.Memory,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                ModelDownloadManager.cancelAllSttAutoEnables()
+                                persistAndReload(settings.withLocalVozAndEar())
+                            }
+                        )
+                        AiFormatterModeCard(
+                            title = "Remote API",
+                            subtitle = when {
+                                settings.isRemoteVozActive ->
+                                    settings.remoteVozModel.trim().ifBlank { "Connected" }
+                                settings.remoteVozEnabled ->
+                                    "Setup needed"
+                                else ->
+                                    "API · 0 MB"
+                            },
+                            selected = settings.vozEarMode == VozEarMode.REMOTE,
+                            icon = Icons.Default.Cloud,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                ModelDownloadManager.cancelAllSttAutoEnables()
+                                persistAndReload(settings.withRemoteVozAndEar())
+                            }
+                        )
+                    }
+
+                    if (settings.vozEarMode == VozEarMode.HYBRID) {
+                        Text(
+                            text = "Hybrid: ${if (settings.remoteVozEnabled) "Remote Voz + Local Ear" else "Local Voz + Remote Ear"} — tap above to switch both",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    HorizontalDivider()
+
+                    // Voz (always active — switch cleanly between Local on-device and Remote API)
+                    val vozTitle = if (settings.remoteVozEnabled) {
                         "Voz (Remote API)"
                     } else {
-                        "Voz (${DesertAntModel.VOZ.sizeMb} MB)"
+                        "Voz (${ModelSettings.formatModelSizeMb(DesertAntModel.VOZ.sizeMb)})"
                     }
                     val vozSubtitle = when {
                         settings.isRemoteVozActive ->
                             "API · ${settings.remoteVozModel.trim()}"
                         settings.remoteVozEnabled ->
                             "Set URL & model below"
+                        vozDownloaded ->
+                            "On-device · 25 langs"
                         else ->
-                            "Speech · 25 langs"
+                            "On-device · Not downloaded"
+                    }
+                    val vozLoadState = pipelineStatus.modelStates[DesertAntModel.VOZ]
+                    val vozDownloadState = if (!settings.remoteVozEnabled &&
+                        downloadState.activeModel == DesertAntModel.VOZ &&
+                        (downloadState.isRunning || downloadState.isPaused)
+                    ) {
+                        downloadState
+                    } else {
+                        null
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = vozTitle,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    if (!settings.remoteVozEnabled) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = "Required",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = vozSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (vozLoadState != null && vozLoadState != ModelLoadState.DISABLED) {
+                                    val statusColor = when (vozLoadState) {
+                                        ModelLoadState.LOADED -> statusGreenText()
+                                        ModelLoadState.ACTIVE -> MaterialTheme.colorScheme.primary
+                                        ModelLoadState.LOADING -> statusAmberText()
+                                        ModelLoadState.ERROR -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    Text(
+                                        text = vozLoadState.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = statusColor
+                                    )
+                                }
+                            }
+                            VozEarSourceToggle(
+                                isRemote = settings.remoteVozEnabled,
+                                onSelectRemote = { remote ->
+                                    if (remote) {
+                                        ModelDownloadManager.cancelAutoEnable(DesertAntModel.VOZ)
+                                    }
+                                    persistAndReload(settings.withVozRemote(remote))
+                                }
+                            )
+                        }
+                        if (vozDownloadState != null) {
+                            ModelDownloadProgressSection(
+                                activeDownloadState = vozDownloadState,
+                                onPause = { ModelDownloadManager.pauseDownloads() },
+                                onResume = {
+                                    ModelDownloadManager.startQueue(
+                                        context = context,
+                                        models = listOf(DesertAntModel.VOZ),
+                                        autoEnableOnComplete = false,
+                                        onAllCompleted = {
+                                            storageRefreshTick++
+                                            val latest = ModelSettings.load(context)
+                                            onSettingsChanged(latest)
+                                            smartPipeline.reloadSettingsAsync(latest)
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    // Ear (toggle ON/OFF + Local/Remote switcher when enabled)
+                    val earTitle = if (settings.earEnabled && settings.remoteEarEnabled) {
+                        "Ear (Remote API)"
+                    } else {
+                        "Ear (${DesertAntModel.EAR.sizeMb} MB)"
+                    }
+                    val earSubtitle = when {
+                        settings.isRemoteEarActive ->
+                            "API · ${settings.remoteEarModel.trim()}"
+                        settings.earEnabled && settings.remoteEarEnabled ->
+                            "Set endpoint below"
+                        !settings.earEnabled ->
+                            "Auto language detection"
+                        earDownloaded ->
+                            "On-device · Auto language"
+                        else ->
+                            "On-device · Not downloaded"
                     }
                     ModelToggleItem(
-                        title = vozTitle,
-                        subtitle = vozSubtitle,
-                        loadState = pipelineStatus.modelStates[DesertAntModel.VOZ],
-                        checked = true,
-                        enabled = false,
-                        isLocked = true,
-                        activeDownloadState = if (!settings.isRemoteVozActive && downloadState.activeModel == DesertAntModel.VOZ && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
+                        title = earTitle,
+                        subtitle = earSubtitle,
+                        loadState = pipelineStatus.modelStates[DesertAntModel.EAR],
+                        checked = settings.earEnabled || DesertAntModel.EAR in downloadState.pendingAutoEnableModels,
+                        enabled = !(downloadState.isRunning && downloadState.activeModel == DesertAntModel.EAR),
+                        isLocked = false,
+                        activeDownloadState = if (!settings.remoteEarEnabled && downloadState.activeModel == DesertAntModel.EAR && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
                         onPause = { ModelDownloadManager.pauseDownloads() },
-                        onResume = { handleOptionalToggle(DesertAntModel.VOZ, true) },
-                        onCheckedChange = {}
+                        onResume = { handleOptionalToggle(DesertAntModel.EAR, true) },
+                        onCheckedChange = { handleOptionalToggle(DesertAntModel.EAR, it) }
                     )
-                    if (!settings.isRemoteVozActive &&
-                        downloadedStatusMap[DesertAntModel.VOZ] == false &&
-                        downloadState.activeModel != DesertAntModel.VOZ
-                    ) {
+                    if (settings.earEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Ear source",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            VozEarSourceToggle(
+                                isRemote = settings.remoteEarEnabled,
+                                onSelectRemote = { remote ->
+                                    if (remote) {
+                                        ModelDownloadManager.cancelAutoEnable(DesertAntModel.EAR)
+                                    }
+                                    persistAndReload(settings.withEarRemote(remote))
+                                }
+                            )
+                        }
+                    }
+
+                    val vozNeedsDownload = !settings.remoteVozEnabled && !vozDownloaded
+                    val earNeedsDownload = settings.earEnabled && !settings.remoteEarEnabled && !earDownloaded
+                    val vozOrEarBusy = (downloadState.isRunning || downloadState.isPaused) &&
+                        downloadState.activeModel in setOf(DesertAntModel.VOZ, DesertAntModel.EAR)
+                    if (!vozOrEarBusy && (vozNeedsDownload || earNeedsDownload)) {
+                        val missingModels = buildList {
+                            if (vozNeedsDownload) add(DesertAntModel.VOZ)
+                            if (earNeedsDownload) add(DesertAntModel.EAR)
+                        }
+                        val downloadLabel = when {
+                            vozNeedsDownload && earNeedsDownload ->
+                                "Download Voz + Ear (${ModelSettings.formatModelSizeMb(DesertAntModel.VOZ.sizeMb + DesertAntModel.EAR.sizeMb)})"
+                            vozNeedsDownload ->
+                                "Download Voz (${ModelSettings.formatModelSizeMb(DesertAntModel.VOZ.sizeMb)})"
+                            else ->
+                                "Download Ear (${DesertAntModel.EAR.sizeMb} MB)"
+                        }
                         OutlinedButton(
                             onClick = {
                                 ModelDownloadManager.startQueue(
                                     context = context,
-                                    models = listOf(DesertAntModel.VOZ),
+                                    models = missingModels,
                                     autoEnableOnComplete = false,
                                     onAllCompleted = {
                                         storageRefreshTick++
@@ -2393,40 +2623,21 @@ fun SpeechRecognitionSettingsSection(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(
-                                imageVector = Icons.Default.PlayArrow,
+                                imageVector = Icons.Default.CloudDownload,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Download Voz (${DesertAntModel.VOZ.sizeMb} MB)")
+                            Text(downloadLabel)
                         }
                     }
 
-                    HorizontalDivider()
-
-                    // Ear (Local or Remote API)
-                    val earTitle = if (settings.isRemoteEarActive) {
-                        "Ear (Remote API)"
-                    } else {
-                        "Ear (${DesertAntModel.EAR.sizeMb} MB)"
+                    if (settings.remoteVozEnabled || (settings.earEnabled && settings.remoteEarEnabled)) {
+                        RemoteAudioModelsCollapsibleSection(
+                            settings = settings,
+                            onPersistSettings = persistAndReload
+                        )
                     }
-                    val earSubtitle = if (settings.isRemoteEarActive) {
-                        "API · ${settings.remoteEarModel.trim()}"
-                    } else {
-                        "Auto language detection"
-                    }
-                    ModelToggleItem(
-                        title = earTitle,
-                        subtitle = earSubtitle,
-                        loadState = pipelineStatus.modelStates[DesertAntModel.EAR],
-                        checked = settings.earEnabled || DesertAntModel.EAR in downloadState.pendingAutoEnableModels,
-                        enabled = !(downloadState.isRunning && downloadState.activeModel == DesertAntModel.EAR),
-                        isLocked = false,
-                        activeDownloadState = if (!settings.isRemoteEarActive && downloadState.activeModel == DesertAntModel.EAR && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
-                        onPause = { ModelDownloadManager.pauseDownloads() },
-                        onResume = { handleOptionalToggle(DesertAntModel.EAR, true) },
-                        onCheckedChange = { handleOptionalToggle(DesertAntModel.EAR, it) }
-                    )
 
                     HorizontalDivider()
 
@@ -2500,11 +2711,6 @@ fun SpeechRecognitionSettingsSection(
                             }
                         }
                     }
-
-                    RemoteAudioModelsCollapsibleSection(
-                        settings = settings,
-                        onPersistSettings = persistAndReload
-                    )
                 }
 
                 val sttAotTarget = remember(settings, storageRefreshTick, storageVersion, aotRefreshTick) {
@@ -7080,6 +7286,59 @@ private fun AiFormatterModeCard(
 }
 
 @Composable
+private fun VozEarSourceToggle(
+    isRemote: Boolean,
+    onSelectRemote: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf(false to "Local", true to "Remote").forEach { (remoteOption, label) ->
+                val selected = isRemote == remoteOption
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        Color.Transparent
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            if (!selected) {
+                                onSelectRemote(remoteOption)
+                            }
+                        }
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun statusGreenText(): Color =
     if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
         Color(0xFF81C784)
@@ -7160,15 +7419,29 @@ private fun SttEnginePickerSheet(
                             color = MaterialTheme.colorScheme.primary
                         )
                         engines.forEach { engine ->
+                            val cardSubtitle = if (engine == SttEngine.VOZ_EAR) {
+                                when {
+                                    settings.isRemoteVozActive -> "25 langs · Remote API"
+                                    settings.remoteVozEnabled -> "25 langs · Remote setup"
+                                    else -> "25 langs · Local & Remote"
+                                }
+                            } else {
+                                engine.shortSummary
+                            }
+                            val cardDownloaded = if (engine == SttEngine.VOZ_EAR) {
+                                downloadedStatusMap[DesertAntModel.VOZ] == true || settings.isRemoteVozActive
+                            } else {
+                                downloadedStatusMap[engine.desertAntModel] == true
+                            }
                             ModelPickerOptionCard(
                                 title = engine.title,
                                 badgeText = engine.badgeText,
-                                subtitle = engine.shortSummary,
+                                subtitle = cardSubtitle,
                                 sizeMbLabel = ModelSettings.formatModelSizeMb(
                                     settings.estimatedSttEngineSizeMb(engine)
                                 ),
                                 isSelected = engine == activeEngine,
-                                isDownloaded = downloadedStatusMap[engine.desertAntModel] == true,
+                                isDownloaded = cardDownloaded,
                                 onClick = { onSelectEngine(engine) }
                             )
                         }

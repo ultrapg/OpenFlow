@@ -3805,6 +3805,49 @@ class SmartPipelineTest {
             startupHybridLocalVozCloudLlm.plannedLocalModels()
         )
         assertEquals(1400, startupHybridLocalVozCloudLlm.plannedPeakRamMb())
+
+        // VozEarMode + switching helpers between Local, Remote, and Hybrid while preserving credentials
+        assertEquals(com.voicebubble.openflow.settings.VozEarMode.LOCAL, defaults.vozEarMode)
+        assertEquals(
+            com.voicebubble.openflow.settings.VozEarMode.LOCAL,
+            defaults.copy(earEnabled = false, remoteEarEnabled = true).vozEarMode
+        )
+        assertEquals(com.voicebubble.openflow.settings.VozEarMode.REMOTE, sharedRemote.vozEarMode)
+        assertEquals(
+            com.voicebubble.openflow.settings.VozEarMode.REMOTE,
+            sharedRemote.copy(earEnabled = false, remoteEarEnabled = false).vozEarMode
+        )
+        assertEquals(com.voicebubble.openflow.settings.VozEarMode.HYBRID, remoteEarOnly.vozEarMode)
+        assertEquals(
+            com.voicebubble.openflow.settings.VozEarMode.HYBRID,
+            sharedRemote.copy(remoteEarEnabled = false).vozEarMode
+        )
+
+        val switchedToLocal = sharedRemote
+            .withSttEngine(com.voicebubble.openflow.settings.SttEngine.PARAKEET_ULTRA)
+            .withLocalVozAndEar()
+        assertEquals(com.voicebubble.openflow.settings.SttEngine.VOZ_EAR, switchedToLocal.activeSttEngine)
+        assertEquals(com.voicebubble.openflow.settings.VozEarMode.LOCAL, switchedToLocal.vozEarMode)
+        assertFalse(switchedToLocal.remoteVozEnabled)
+        assertFalse(switchedToLocal.remoteEarEnabled)
+        assertTrue(switchedToLocal.earEnabled)
+        assertEquals("http://192.168.1.50:8000/v1", switchedToLocal.remoteVozBaseUrl)
+        assertEquals("shared-key", switchedToLocal.remoteVozApiKey)
+        assertEquals("voz", switchedToLocal.remoteVozModel)
+
+        val switchedToRemote = switchedToLocal.withRemoteVozAndEar()
+        assertEquals(com.voicebubble.openflow.settings.SttEngine.VOZ_EAR, switchedToRemote.activeSttEngine)
+        assertEquals(com.voicebubble.openflow.settings.VozEarMode.REMOTE, switchedToRemote.vozEarMode)
+        assertTrue(switchedToRemote.remoteVozEnabled)
+        assertTrue(switchedToRemote.remoteEarEnabled)
+
+        val perModelToggle = defaults.withVozRemote(true).withEarRemote(true)
+        assertTrue(perModelToggle.remoteVozEnabled)
+        assertTrue(perModelToggle.earEnabled)
+        assertTrue(perModelToggle.remoteEarEnabled)
+        val backToLocal = perModelToggle.withVozRemote(false).withEarRemote(false)
+        assertEquals(com.voicebubble.openflow.settings.VozEarMode.LOCAL, backToLocal.vozEarMode)
+        assertTrue(backToLocal.earEnabled)
     }
 
     @Test

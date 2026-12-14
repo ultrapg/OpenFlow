@@ -56,6 +56,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -772,6 +773,11 @@ internal fun RemoteAudioModelsCollapsibleSection(
     val anySetupNeeded = !anyRemoteActive &&
         (settings.remoteVozEnabled || (settings.earEnabled && settings.remoteEarEnabled))
     var expanded by rememberSaveable { mutableStateOf(anySetupNeeded) }
+    LaunchedEffect(anySetupNeeded) {
+        if (anySetupNeeded) {
+            expanded = true
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HorizontalDivider()
@@ -793,12 +799,12 @@ internal fun RemoteAudioModelsCollapsibleSection(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Remote API",
+                    text = "Remote Endpoint Settings",
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium
                 )
                 Text(
-                    text = "Offload speech to a server",
+                    text = "URL, API key & model",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -834,23 +840,14 @@ internal fun RemoteAudioModelsCollapsibleSection(
 
         AnimatedVisibility(visible = expanded) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SettingToggleRow(
-                    title = "Remote Voz",
-                    subtitle = when {
-                        settings.isRemoteVozActive ->
-                            settings.remoteVozModel.trim()
-                        settings.remoteVozEnabled ->
-                            "Set URL & model below"
-                        else ->
-                            "Remote transcription"
-                    },
-                    checked = settings.remoteVozEnabled,
-                    onCheckedChange = { enabled ->
-                        onPersistSettings(settings.copy(remoteVozEnabled = enabled))
-                    }
-                )
+                val remoteEarVisible = settings.earEnabled && settings.remoteEarEnabled
 
                 if (settings.remoteVozEnabled) {
+                    Text(
+                        text = "Remote Voz Endpoint",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     key("remote_voz_endpoint") {
                         RemoteEndpointFieldsBlock(
                             baseUrl = settings.remoteVozBaseUrl,
@@ -892,31 +889,16 @@ internal fun RemoteAudioModelsCollapsibleSection(
                     }
                 }
 
-                HorizontalDivider()
+                if (settings.remoteVozEnabled && remoteEarVisible) {
+                    HorizontalDivider()
+                }
 
-                val remoteEarSwitchChecked = settings.remoteEarEnabled && settings.earEnabled
-                SettingToggleRow(
-                    title = "Remote Ear",
-                    subtitle = when {
-                        settings.isRemoteEarActive ->
-                            settings.remoteEarModel.trim()
-                        remoteEarSwitchChecked ->
-                            "Set endpoint below"
-                        else ->
-                            "Remote language detection"
-                    },
-                    checked = remoteEarSwitchChecked,
-                    onCheckedChange = { enabled ->
-                        onPersistSettings(
-                            settings.copy(
-                                earEnabled = if (enabled) true else settings.earEnabled,
-                                remoteEarEnabled = enabled
-                            )
-                        )
-                    }
-                )
-
-                if (remoteEarSwitchChecked) {
+                if (remoteEarVisible) {
+                    Text(
+                        text = "Remote Ear Endpoint",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     if (settings.remoteVozEnabled) {
                         SettingToggleRow(
                             title = "Use Voz endpoint",

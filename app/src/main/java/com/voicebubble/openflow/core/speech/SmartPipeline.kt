@@ -1108,7 +1108,7 @@ class SmartPipeline(
             val elapsedMs = SystemClock.elapsedRealtime() - startMs
             val finalPhase = if (vozReady) {
                 PipelinePhase.READY
-            } else if (currentSettings.isRemoteVozActive ||
+            } else if (currentSettings.remoteVozEnabled ||
                 !DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)
             ) {
                 PipelinePhase.UNINITIALIZED
@@ -1523,17 +1523,22 @@ class SmartPipeline(
                     return@withLock
                 }
                 closeAllSttExceptLocked(SttEngine.VOZ_EAR)
+                if (activeSnap.remoteVozEnabled && !activeSnap.isRemoteVozConfigured) {
+                    if (voz != null) closeVozLocked()
+                    updateStatusSnapshot(
+                        activeSettings = activeSnap,
+                        phaseOverride = PipelinePhase.UNINITIALIZED,
+                        messageOverride = "Remote Voz setup needed"
+                    )
+                    return@withLock
+                }
                 if (!activeSnap.isRemoteVozActive &&
                     !DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)
                 ) {
                     updateStatusSnapshot(
                         activeSettings = activeSnap,
                         phaseOverride = PipelinePhase.UNINITIALIZED,
-                        messageOverride = if (activeSnap.remoteVozEnabled) {
-                            "Remote Voz setup needed"
-                        } else {
-                            "Models not downloaded yet"
-                        }
+                        messageOverride = "Models not downloaded yet"
                     )
                     return@withLock
                 }
@@ -1543,7 +1548,7 @@ class SmartPipeline(
 
                 // 1a. Preload lightweight local Ear if enabled locally so early live language ID can run immediately
                 if (activeSnap.earEnabled &&
-                    !activeSnap.isRemoteEarActive &&
+                    !activeSnap.remoteEarEnabled &&
                     ear == null &&
                     !mem.isCriticalPressure &&
                     DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)
@@ -2344,6 +2349,13 @@ class SmartPipeline(
                 appliedSettingsSnapshot?.gemmaEnabled == snapshot.gemmaEnabled &&
                 appliedSettingsSnapshot?.llmProvider == snapshot.llmProvider &&
                 appliedSettingsSnapshot?.selectedLlmModel == snapshot.selectedLlmModel &&
+                appliedSettingsSnapshot?.remoteVozEnabled == snapshot.remoteVozEnabled &&
+                appliedSettingsSnapshot?.remoteEarEnabled == snapshot.remoteEarEnabled &&
+                appliedSettingsSnapshot?.remoteVozBaseUrl == snapshot.remoteVozBaseUrl &&
+                appliedSettingsSnapshot?.remoteVozModel == snapshot.remoteVozModel &&
+                appliedSettingsSnapshot?.remoteEarBaseUrl == snapshot.remoteEarBaseUrl &&
+                appliedSettingsSnapshot?.remoteEarModel == snapshot.remoteEarModel &&
+                appliedSettingsSnapshot?.remoteEarUseSameEndpoint == snapshot.remoteEarUseSameEndpoint &&
                 appliedSettingsSnapshot?.isRemoteVozActive == snapshot.isRemoteVozActive &&
                 appliedSettingsSnapshot?.isRemoteEarActive == snapshot.isRemoteEarActive &&
                 appliedSettingsSnapshot?.hardwareAccelerator == snapshot.hardwareAccelerator &&
@@ -2839,10 +2851,10 @@ class SmartPipeline(
                 closeVozLocked()
                 System.gc()
             } else {
-                if (snapshot.isRemoteVozActive && voz != null) {
+                if (snapshot.remoteVozEnabled && voz != null) {
                     closeVozLocked()
                 }
-                if (!snapshot.earEnabled || snapshot.isRemoteEarActive) closeEarLocked()
+                if (!snapshot.earEnabled || snapshot.remoteEarEnabled) closeEarLocked()
                 if (!snapshot.punctEnabled ||
                     isActiveLlmReadyOnDisk(snapshot) ||
                     snapshot.isOpenAiApiEnabled ||
@@ -4618,8 +4630,8 @@ class SmartPipeline(
                 if (DesertAntModelStorage.isWhisperVariantDownloaded(appContext, wf, variant) && !isWhisperLoadedLocked()) return false
             }
             SttEngine.VOZ_EAR -> {
-                if (!activeSettings.isRemoteVozActive && voz == null) return false
-                if (activeSettings.isRemoteVozActive && voz != null) return false
+                if (!activeSettings.remoteVozEnabled && voz == null) return false
+                if (activeSettings.remoteVozEnabled && (!activeSettings.isRemoteVozConfigured || voz != null)) return false
             }
         }
 
@@ -4627,13 +4639,13 @@ class SmartPipeline(
         if (!mem.isCriticalPressure) {
             if (activeEngine == SttEngine.VOZ_EAR) {
                 if (activeSettings.earEnabled &&
-                    !activeSettings.isRemoteEarActive &&
+                    !activeSettings.remoteEarEnabled &&
                     DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR) &&
                     ear == null
                 ) {
                     return false
                 }
-                if (activeSettings.isRemoteEarActive && ear != null) return false
+                if (activeSettings.remoteEarEnabled && ear != null) return false
             }
             if (!punctBlocked &&
                 DesertAntModelStorage.isModelDownloaded(appContext, activeSettings.selectedPunctModel.desertAntModel) &&
@@ -5129,6 +5141,10 @@ class SmartPipeline(
             if (voz != null) closeVozLocked()
             return true
         }
+        if (activeSettings.remoteVozEnabled) {
+            if (voz != null) closeVozLocked()
+            return false
+        }
         if (!DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)) {
             closeVozLocked()
             return false
@@ -5199,7 +5215,7 @@ class SmartPipeline(
         }
 
         // Ear (skip native load when Ear runs remotely via API or non-Voz engine handles language natively)
-        if (activeSettings.isRemoteEarActive ||
+        if (activeSettings.remoteEarEnabled ||
             activeSettings.activeSttEngine != SttEngine.VOZ_EAR
         ) {
             if (ear != null) closeEarLocked()
@@ -6638,7 +6654,7 @@ class SmartPipeline(
                 DesertAntModelStorage.isWhisperVariantDownloaded(appContext, wf, snap.activeWhisperVariant(wf))
             }
             SttEngine.VOZ_EAR ->
-                snap.isRemoteVozActive || DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)
+                if (snap.remoteVozEnabled) snap.isRemoteVozConfigured else DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)
         }
     }
 
