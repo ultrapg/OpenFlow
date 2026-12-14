@@ -33,9 +33,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -2036,7 +2039,20 @@ fun SpeechRecognitionSettingsSection(
                         null
                     }
                     val v3Downloaded = settings.parakeetV3Variant in cachedParakeetV3Variants
+                    val isDownloadingSelectedVariant = v3DownloadState != null &&
+                        (v3DownloadState.activeParakeetV3Variant == null ||
+                            v3DownloadState.activeParakeetV3Variant == settings.parakeetV3Variant)
+                    val hasSelectedVariantError = downloadState.errorMessage != null &&
+                        downloadState.activeModel == DesertAntModel.PARAKEET_V3 &&
+                        (downloadState.activeParakeetV3Variant == null ||
+                            downloadState.activeParakeetV3Variant == settings.parakeetV3Variant)
                     val detectedV3Soc = remember { ParakeetV3AotSoc.detectCurrentDevice() }
+                    val onV3DownloadCompleted: () -> Unit = {
+                        storageRefreshTick++
+                        val latest = ModelSettings.load(context)
+                        onSettingsChanged(latest)
+                        smartPipeline.reloadSettingsAsync(latest)
+                    }
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         ParakeetV3VariantSelector(
@@ -2051,44 +2067,30 @@ fun SpeechRecognitionSettingsSection(
                             }
                         )
 
-                        if (v3DownloadState != null) {
-                            ModelDownloadProgressSection(
-                                activeDownloadState = v3DownloadState,
-                                onPause = { ModelDownloadManager.pauseDownloads() },
-                                onResume = { handleOptionalToggle(DesertAntModel.PARAKEET_V3, true) }
-                            )
-                        } else if (!v3Downloaded) {
-                            OutlinedButton(
-                                onClick = { handleOptionalToggle(DesertAntModel.PARAKEET_V3, true) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CloudDownload,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                        VariantDownloadControlBlock(
+                            activeDownloadState = v3DownloadState,
+                            isSelectedVariantDownloaded = v3Downloaded,
+                            isDownloadingSelectedVariant = isDownloadingSelectedVariant,
+                            hasSelectedVariantError = hasSelectedVariantError,
+                            errorMessage = downloadState.errorMessage,
+                            downloadButtonText = "Download Parakeet V3 (${settings.parakeetV3Variant.approxSizeLabel})",
+                            onDownloadSelected = { handleOptionalToggle(DesertAntModel.PARAKEET_V3, true) },
+                            onPause = { ModelDownloadManager.pauseDownloads() },
+                            onResume = {
+                                val resumeVariant = v3DownloadState?.activeParakeetV3Variant
+                                    ?: downloadState.activeParakeetV3Variant?.takeIf {
+                                        downloadState.activeModel == DesertAntModel.PARAKEET_V3
+                                    }
+                                    ?: settings.parakeetV3Variant
+                                ModelDownloadManager.cancelAllSttAutoEnables(keepModel = DesertAntModel.PARAKEET_V3)
+                                ModelDownloadManager.startParakeetV3VariantQueue(
+                                    context = context,
+                                    variant = resumeVariant,
+                                    autoEnableOnComplete = true,
+                                    onAllCompleted = onV3DownloadCompleted
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Download Parakeet V3 (${settings.parakeetV3Variant.approxSizeLabel})")
                             }
-                        }
-
-                        if (downloadState.errorMessage != null &&
-                            downloadState.activeModel == DesertAntModel.PARAKEET_V3
-                        ) {
-                            Text(
-                                text = downloadState.errorMessage ?: "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                            Button(
-                                onClick = { handleOptionalToggle(DesertAntModel.PARAKEET_V3, true) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Resume")
-                            }
-                        }
+                        )
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2117,6 +2119,19 @@ fun SpeechRecognitionSettingsSection(
                         null
                     }
                     val fluidDownloaded = settings.fluidSpeechProVariant in cachedFluidSpeechVariants
+                    val isDownloadingSelectedVariant = fluidDownloadState != null &&
+                        (fluidDownloadState.activeFluidSpeechVariant == null ||
+                            fluidDownloadState.activeFluidSpeechVariant == settings.fluidSpeechProVariant)
+                    val hasSelectedVariantError = downloadState.errorMessage != null &&
+                        downloadState.activeModel == DesertAntModel.FLUID_SPEECH_PRO &&
+                        (downloadState.activeFluidSpeechVariant == null ||
+                            downloadState.activeFluidSpeechVariant == settings.fluidSpeechProVariant)
+                    val onFluidDownloadCompleted: () -> Unit = {
+                        storageRefreshTick++
+                        val latest = ModelSettings.load(context)
+                        onSettingsChanged(latest)
+                        smartPipeline.reloadSettingsAsync(latest)
+                    }
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         FluidSpeechProVariantSelector(
@@ -2142,44 +2157,30 @@ fun SpeechRecognitionSettingsSection(
                             }
                         )
 
-                        if (fluidDownloadState != null) {
-                            ModelDownloadProgressSection(
-                                activeDownloadState = fluidDownloadState,
-                                onPause = { ModelDownloadManager.pauseDownloads() },
-                                onResume = { handleOptionalToggle(DesertAntModel.FLUID_SPEECH_PRO, true) }
-                            )
-                        } else if (!fluidDownloaded) {
-                            OutlinedButton(
-                                onClick = { handleOptionalToggle(DesertAntModel.FLUID_SPEECH_PRO, true) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CloudDownload,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                        VariantDownloadControlBlock(
+                            activeDownloadState = fluidDownloadState,
+                            isSelectedVariantDownloaded = fluidDownloaded,
+                            isDownloadingSelectedVariant = isDownloadingSelectedVariant,
+                            hasSelectedVariantError = hasSelectedVariantError,
+                            errorMessage = downloadState.errorMessage,
+                            downloadButtonText = "Download Fluid Speech Pro (${settings.fluidSpeechProVariant.approxSizeLabel})",
+                            onDownloadSelected = { handleOptionalToggle(DesertAntModel.FLUID_SPEECH_PRO, true) },
+                            onPause = { ModelDownloadManager.pauseDownloads() },
+                            onResume = {
+                                val resumeVariant = fluidDownloadState?.activeFluidSpeechVariant
+                                    ?: downloadState.activeFluidSpeechVariant?.takeIf {
+                                        downloadState.activeModel == DesertAntModel.FLUID_SPEECH_PRO
+                                    }
+                                    ?: settings.fluidSpeechProVariant
+                                ModelDownloadManager.cancelAllSttAutoEnables(keepModel = DesertAntModel.FLUID_SPEECH_PRO)
+                                ModelDownloadManager.startFluidSpeechProVariantQueue(
+                                    context = context,
+                                    variant = resumeVariant,
+                                    autoEnableOnComplete = true,
+                                    onAllCompleted = onFluidDownloadCompleted
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Download Fluid Speech Pro (${settings.fluidSpeechProVariant.approxSizeLabel})")
                             }
-                        }
-
-                        if (downloadState.errorMessage != null &&
-                            downloadState.activeModel == DesertAntModel.FLUID_SPEECH_PRO
-                        ) {
-                            Text(
-                                text = downloadState.errorMessage ?: "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                            Button(
-                                onClick = { handleOptionalToggle(DesertAntModel.FLUID_SPEECH_PRO, true) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Resume")
-                            }
-                        }
+                        )
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2211,6 +2212,19 @@ fun SpeechRecognitionSettingsSection(
                     }
                     val wfCached = cachedWhisperVariants[wf].orEmpty()
                     val wfDownloaded = activeVariant in wfCached
+                    val downloadingVariant = wfDownloadState?.activeWhisperVariants?.get(wf)
+                    val isDownloadingSelectedVariant = wfDownloadState != null &&
+                        (downloadingVariant == null || downloadingVariant == activeVariant)
+                    val errorVariant = downloadState.activeWhisperVariants[wf]
+                    val hasSelectedVariantError = downloadState.errorMessage != null &&
+                        downloadState.activeModel == wf.desertAntModel &&
+                        (errorVariant == null || errorVariant == activeVariant)
+                    val onWhisperDownloadCompleted: () -> Unit = {
+                        storageRefreshTick++
+                        val latest = ModelSettings.load(context)
+                        onSettingsChanged(latest)
+                        smartPipeline.reloadSettingsAsync(latest)
+                    }
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         WhisperVariantSelector(
@@ -2225,44 +2239,29 @@ fun SpeechRecognitionSettingsSection(
                             }
                         )
 
-                        if (wfDownloadState != null) {
-                            ModelDownloadProgressSection(
-                                activeDownloadState = wfDownloadState,
-                                onPause = { ModelDownloadManager.pauseDownloads() },
-                                onResume = { handleOptionalToggle(wf.desertAntModel, true) }
-                            )
-                        } else if (!wfDownloaded) {
-                            OutlinedButton(
-                                onClick = { handleOptionalToggle(wf.desertAntModel, true) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CloudDownload,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                        VariantDownloadControlBlock(
+                            activeDownloadState = wfDownloadState,
+                            isSelectedVariantDownloaded = wfDownloaded,
+                            isDownloadingSelectedVariant = isDownloadingSelectedVariant,
+                            hasSelectedVariantError = hasSelectedVariantError,
+                            errorMessage = downloadState.errorMessage,
+                            downloadButtonText = "Download ${wf.shortLabel} (${wf.approxSizeLabel(activeVariant)})",
+                            onDownloadSelected = { handleOptionalToggle(wf.desertAntModel, true) },
+                            onPause = { ModelDownloadManager.pauseDownloads() },
+                            onResume = {
+                                val resumeVariant = downloadingVariant
+                                    ?: errorVariant?.takeIf { downloadState.activeModel == wf.desertAntModel }
+                                    ?: activeVariant
+                                ModelDownloadManager.cancelAllSttAutoEnables(keepModel = wf.desertAntModel)
+                                ModelDownloadManager.startWhisperVariantQueue(
+                                    context = context,
+                                    family = wf,
+                                    variant = resumeVariant,
+                                    autoEnableOnComplete = true,
+                                    onAllCompleted = onWhisperDownloadCompleted
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Download ${wf.shortLabel} (${wf.approxSizeLabel(activeVariant)})")
                             }
-                        }
-
-                        if (downloadState.errorMessage != null &&
-                            downloadState.activeModel == wf.desertAntModel
-                        ) {
-                            Text(
-                                text = downloadState.errorMessage ?: "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                            Button(
-                                onClick = { handleOptionalToggle(wf.desertAntModel, true) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Resume")
-                            }
-                        }
+                        )
 
                         HorizontalDivider()
 
@@ -2827,37 +2826,80 @@ fun SpeechRecognitionSettingsSection(
                     )
                 }
 
-                val availableLanguages = when {
-                    isCohereSelected -> ModelSettings.COHERE_SUPPORTED_LANGUAGES
-                    isWhisperSelected -> WHISPER_SUPPORTED_LANGUAGES
-                    else -> Voz.supportedLanguages
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    availableLanguages.forEach { langCode ->
-                        val selected = when {
-                            isCohereSelected -> settings.cohereLanguage == langCode
-                            isWhisperSelected -> settings.whisperLanguage == langCode
-                            else -> settings.preferredLanguage == langCode
-                        }
-                        FilterChip(
-                            selected = selected,
-                            enabled = languageSelectorEnabled,
-                            onClick = {
-                                when {
-                                    isCohereSelected -> persistAndReload(settings.copy(cohereLanguage = langCode))
-                                    isWhisperSelected -> persistAndReload(settings.copy(whisperLanguage = langCode))
-                                    else -> persistAndReload(settings.copy(preferredLanguage = langCode))
-                                }
-                            },
-                            label = {
-                                Text(ModelSettings.languageDisplayName(langCode))
+                if (isWhisperSelected) {
+                    if (!settings.whisperAutoLanguage) {
+                        var whisperLangSheetOpen by remember { mutableStateOf(false) }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { whisperLangSheetOpen = true },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = ModelSettings.languageDisplayName(settings.whisperLanguage),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.ExpandMore,
+                                    contentDescription = "Choose Whisper language",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                        )
+                        }
+                        if (whisperLangSheetOpen) {
+                            WhisperLanguagePickerSheet(
+                                selectedLanguage = settings.whisperLanguage,
+                                onSelectLanguage = { code ->
+                                    whisperLangSheetOpen = false
+                                    if (settings.whisperLanguage != code) {
+                                        persistAndReload(settings.copy(whisperLanguage = code))
+                                    }
+                                },
+                                onDismiss = { whisperLangSheetOpen = false }
+                            )
+                        }
+                    }
+                } else {
+                    val availableLanguages = when {
+                        isCohereSelected -> ModelSettings.COHERE_SUPPORTED_LANGUAGES
+                        else -> Voz.supportedLanguages
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        availableLanguages.forEach { langCode ->
+                            val selected = when {
+                                isCohereSelected -> settings.cohereLanguage == langCode
+                                else -> settings.preferredLanguage == langCode
+                            }
+                            FilterChip(
+                                selected = selected,
+                                enabled = languageSelectorEnabled,
+                                onClick = {
+                                    when {
+                                        isCohereSelected -> persistAndReload(settings.copy(cohereLanguage = langCode))
+                                        else -> persistAndReload(settings.copy(preferredLanguage = langCode))
+                                    }
+                                },
+                                label = {
+                                    Text(ModelSettings.languageDisplayName(langCode))
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -7435,6 +7477,156 @@ internal fun WhisperVariantSelector(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+@Composable
+private fun VariantDownloadControlBlock(
+    activeDownloadState: DownloadSessionState?,
+    isSelectedVariantDownloaded: Boolean,
+    isDownloadingSelectedVariant: Boolean,
+    hasSelectedVariantError: Boolean,
+    errorMessage: String?,
+    downloadButtonText: String,
+    onDownloadSelected: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit
+) {
+    if (activeDownloadState != null) {
+        ModelDownloadProgressSection(
+            activeDownloadState = activeDownloadState,
+            onPause = onPause,
+            onResume = onResume
+        )
+    }
+    if (!isSelectedVariantDownloaded && !isDownloadingSelectedVariant && !hasSelectedVariantError) {
+        OutlinedButton(
+            onClick = onDownloadSelected,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(
+                imageVector = Icons.Default.CloudDownload,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(downloadButtonText)
+        }
+    }
+    if (hasSelectedVariantError) {
+        Text(
+            text = errorMessage ?: "",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
+        )
+        Button(
+            onClick = onResume,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Resume")
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WhisperLanguagePickerSheet(
+    selectedLanguage: String,
+    onSelectLanguage: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query) {
+        val q = query.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) {
+            WHISPER_SUPPORTED_LANGUAGES
+        } else {
+            WHISPER_SUPPORTED_LANGUAGES.filter { code ->
+                code.contains(q) ||
+                    ModelSettings.languageDisplayName(code).lowercase(Locale.ROOT).contains(q)
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Whisper Language",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search language or ISO code") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(filtered, key = { it }) { code ->
+                    val isSelected = code == selectedLanguage
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectLanguage(code) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        },
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${ModelSettings.languageDisplayName(code)} (${code.uppercase(Locale.ROOT)})",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = "Selected",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

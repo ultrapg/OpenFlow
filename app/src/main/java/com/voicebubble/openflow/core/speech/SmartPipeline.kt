@@ -3123,8 +3123,8 @@ class SmartPipeline(
                         inPlace = preparedChunk !== rawChunk && preparedChunk !== samples
                     )
 
-                    // Stage 2: Multilingual Speech-to-Text (`Parakeet Ultra` or `Voz` — local or remote endpoint)
-                    if (activeSettings.parakeetUltraModeEnabled) {
+                    // Stage 2: Multilingual Speech-to-Text
+                    if (activeEngine == SttEngine.PARAKEET_ULTRA) {
                         val activeVariant = activeSettings.parakeetUltraVariant
                         ensureMemoryHeadroomForFfiLocked(conditionedChunk.size)
                         if (parakeetUltraRecognizer == null || loadedParakeetVariant != activeVariant) {
@@ -3167,7 +3167,7 @@ class SmartPipeline(
                             )
                         )
                         DebugLogManager.logMemorySnapshot("Before ParakeetUltra.transcribe (${activeVariant.shortLabel})$chunkSuffix")
-                    } else if (activeSettings.cohereTranscribeModeEnabled) {
+                    } else if (activeEngine == SttEngine.COHERE_TRANSCRIBE_2_NANO) {
                         val activeVariant = activeSettings.cohereTranscribeVariant
                         ensureMemoryHeadroomForFfiLocked(conditionedChunk.size)
                         if (cohereTranscribeRecognizer == null || loadedCohereVariant != activeVariant) {
@@ -3210,7 +3210,7 @@ class SmartPipeline(
                             )
                         )
                         DebugLogManager.logMemorySnapshot("Before CohereTranscribe.transcribe (${activeVariant.shortLabel})$chunkSuffix")
-                    } else if (activeSettings.parakeetReduxModeEnabled) {
+                    } else if (activeEngine == SttEngine.PARAKEET_REDUX) {
                         ensureMemoryHeadroomForFfiLocked(conditionedChunk.size)
                         if (parakeetReduxRecognizer == null) {
                             updateSingleModelStateLocked(
@@ -6744,7 +6744,7 @@ class SmartPipeline(
                     vocabFileName = "vocab.txt",
                     encoderFileNameOverride = "encoder-model.int8.onnx",
                     decoderFileNameOverride = "decoder_joint-model.int8.onnx",
-                    allowNnapiForEncoder = true,
+                    allowNnapiForEncoder = (targetAccel == HardwareAccelerator.NPU),
                     backendLabelOverride = "ONNX INT8"
                 )
                 parakeetV3OnnxRecognizer = created
@@ -6897,7 +6897,7 @@ class SmartPipeline(
                 vocabFileName = "vocab.txt",
                 encoderFileNameOverride = encFile,
                 decoderFileNameOverride = decFile,
-                allowNnapiForEncoder = targetVariant == FluidSpeechProVariant.ONNX_INT8,
+                allowNnapiForEncoder = false,
                 backendLabelOverride = "${targetVariant.shortLabel} · ${targetMode.label}"
             )
             fluidSpeechRecognizer = created

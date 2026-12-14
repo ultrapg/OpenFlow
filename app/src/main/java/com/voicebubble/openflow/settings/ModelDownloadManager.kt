@@ -781,7 +781,7 @@ object ModelDownloadManager {
 
     fun artifactsForWhisper(family: WhisperModelFamily, variant: WhisperVariant): List<ModelFileArtifact> {
         val effectiveVariant = if (!family.supportsLiteRt && variant.runtime == WhisperRuntime.LITERT) {
-            WhisperVariant.ONNX_Q4F16
+            WhisperVariant.ONNX_Q4
         } else {
             variant
         }
@@ -789,19 +789,14 @@ object ModelDownloadManager {
         val onnxBase = "https://huggingface.co/${family.onnxRepo}/resolve/main/onnx"
         return when (family) {
             WhisperModelFamily.LARGE_V3_TURBO -> when (effectiveVariant) {
-                WhisperVariant.ONNX_Q4F16 -> listOf(
-                    ModelFileArtifact("encoder_model_q4f16.onnx", 369_974_078L, "3c11cf449c1385cdacf7d7e9b669b104a1b55a4bad377da2f570104ac45ee594", "$onnxBase/encoder_model_q4f16.onnx"),
-                    ModelFileArtifact("decoder_model_merged_q4f16.onnx", 193_421_237L, "a3660617568be5acd7ae887318e8dc28f84d071e975511c72e22d126e50a3cc6", "$onnxBase/decoder_model_merged_q4f16.onnx"),
+                WhisperVariant.ONNX_Q4 -> listOf(
+                    ModelFileArtifact("encoder_model_q4.onnx", 424_942_775L, "526ca3b88d7b1ebc4c8c70e144b7d5df7b7b62353ebead85f00da5cd73937de4", "$onnxBase/encoder_model_q4.onnx"),
+                    ModelFileArtifact("decoder_model_merged_q4.onnx", 334_063_130L, "645d955b22096be52559d85beadaaf44f52abb6265715ea500c68e074ee8fed1", "$onnxBase/decoder_model_merged_q4.onnx"),
                     tokenizer
                 )
                 WhisperVariant.ONNX_INT8 -> listOf(
                     ModelFileArtifact("encoder_model_int8.onnx", 644_822_094L, "e44c0d5cfcc6ad283011602a738fa28dfa1ad7f7540c9503205479072a9cc1ef", "$onnxBase/encoder_model_int8.onnx"),
                     ModelFileArtifact("decoder_model_merged_int8.onnx", 438_133_085L, "fc6cd2499a13239dc650d0e633e6f49f775c254614a1ddaaec551581493445a5", "$onnxBase/decoder_model_merged_int8.onnx"),
-                    tokenizer
-                )
-                WhisperVariant.ONNX_FP16 -> listOf(
-                    ModelFileArtifact("encoder_model_fp16.onnx", 1_274_342_603L, "b48fd309c51e77ba88324469632fbff8796d2dd37b1658c9516c1c1b1d96428d", "$onnxBase/encoder_model_fp16.onnx"),
-                    ModelFileArtifact("decoder_model_merged_fp16.onnx", 344_143_559L, "48023a4d99760f0c5d56d7e29096cdaf418cdc3396530a55bee4214b741b97de", "$onnxBase/decoder_model_merged_fp16.onnx"),
                     tokenizer
                 )
                 WhisperVariant.LITERT_I4 -> listOf(
@@ -814,19 +809,14 @@ object ModelDownloadManager {
                 )
             }
             WhisperModelFamily.LARGE_V3 -> when (effectiveVariant) {
-                WhisperVariant.ONNX_Q4F16 -> listOf(
-                    ModelFileArtifact("encoder_model_q4f16.onnx", 369_947_724L, "196d857222ea98349e2fc3cb83d9ec106371cd1c82d10037ee1bdbb5a5466dc7", "$onnxBase/encoder_model_q4f16.onnx"),
-                    ModelFileArtifact("decoder_model_merged_q4f16.onnx", 609_555_323L, "d33414bdd855ac19f45f3515e281b3fedbc648ab958c0c70bc2940b0bb52ca40", "$onnxBase/decoder_model_merged_q4f16.onnx"),
+                WhisperVariant.ONNX_Q4 -> listOf(
+                    ModelFileArtifact("encoder_model_q4.onnx", 424_915_933L, "0042c87ca689b2503689d2ec2d6c0a0d9bb8ead5cbe5180ff70fbbf0b21f4902", "$onnxBase/encoder_model_q4.onnx"),
+                    ModelFileArtifact("decoder_model_merged_q4.onnx", 797_258_751L, "d02d5453f8dd09f7c5d34cb0c7432131c4e151f4797387282a59ad82db388655", "$onnxBase/decoder_model_merged_q4.onnx"),
                     tokenizer
                 )
                 WhisperVariant.ONNX_INT8 -> listOf(
                     ModelFileArtifact("encoder_model_int8.onnx", 644_795_252L, "541dac929a5fdb737be947a61557e7c4bfd7ee3802e6fa9fb533f3480e98dd1b", "$onnxBase/encoder_model_int8.onnx"),
                     ModelFileArtifact("decoder_model_merged_int8.onnx", 1_177_130_831L, "f0d0fd460448a18ef7835d2ba53fe40aeca244d18715e46fae68f149fb22e2d6", "$onnxBase/decoder_model_merged_int8.onnx"),
-                    tokenizer
-                )
-                WhisperVariant.ONNX_FP16 -> listOf(
-                    ModelFileArtifact("encoder_model_fp16.onnx", 1_274_316_249L, "0dd32090292abfb3494506ea2d956f46ae999555df4bbd7a7ef50b26d0c8caa1", "$onnxBase/encoder_model_fp16.onnx"),
-                    ModelFileArtifact("decoder_model_merged_fp16.onnx", 1_815_335_624L, "3041142b357aa6830e3eea8746caf88fa8960a6966fcdfa3b67f7d592a2e6267", "$onnxBase/decoder_model_merged_fp16.onnx"),
                     tokenizer
                 )
                 WhisperVariant.LITERT_I4 -> listOf(
@@ -839,19 +829,14 @@ object ModelDownloadManager {
                 )
             }
             WhisperModelFamily.MEDIUM -> when (effectiveVariant) {
-                WhisperVariant.ONNX_Q4F16 -> listOf(
-                    ModelFileArtifact("encoder_model_q4f16.onnx", 180_627_406L, "6059784dd6670b28ccb67e0a35c66f4f3b936535f239946839b0615badc4b13f", "$onnxBase/encoder_model_q4f16.onnx"),
-                    ModelFileArtifact("decoder_model_merged_q4f16.onnx", 336_281_436L, "0d854c7a66b914ed05376ccdb8125f213ed68389710e2b0c21106a8491352acc", "$onnxBase/decoder_model_merged_q4f16.onnx"),
+                WhisperVariant.ONNX_Q4 -> listOf(
+                    ModelFileArtifact("encoder_model_q4.onnx", 209_954_580L, "9ffbab80aa76f3b1a209c6d9490d4a2f8b1e80bca3d6db02cfa3dc8f946806cc", "$onnxBase/encoder_model_q4.onnx"),
+                    ModelFileArtifact("decoder_model_merged_q4.onnx", 469_353_892L, "ddd9200a8e1045a8432467e685632075fda1fca9cede9014e9556169b615bde5", "$onnxBase/decoder_model_merged_q4.onnx"),
                     tokenizer
                 )
                 WhisperVariant.ONNX_INT8 -> listOf(
                     ModelFileArtifact("encoder_model_int8.onnx", 313_154_498L, "0c10bca0566878dabe121ba7e4ea7a6dad4b839867d2c980aceb2ec1835ed7ee", "$onnxBase/encoder_model_int8.onnx"),
                     ModelFileArtifact("decoder_model_merged_int8.onnx", 672_556_229L, "a524f9f1759143e1a8ec3ca3559594ced7282e2061e23ef2fd602bf1813bbde1", "$onnxBase/decoder_model_merged_int8.onnx"),
-                    tokenizer
-                )
-                WhisperVariant.ONNX_FP16 -> listOf(
-                    ModelFileArtifact("encoder_model_fp16.onnx", 614_716_372L, "484945b595277c996a752ede76f7c46af79c701757692120521e3f46bc6d94e4", "$onnxBase/encoder_model_fp16.onnx"),
-                    ModelFileArtifact("decoder_model_merged_fp16.onnx", 915_094_963L, "90ebba7592ac20b38b0b335182d6e4f079e9a65fb6c70b2d9446fd2663b14146", "$onnxBase/decoder_model_merged_fp16.onnx"),
                     tokenizer
                 )
                 WhisperVariant.LITERT_I4 -> listOf(
@@ -864,19 +849,14 @@ object ModelDownloadManager {
                 )
             }
             WhisperModelFamily.SMALL -> when (effectiveVariant) {
-                WhisperVariant.ONNX_Q4F16 -> listOf(
-                    ModelFileArtifact("encoder_model_q4f16.onnx", 54_377_820L, "bacb1094e9c423f11b9ae1a662fd20ccf3f264d27a602be0753cd835e37e6721", "$onnxBase/encoder_model_q4f16.onnx"),
-                    ModelFileArtifact("decoder_model_merged_q4f16.onnx", 145_337_486L, "2f2ab89d085805d52d80062b7751bd63d0b5fbf9c53d0ead111f458633764742", "$onnxBase/decoder_model_merged_q4f16.onnx"),
+                WhisperVariant.ONNX_Q4 -> listOf(
+                    ModelFileArtifact("encoder_model_q4.onnx", 66_125_142L, "6a1f1c05358018557abdcf84556c5321e14b980541bfe7f3f24a420f73f18ae8", "$onnxBase/encoder_model_q4.onnx"),
+                    ModelFileArtifact("decoder_model_merged_q4.onnx", 233_041_628L, "6dfb99cfcace60cdfbe0dd280ca703682d5f2d0aca107cf95ba8e9212cd044f4", "$onnxBase/decoder_model_merged_q4.onnx"),
                     tokenizer
                 )
                 WhisperVariant.ONNX_INT8 -> listOf(
                     ModelFileArtifact("encoder_model_int8.onnx", 92_179_049L, "2519c5c8d1e69b0087f8f90a0b9c42909d89548213f7d75e2ba4e51d60d617e1", "$onnxBase/encoder_model_int8.onnx"),
                     ModelFileArtifact("decoder_model_merged_int8.onnx", 314_546_026L, "d75e87e17355660d90ca32984900f205590558a82ff488338a1d11126bbb9fd9", "$onnxBase/decoder_model_merged_int8.onnx"),
-                    tokenizer
-                )
-                WhisperVariant.ONNX_FP16 -> listOf(
-                    ModelFileArtifact("encoder_model_fp16.onnx", 176_460_593L, "10610dbbec376c708e4ce4909f0388fb882984f21072d7d6291e4b1b092a7d13", "$onnxBase/encoder_model_fp16.onnx"),
-                    ModelFileArtifact("decoder_model_merged_fp16.onnx", 308_097_380L, "f3760bd4d29ce5f9f5359aad8f93395a1692a2ec5034e2c0eba2339d047dc2b4", "$onnxBase/decoder_model_merged_fp16.onnx"),
                     tokenizer
                 )
                 WhisperVariant.LITERT_I4, WhisperVariant.LITERT_I8 -> error("Unreachable after effectiveVariant clamp")
@@ -1027,16 +1007,16 @@ object ModelDownloadManager {
             "v1.0.0" to artifactsForFluidSpeechPro(FluidSpeechProVariant.ONNX_INT8)
             ),
         DesertAntModel.WHISPER_LARGE_V3_TURBO to (
-            "v1.0.0" to artifactsForWhisper(WhisperModelFamily.LARGE_V3_TURBO, WhisperVariant.ONNX_Q4F16)
+            "v1.0.0" to artifactsForWhisper(WhisperModelFamily.LARGE_V3_TURBO, WhisperVariant.ONNX_Q4)
             ),
         DesertAntModel.WHISPER_LARGE_V3 to (
-            "v1.0.0" to artifactsForWhisper(WhisperModelFamily.LARGE_V3, WhisperVariant.ONNX_Q4F16)
+            "v1.0.0" to artifactsForWhisper(WhisperModelFamily.LARGE_V3, WhisperVariant.ONNX_Q4)
             ),
         DesertAntModel.WHISPER_MEDIUM to (
-            "v1.0.0" to artifactsForWhisper(WhisperModelFamily.MEDIUM, WhisperVariant.ONNX_Q4F16)
+            "v1.0.0" to artifactsForWhisper(WhisperModelFamily.MEDIUM, WhisperVariant.ONNX_Q4)
             ),
         DesertAntModel.WHISPER_SMALL to (
-            "v1.0.0" to artifactsForWhisper(WhisperModelFamily.SMALL, WhisperVariant.ONNX_Q4F16)
+            "v1.0.0" to artifactsForWhisper(WhisperModelFamily.SMALL, WhisperVariant.ONNX_Q4)
             )
     )
 
@@ -2201,6 +2181,12 @@ object ModelDownloadManager {
         ) {
             return
         }
+        if (WhisperModelFamily.fromDesertAntModel(model) != null) {
+            for (legacyName in LEGACY_WHISPER_FP16_FILES) {
+                runCatching { File(targetDir, legacyName).delete() }
+                runCatching { File(targetDir, "$legacyName.part").delete() }
+            }
+        }
 
         val mTotalBytes = artifacts.sumOf { it.sizeBytes }
         var completedBytesInModel = 0L
@@ -2400,6 +2386,61 @@ object ModelDownloadManager {
 
     private class IntegrityMismatchException(message: String) : IOException(message)
 
+    private val LEGACY_WHISPER_FP16_FILES = listOf(
+        "encoder_model_q4f16.onnx",
+        "decoder_model_merged_q4f16.onnx",
+        "encoder_model_fp16.onnx",
+        "decoder_model_merged_fp16.onnx"
+    )
+
+    private val REDIRECT_STATUS_CODES = setOf(
+        HttpURLConnection.HTTP_MOVED_PERM, // 301
+        HttpURLConnection.HTTP_MOVED_TEMP, // 302
+        HttpURLConnection.HTTP_SEE_OTHER,  // 303
+        307,                               // Temporary Redirect (Hugging Face non-LFS /resolve/)
+        308                                // Permanent Redirect
+    )
+
+    /**
+     * Opens an HTTP GET connection to [urlStr], explicitly following 301/302/303/307/308 redirects
+     * (Android's built-in `HttpURLConnection` does not follow 307/308), while preserving `Range`
+     * and `Accept-Encoding: identity` headers across hops.
+     */
+    internal fun openConnectionFollowingRedirects(
+        urlStr: String,
+        resumeOffset: Long,
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = READ_TIMEOUT_MS,
+        maxRedirects: Int = 10
+    ): HttpURLConnection {
+        var currentUrl = URL(urlStr)
+        repeat(maxRedirects) {
+            val conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+                setRequestProperty("Accept-Encoding", "identity")
+                setRequestProperty("Connection", "keep-alive")
+                if (resumeOffset > 0L) {
+                    setRequestProperty("Range", "bytes=$resumeOffset-")
+                }
+            }
+            val code = conn.responseCode
+            if (code in REDIRECT_STATUS_CODES) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) {
+                    throw IOException("HTTP $code redirect missing Location header for $currentUrl")
+                }
+                currentUrl = URL(currentUrl, location)
+            } else {
+                return conn
+            }
+        }
+        throw IOException("Too many HTTP redirects (>$maxRedirects) for $urlStr")
+    }
+
     /**
      * Downloads [urlStr] to [partFile] with HTTP Range resume and computes SHA-256 incrementally
      * on the fly as bytes arrive over the network, eliminating any post-download hashing pause.
@@ -2479,17 +2520,10 @@ object ModelDownloadManager {
                     )
                 }
 
-                connection = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                    instanceFollowRedirects = true
-                    requestMethod = "GET"
-                    setRequestProperty("Accept-Encoding", "identity")
-                    setRequestProperty("Connection", "keep-alive")
-                    if (resumeOffset > 0L) {
-                        setRequestProperty("Range", "bytes=$resumeOffset-")
-                    }
-                }
+                connection = openConnectionFollowingRedirects(
+                    urlStr = urlStr,
+                    resumeOffset = resumeOffset
+                )
 
                 val responseCode = connection.responseCode
                 val isPartial = responseCode == HttpURLConnection.HTTP_PARTIAL

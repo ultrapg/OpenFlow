@@ -97,7 +97,7 @@ fun DictationChunkingSettingsSection(
                         "Fluid · ${(modelSettings?.fluidSpeechProVariant?.shortLabel ?: "INT8")}"
                     activeSttEngine.whisperFamily != null -> {
                         val wf = activeSttEngine.whisperFamily!!
-                        "${wf.shortLabel} · ${(modelSettings?.activeWhisperVariant(wf)?.shortLabel ?: "Q4F16")}"
+                        "${wf.shortLabel} · ${(modelSettings?.activeWhisperVariant(wf)?.shortLabel ?: "Q4")}"
                     }
                     else -> null
                 }

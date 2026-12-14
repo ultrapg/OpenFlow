@@ -16,12 +16,16 @@
 
 package com.voicebubble.openflow
 
+import com.google.ai.edge.litert.TensorType
 import com.voicebubble.openflow.core.speech.AudioMelFrontend
+import com.voicebubble.openflow.core.speech.WhisperLiteRtRecognizer
 import com.voicebubble.openflow.core.speech.WhisperTokenizer
 import com.voicebubble.openflow.settings.DesertAntModel
+import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.FluidSpeechMode
 import com.voicebubble.openflow.settings.FluidSpeechProVariant
 import com.voicebubble.openflow.settings.ModelDownloadManager
+import com.voicebubble.openflow.settings.ModelFileArtifact
 import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.ParakeetV3AotSoc
 import com.voicebubble.openflow.settings.ParakeetV3Variant
@@ -35,6 +39,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.nio.file.Files
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -46,7 +57,7 @@ class NewSttModelsTest {
     fun `SttEngine catalog exposes all 11 engines grouped cleanly with exclusive switching`() {
         assertEquals(11, SttEngine.entries.size)
         assertEquals(
-            listOf(SttEngine.VOZ_EAR, SttEngine.PARAKEET_V3, SttEngine.FLUID_SPEECH_PRO),
+            listOf(SttEngine.VOZ_EAR, SttEngine.PARAKEET_ULTRA, SttEngine.FLUID_SPEECH_PRO),
             SttEngine.entries.filter { it.category == SttEngineCategory.RECOMMENDED }
         )
         assertEquals(
@@ -60,7 +71,7 @@ class NewSttModelsTest {
         )
         assertEquals(
             listOf(
-                SttEngine.PARAKEET_ULTRA,
+                SttEngine.PARAKEET_V3,
                 SttEngine.PARAKEET_REDUX,
                 SttEngine.COHERE_TRANSCRIBE_2_NANO,
                 SttEngine.NEMOTRON_3_5_LIVE
@@ -97,6 +108,10 @@ class NewSttModelsTest {
         )
         assertEquals(2, npuArtifacts.size)
         assertEquals(ParakeetV3AotSoc.QUALCOMM_SM8550.fileName, npuArtifacts[0].relativePath)
+        assertEquals(
+            "bd321b096832a3f270bd3b2a88823957920f1a5c5ada71114a26ea729d0cbe91",
+            npuArtifacts[1].sha256
+        )
 
         for (variant in ParakeetV3Variant.entries) {
             val artifacts = ModelDownloadManager.artifactsForParakeetV3(variant, aotSoc = null)
@@ -124,13 +139,15 @@ class NewSttModelsTest {
     }
 
     @Test
-    fun `Whisper catalog exposes 99 languages, 4 families, and valid variant artifacts`() {
+    fun `Whisper catalog exposes 99 languages, 4 families, legacy migration, and valid variant artifacts`() {
         assertEquals(99, WHISPER_SUPPORTED_LANGUAGES.size)
         assertEquals(4, WhisperModelFamily.entries.size)
         assertEquals(
-            listOf(WhisperVariant.ONNX_Q4F16, WhisperVariant.ONNX_INT8, WhisperVariant.ONNX_FP16),
+            listOf(WhisperVariant.ONNX_Q4, WhisperVariant.ONNX_INT8),
             WhisperModelFamily.SMALL.supportedVariants()
         )
+        assertEquals(WhisperVariant.ONNX_Q4, WhisperVariant.fromId("onnx_q4f16"))
+        assertEquals(WhisperVariant.ONNX_INT8, WhisperVariant.fromId("onnx_fp16"))
 
         for (family in listOf(WhisperModelFamily.MEDIUM, WhisperModelFamily.LARGE_V3, WhisperModelFamily.LARGE_V3_TURBO)) {
             assertEquals(WhisperVariant.entries.toList(), family.supportedVariants())
@@ -204,5 +221,205 @@ class NewSttModelsTest {
 
         val decoded = tokenizer.decode(listOf(50_258, 50_259, 0, 1, 2, 50_257))
         assertEquals("Hello world!", decoded)
+    }
+
+    @Test
+    fun `openConnectionFollowingRedirects follows relative HTTP 307 and 308 redirects while preserving Range`() {
+        val fullPayload = "0123456789ABCDEF"
+        val serverSocket = ServerSocket(0, 16, InetAddress.getLoopbackAddress())
+        var observedAcceptEncoding: String? = null
+        var observedRange: String? = null
+
+        val serverThread = Thread {
+            while (!serverSocket.isClosed) {
+                val client = try {
+                    serverSocket.accept()
+                } catch (_: Throwable) {
+                    break
+                }
+                client.use { socket ->
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII))
+                    val requestLine = reader.readLine() ?: return@use
+                    val path = requestLine.split(' ').getOrNull(1) ?: "/"
+                    val headers = HashMap<String, String>()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        val colon = line.indexOf(':')
+                        if (colon > 0) {
+                            headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+                        }
+                    }
+
+                    val responseText = when (path) {
+                        "/start" -> "HTTP/1.1 307 Temporary Redirect\r\nLocation: /hop2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        "/hop2" -> "HTTP/1.1 308 Permanent Redirect\r\nLocation: /payload\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        "/payload" -> {
+                            observedAcceptEncoding = headers["accept-encoding"]
+                            observedRange = headers["range"]
+                            if (observedRange == "bytes=4-") {
+                                val slice = fullPayload.substring(4)
+                                "HTTP/1.1 206 Partial Content\r\n" +
+                                    "Content-Range: bytes 4-${fullPayload.length - 1}/${fullPayload.length}\r\n" +
+                                    "Content-Length: ${slice.length}\r\n" +
+                                    "Connection: close\r\n\r\n$slice"
+                            } else {
+                                "HTTP/1.1 200 OK\r\n" +
+                                    "Content-Length: ${fullPayload.length}\r\n" +
+                                    "Connection: close\r\n\r\n$fullPayload"
+                            }
+                        }
+                        else -> "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    }
+                    socket.getOutputStream().apply {
+                        write(responseText.toByteArray(Charsets.US_ASCII))
+                        flush()
+                    }
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            val url = "http://127.0.0.1:${serverSocket.localPort}/start"
+            val conn = ModelDownloadManager.openConnectionFollowingRedirects(urlStr = url, resumeOffset = 4L)
+            try {
+                assertEquals(HttpURLConnection.HTTP_PARTIAL, conn.responseCode)
+                val body = conn.inputStream.use { it.readBytes() }
+                assertEquals("456789ABCDEF", String(body, Charsets.US_ASCII))
+                assertEquals("identity", observedAcceptEncoding)
+                assertEquals("bytes=4-", observedRange)
+            } finally {
+                conn.disconnect()
+            }
+        } finally {
+            runCatching { serverSocket.close() }
+            runCatching { serverThread.join(1000) }
+        }
+    }
+
+    @Test
+    fun `writeModelManifestAndStamp preserves verified stamps from other cached variants`() {
+        val tempDir = Files.createTempDirectory("openflow_stamp_test").toFile()
+        try {
+            val fileA = File(tempDir, "variantA.onnx").apply { writeBytes(ByteArray(16) { 1 }) }
+            val fileB = File(tempDir, "variantB.onnx").apply { writeBytes(ByteArray(24) { 2 }) }
+            val shared = File(tempDir, "vocab.txt").apply { writeBytes(ByteArray(8) { 3 }) }
+
+            val artA = ModelFileArtifact(fileA.name, fileA.length(), "a".repeat(64))
+            val artB = ModelFileArtifact(fileB.name, fileB.length(), "b".repeat(64))
+            val artShared = ModelFileArtifact(shared.name, shared.length(), "c".repeat(64))
+
+            DesertAntModelStorage.writeModelManifestAndStamp(tempDir, listOf(artA, artShared))
+            DesertAntModelStorage.writeModelManifestAndStamp(tempDir, listOf(artB, artShared))
+
+            assertTrue(DesertAntModelStorage.isArtifactAlreadyVerified(tempDir, artA))
+            assertTrue(DesertAntModelStorage.isArtifactAlreadyVerified(tempDir, artB))
+            assertTrue(DesertAntModelStorage.isArtifactAlreadyVerified(tempDir, artShared))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `WhisperLiteRtRecognizer resolveDecodeInputRoles binds both canonical and swapped argument orders`() {
+        val canonical = listOf(
+            WhisperLiteRtRecognizer.Companion.DecodeInputSpec("args_0", TensorType.ElementType.FLOAT, listOf(1, 1500, 1280)),
+            WhisperLiteRtRecognizer.Companion.DecodeInputSpec("args_1", TensorType.ElementType.INT, listOf(1, 128)),
+            WhisperLiteRtRecognizer.Companion.DecodeInputSpec("args_2", TensorType.ElementType.FLOAT, listOf(1, 1, 128, 128))
+        )
+        val rCanonical = WhisperLiteRtRecognizer.resolveDecodeInputRoles(canonical)
+        assertEquals("args_0", rCanonical.encoderKey)
+        assertEquals("args_1", rCanonical.tokensKey)
+        assertEquals("args_2", rCanonical.maskKey)
+
+        val swapped = listOf(
+            WhisperLiteRtRecognizer.Companion.DecodeInputSpec("args_0", TensorType.ElementType.FLOAT, listOf(1, 1, 128, 128)),
+            WhisperLiteRtRecognizer.Companion.DecodeInputSpec("args_1", TensorType.ElementType.FLOAT, listOf(1, 1500, 1280)),
+            WhisperLiteRtRecognizer.Companion.DecodeInputSpec("args_2", TensorType.ElementType.INT64, listOf(1, 128))
+        )
+        val rSwapped = WhisperLiteRtRecognizer.resolveDecodeInputRoles(swapped)
+        assertEquals("args_1", rSwapped.encoderKey)
+        assertEquals("args_2", rSwapped.tokensKey)
+        assertEquals("args_0", rSwapped.maskKey)
+    }
+
+    @Test
+    fun `WhisperTokenizer pickNextToken suppresses invalid tokens, handles begin_suppress_tokens, and ignores NaN`() {
+        val syntheticJson = """
+            {
+              "model": {
+                "vocab": {
+                  "Hello": 0,
+                  "!": 1,
+                  "\"": 2,
+                  "world": 3
+                }
+              },
+              "added_tokens": [
+                {"id": 50257, "content": "<|endoftext|>"},
+                {"id": 50258, "content": "<|startoftranscript|>"},
+                {"id": 50259, "content": "<|en|>"},
+                {"id": 50360, "content": "<|transcribe|>"},
+                {"id": 50363, "content": "<|nospeech|>"},
+                {"id": 50364, "content": "<|notimestamps|>"}
+              ]
+            }
+        """.trimIndent()
+        val tokenizer = WhisperTokenizer.fromJson(syntheticJson, WhisperModelFamily.LARGE_V3_TURBO)
+        assertEquals(50_363, tokenizer.noSpeechId)
+
+        val logits = FloatArray(50_365) { -50f }
+        logits[1] = 100f // suppressed
+        logits[2] = 99f  // suppressed
+        logits[50_254] = 98f // suppressed
+        logits[3] = Float.NaN // NaN must be ignored
+        logits[WhisperTokenizer.SPACE_TOKEN_ID] = 20f
+        logits[tokenizer.eotId] = 25f
+        logits[0] = 5f
+
+        // Step 0 voiced: both SPACE_TOKEN_ID (220) and eotId are suppressed; suppressed IDs & NaN skipped -> picks 0 ("Hello")
+        assertEquals(
+            0,
+            tokenizer.pickNextToken(
+                logits = logits,
+                rowOffset = 0,
+                rowLen = logits.size,
+                isFirstToken = true,
+                suppressEotOnFirstToken = true
+            )
+        )
+
+        // Step > 0: eotId not suppressed and beats SPACE_TOKEN_ID (25 > 20)
+        assertEquals(
+            tokenizer.eotId,
+            tokenizer.pickNextToken(
+                logits = logits,
+                rowOffset = 0,
+                rowLen = logits.size,
+                isFirstToken = false,
+                suppressEotOnFirstToken = false
+            )
+        )
+
+        // Step > 0 with lower EOT allows SPACE_TOKEN_ID
+        logits[tokenizer.eotId] = 1f
+        assertEquals(
+            WhisperTokenizer.SPACE_TOKEN_ID,
+            tokenizer.pickNextToken(
+                logits = logits,
+                rowOffset = 0,
+                rowLen = logits.size,
+                isFirstToken = false,
+                suppressEotOnFirstToken = false
+            )
+        )
+
+        // High <|nospeech|> probability calculation
+        val noSpeechLogits = FloatArray(50_365) { -30f }
+        noSpeechLogits[tokenizer.noSpeechId] = 10f
+        assertTrue(tokenizer.computeNoSpeechProbability(noSpeechLogits, 0, noSpeechLogits.size) > 0.99f)
     }
 }

@@ -38,11 +38,11 @@ import kotlin.math.min
 
 /**
  * Unified ONNX Runtime inference engine for `onnx-community/whisper-{large-v3-turbo,large-v3,medium,small}-ONNX`
- * across `Q4F16`, `INT8`, and `FP16` quantizations with:
- * - QNN-HTP / NNAPI FP16 / XNNPACK SIMD encoder acceleration (`NpuHardwareManager.createAcceleratedOnnxSession`)
+ * across `Q4` (`MatMulNBits<float>`) and `INT8` (`DynamicQuantizeLinear`) quantizations with:
+ * - Multi-thread XNNPACK ARM64 SIMD + CPU execution (numerical exactness on dynamic-shape ops)
  * - KV-cached `decoder_model_merged` generation (both self-attention and cached cross-attention KV reuse)
- * - Automatic 99-language detection at step 0 (when enabled) or explicit ISO language pinning
- * - 30s chunking, silence gating, and n-gram repetition-loop suppression
+ * - Automatic 99-language detection + `<|nospeech|>` gating at step 0, or explicit ISO language pinning
+ * - 30s chunking, `suppress_tokens`/`begin_suppress_tokens`, and n-gram repetition-loop suppression
  */
 class WhisperOnnxRecognizer(
     modelDir: File,
@@ -56,7 +56,17 @@ class WhisperOnnxRecognizer(
         private const val TAG = "WhisperOnnxRecognizer"
         private const val CHUNK_SAMPLES_30S = AudioMelFrontend.WHISPER_CHUNK_SAMPLES // 480,000
         private const val MIN_AUDIO_SAMPLES = 320
+        private const val SILENT_PEAK_THRESHOLD = 0.002f
         private const val MAX_DECODE_TOKENS = 224
+
+        internal fun chunkPeakAbs(samples: FloatArray): Float {
+            var maxAbs = 0f
+            for (i in samples.indices step 4) {
+                val a = abs(samples[i])
+                if (a > maxAbs) maxAbs = a
+            }
+            return maxAbs
+        }
 
         internal fun hasRepetitionLoop(tokens: List<Int>): Boolean {
             val n = tokens.size
@@ -111,10 +121,9 @@ class WhisperOnnxRecognizer(
     init {
         val startMs = SystemClock.elapsedRealtime()
         val suffix = when (variant) {
-            WhisperVariant.ONNX_Q4F16 -> "q4f16"
+            WhisperVariant.ONNX_Q4 -> "q4"
             WhisperVariant.ONNX_INT8 -> "int8"
-            WhisperVariant.ONNX_FP16 -> "fp16"
-            WhisperVariant.LITERT_I4, WhisperVariant.LITERT_I8 -> "q4f16"
+            WhisperVariant.LITERT_I4, WhisperVariant.LITERT_I8 -> "q4"
         }
         val encFile = File(modelDir, "encoder_model_$suffix.onnx")
         val decFile = File(modelDir, "decoder_model_merged_$suffix.onnx")
@@ -125,14 +134,14 @@ class WhisperOnnxRecognizer(
 
         tokenizer = WhisperTokenizer.fromFile(tokFile, family)
 
-        // Q4F16 MatMulNBits prefers XNNPACK/CPU; INT8 & FP16 can accelerate encoder via QNN/NNAPI
-        val allowEncNnapi = variant != WhisperVariant.ONNX_Q4F16
+        // Q4 MatMulNBits and INT8 DynamicQuantizeLinear execute fastest and with exact FP32
+        // numerics on XNNPACK ARM64 SIMD + CPU without NNAPI FP16 breakage.
         encManaged = NpuHardwareManager.createAcceleratedOnnxSession(
             env = ortEnv,
             modelPath = encFile.absolutePath,
             requested = accelerator,
             lowMemoryPressure = lowMemoryPressure,
-            allowNnapi = allowEncNnapi,
+            allowNnapi = false,
             disablePrepacking = lowMemoryPressure
         )
 
@@ -175,11 +184,13 @@ class WhisperOnnxRecognizer(
     }
 
     private fun createUseCacheTensor(value: Boolean): OnnxTensor {
+        if (!useCacheRank0) {
+            return OnnxTensor.createTensor(ortEnv, booleanArrayOf(value))
+        }
         val buf = ByteBuffer.allocateDirect(1).order(ByteOrder.nativeOrder())
         buf.put(if (value) 1.toByte() else 0.toByte())
         buf.rewind()
-        val shape = if (useCacheRank0) longArrayOf() else longArrayOf(1L)
-        return OnnxTensor.createTensor(ortEnv, buf, shape, OnnxJavaType.BOOL)
+        return OnnxTensor.createTensor(ortEnv, buf, longArrayOf(), OnnxJavaType.BOOL)
     }
 
     @Synchronized
@@ -201,9 +212,11 @@ class WhisperOnnxRecognizer(
             if (remaining < MIN_AUDIO_SAMPLES) break
             val chunkLen = min(CHUNK_SAMPLES_30S, remaining)
             val chunk = samples.copyOfRange(offset, offset + chunkLen)
-            if (!isSilentChunk(chunk)) {
+            val peakAbs = chunkPeakAbs(chunk)
+            if (peakAbs >= SILENT_PEAK_THRESHOLD) {
                 val text = transcribeSingle30sChunk(
                     samples = chunk,
+                    peakAbs = peakAbs,
                     autoLanguage = autoLanguage,
                     preferredLanguage = preferredLanguage
                 )
@@ -226,17 +239,9 @@ class WhisperOnnxRecognizer(
         return ai.desertant.voz.Transcription(text = joined, words = timedWords, duration = durationSec)
     }
 
-    private fun isSilentChunk(samples: FloatArray): Boolean {
-        var maxAbs = 0f
-        for (i in samples.indices step 8) {
-            val a = abs(samples[i])
-            if (a > maxAbs) maxAbs = a
-        }
-        return maxAbs < 0.002f
-    }
-
     private fun transcribeSingle30sChunk(
         samples: FloatArray,
+        peakAbs: Float,
         autoLanguage: Boolean,
         preferredLanguage: String
     ): String {
@@ -271,10 +276,13 @@ class WhisperOnnxRecognizer(
             }
 
             // Determine language token ID (auto-detect at step 0 using [sot] or explicit preference)
-            val resolvedLangId: Int = if (autoLanguage) {
-                detectLanguageId(encHidden, initialPast)
+            val (resolvedLangId, noSpeechProb) = if (autoLanguage) {
+                detectLanguageAndNoSpeechProb(encHidden, initialPast)
             } else {
-                tokenizer.languageTokenId(preferredLanguage) ?: tokenizer.languageTokenId("en") ?: 50_259
+                (tokenizer.languageTokenId(preferredLanguage) ?: tokenizer.languageTokenId("en") ?: 50_259) to 0f
+            }
+            if (noSpeechProb >= 0.85f && peakAbs < 0.02f) {
+                return ""
             }
 
             val promptIds = longArrayOf(
@@ -308,7 +316,9 @@ class WhisperOnnxRecognizer(
             val generated = ArrayList<Int>(64)
             var nextToken = pickNextValidToken(
                 logitsTensor = firstPassResult["logits"].orElse(null) as? OnnxTensor
-                    ?: throw IllegalStateException("Missing logits from Whisper prompt pass")
+                    ?: throw IllegalStateException("Missing logits from Whisper prompt pass"),
+                isFirstToken = true,
+                suppressEotOnFirstToken = peakAbs >= 0.008f && noSpeechProb < 0.70f
             )
             if (nextToken == tokenizer.eotId) {
                 trueBranchTensor?.close()
@@ -361,7 +371,11 @@ class WhisperOnnxRecognizer(
 
                     val logitsTensor = nextRes["logits"].orElse(null) as? OnnxTensor
                         ?: throw IllegalStateException("Missing logits from Whisper decoder step $step")
-                    nextToken = pickNextValidToken(logitsTensor)
+                    nextToken = pickNextValidToken(
+                        logitsTensor = logitsTensor,
+                        isFirstToken = false,
+                        suppressEotOnFirstToken = false
+                    )
                     if (nextToken == tokenizer.eotId) break
                     generated.add(nextToken)
                     if (hasRepetitionLoop(generated)) break
@@ -380,10 +394,10 @@ class WhisperOnnxRecognizer(
         }
     }
 
-    private fun detectLanguageId(
+    private fun detectLanguageAndNoSpeechProb(
         encHidden: OnnxTensor,
         initialPast: Map<String, OnnxTensor>
-    ): Int {
+    ): Pair<Int, Float> {
         val sotTensor = OnnxTensor.createTensor(
             ortEnv,
             LongBuffer.wrap(longArrayOf(tokenizer.sotId.toLong())),
@@ -399,20 +413,21 @@ class WhisperOnnxRecognizer(
             feed.putAll(initialPast)
             res = decSession.run(feed)
             val logitsTensor = res["logits"].orElse(null) as? OnnxTensor
-                ?: return tokenizer.languageTokenId("en") ?: 50_259
+                ?: return (tokenizer.languageTokenId("en") ?: 50_259) to 0f
             val lastRow = extractLastPositionLogits(logitsTensor)
+            val noSpeechProb = tokenizer.computeNoSpeechProbability(lastRow, rowOffset = 0, rowLen = lastRow.size)
             var bestLangId = tokenizer.languageTokenId("en") ?: 50_259
             var bestLogit = Float.NEGATIVE_INFINITY
             for (langId in tokenizer.tokenIdToLanguage.keys) {
                 if (langId in lastRow.indices) {
                     val v = lastRow[langId]
-                    if (v > bestLogit) {
+                    if (v.isFinite() && v > bestLogit) {
                         bestLogit = v
                         bestLangId = langId
                     }
                 }
             }
-            return bestLangId
+            return bestLangId to noSpeechProb
         } finally {
             runCatching { res?.close() }
             runCatching { sotTensor.close() }
@@ -432,20 +447,19 @@ class WhisperOnnxRecognizer(
         return slice
     }
 
-    private fun pickNextValidToken(logitsTensor: OnnxTensor): Int {
+    private fun pickNextValidToken(
+        logitsTensor: OnnxTensor,
+        isFirstToken: Boolean,
+        suppressEotOnFirstToken: Boolean
+    ): Int {
         val row = extractLastPositionLogits(logitsTensor)
-        val eot = tokenizer.eotId
-        var bestId = eot
-        var bestVal = if (eot in row.indices) row[eot] else Float.NEGATIVE_INFINITY
-        val upper = min(eot, row.size)
-        for (id in 0 until upper) {
-            val v = row[id]
-            if (v > bestVal) {
-                bestVal = v
-                bestId = id
-            }
-        }
-        return bestId
+        return tokenizer.pickNextToken(
+            logits = row,
+            rowOffset = 0,
+            rowLen = row.size,
+            isFirstToken = isFirstToken,
+            suppressEotOnFirstToken = suppressEotOnFirstToken
+        )
     }
 
     override fun close() {

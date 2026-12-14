@@ -2,6 +2,24 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.44.0] - 2026-12-14
+
+### Fixed
+- **HTTP `307`/`308` Redirect Download Bug (`ModelDownloadManager`, `DesertAntModelStorage`):**
+  - Implemented explicit `HTTP 301/302/303/307/308` redirect following in `ModelDownloadManager.openConnectionFollowingRedirects()` (`instanceFollowRedirects = false`) while preserving `Accept-Encoding: identity` and `Range: bytes=<offset>-` across hops. Fixes Hugging Face non-LFS `307` failures that broke **Fluid Speech Pro** (`vocab.txt`), **Parakeet V3**, **Whisper**, **Cohere Transcribe 2 Nano**, **Parakeet Ultra**, and **Parakeet Redux** downloads.
+  - Updated `DesertAntModelStorage.writeModelManifestAndStamp()` to merge existing `.openflow_verified` entries when caching multiple quantizations in the same revision directory, and fixed variant-aware Download/Resume state + error button deduplication in `SpeechRecognitionSettingsSection` (`VariantDownloadControlBlock`).
+- **Whisper ONNX & LiteRT Inference Overhaul (`WhisperOnnxRecognizer`, `WhisperLiteRtRecognizer`, `WhisperTokenizer`, `WhisperVariant`):**
+  - Replaced ONNX `Q4F16`/`FP16` (incompatible with `onnxruntime-android:1.27.0` CPU EP lacking FP16 `Conv`/`Softmax`/`ReduceMean`/`Sqrt` kernels) with **`Q4`** (`encoder_model_q4.onnx` / `decoder_model_merged_q4.onnx`, FP32 activations + 4-bit `MatMulNBits<float>`) alongside **`INT8`**, with seamless legacy settings migration and automatic cleanup of orphaned v2.43.0 FP16 files.
+  - Rewrote `WhisperLiteRtRecognizer` to resolve `decode` signature inputs dynamically via `resolveDecodeInputRoles` and execute named `TensorBuffer` maps (fixing swapped `decode` signature vs subgraph tensor orders on `Turbo`, `Large V3`, and `Medium`), fixed `MASKED_OUT` to `-1e9f` (preventing softmax `-Infinity`/`NaN`), initialized unused `tokenIds` slots with `eot` (`50257`), and ran dynamic-range LiteRT Whisper graphs on validated CPU XNNPACK (with explicit-only GPU OpenCL FP32).
+  - Added OpenAI Whisper's 82 `suppress_tokens`, step-0 `begin_suppress_tokens` (`220` + voiced `eot` guard), `<|nospeech|>` silence gating, canonical rank-1 BOOL tensor creation for `use_cache_branch`, and searchable 99-language modal sheet (`WhisperLanguagePickerSheet`).
+- **Safe Dynamic-Shape ONNX Acceleration (`NpuHardwareManager`, `SmartPipeline`, `ParakeetUltraOnnxRecognizer`, `ParakeetV3LiteRtRecognizer`, `CleanupTaggerV3Processor`):**
+  - Added `allowNnapiFp16` control to `NpuHardwareManager` and kept dynamic-shape ONNX Transformer/Conformer/NLP graphs on accurate XNNPACK SIMD CPU under `AUTO` (disabling `NNAPIFlags.USE_FP16` truncation on NPU-requested sessions).
+
+### Changed
+- **Recommended Engines (`SttEngine`, `NewSttModelsTest`):**
+  - Updated **Recommended** engines to **`Voz + Ear`**, **`Parakeet Ultra`**, and **`Fluid Speech Pro`**, moving **`Parakeet V3`** into **Other Engines**.
+  - Added unit tests for HTTP `307`/`308` + `Range` redirects, `.openflow_verified` multi-variant preservation, LiteRT Whisper dynamic role resolution, Whisper token suppression / `<|nospeech|>` math, and updated engine categories (`NewSttModelsTest`).
+
 ## [2.43.0] - 2026-12-13
 
 ### Added

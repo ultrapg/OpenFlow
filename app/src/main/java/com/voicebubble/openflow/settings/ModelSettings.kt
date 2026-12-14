@@ -213,8 +213,8 @@ enum class DesertAntModel(
         shortLabel = "Whisper Turbo",
         displayName = "Whisper Large V3 Turbo",
         roleSummary = "99 langs · Fast & accurate",
-        sizeMb = 540,
-        expectedBytes = 565_875_960L,
+        sizeMb = 726,
+        expectedBytes = 761_486_550L,
         isRequired = false,
         isExperimental = false,
         isLlmModel = false
@@ -224,8 +224,8 @@ enum class DesertAntModel(
         shortLabel = "Whisper Large V3",
         displayName = "Whisper Large V3",
         roleSummary = "99 langs · Highest accuracy",
-        sizeMb = 938,
-        expectedBytes = 983_433_692L,
+        sizeMb = 1169,
+        expectedBytes = 1_226_105_329L,
         isRequired = false,
         isExperimental = false,
         isLlmModel = false
@@ -235,8 +235,8 @@ enum class DesertAntModel(
         shortLabel = "Whisper Medium",
         displayName = "Whisper Medium",
         roleSummary = "99 langs · Balanced",
-        sizeMb = 497,
-        expectedBytes = 520_839_336L,
+        sizeMb = 652,
+        expectedBytes = 683_238_966L,
         isRequired = false,
         isExperimental = false,
         isLlmModel = false
@@ -246,8 +246,8 @@ enum class DesertAntModel(
         shortLabel = "Whisper Small",
         displayName = "Whisper Small",
         roleSummary = "99 langs · Compact",
-        sizeMb = 193,
-        expectedBytes = 202_195_800L,
+        sizeMb = 288,
+        expectedBytes = 301_647_264L,
         isRequired = false,
         isExperimental = false,
         isLlmModel = false
@@ -1069,31 +1069,27 @@ enum class WhisperModelFamily(
 
     fun estimatedSizeMb(variant: WhisperVariant): Int = when (this) {
         LARGE_V3_TURBO -> when (variant) {
-            WhisperVariant.ONNX_Q4F16 -> 540
+            WhisperVariant.ONNX_Q4 -> 726
             WhisperVariant.ONNX_INT8 -> 1035
-            WhisperVariant.ONNX_FP16 -> 1546
             WhisperVariant.LITERT_I4 -> 723
             WhisperVariant.LITERT_I8 -> 1040
         }
         LARGE_V3 -> when (variant) {
-            WhisperVariant.ONNX_Q4F16 -> 938
+            WhisperVariant.ONNX_Q4 -> 1169
             WhisperVariant.ONNX_INT8 -> 1741
-            WhisperVariant.ONNX_FP16 -> 2950
             WhisperVariant.LITERT_I4 -> 1099
             WhisperVariant.LITERT_I8 -> 1560
         }
         MEDIUM -> when (variant) {
-            WhisperVariant.ONNX_Q4F16 -> 497
+            WhisperVariant.ONNX_Q4 -> 652
             WhisperVariant.ONNX_INT8 -> 944
-            WhisperVariant.ONNX_FP16 -> 1463
             WhisperVariant.LITERT_I4 -> 637
             WhisperVariant.LITERT_I8 -> 797
         }
         SMALL -> when (variant) {
-            WhisperVariant.ONNX_Q4F16 -> 193
+            WhisperVariant.ONNX_Q4 -> 288
             WhisperVariant.ONNX_INT8 -> 390
-            WhisperVariant.ONNX_FP16 -> 464
-            WhisperVariant.LITERT_I4 -> 193
+            WhisperVariant.LITERT_I4 -> 288
             WhisperVariant.LITERT_I8 -> 390
         }
     }
@@ -1124,16 +1120,20 @@ enum class WhisperVariant(
     val runtime: WhisperRuntime,
     val summary: String
 ) {
-    ONNX_Q4F16("onnx_q4f16", "Q4F16", "ONNX Q4F16", WhisperRuntime.ONNX, "4-bit · fastest"),
-    ONNX_INT8("onnx_int8", "INT8", "ONNX INT8", WhisperRuntime.ONNX, "NNAPI / CPU"),
-    ONNX_FP16("onnx_fp16", "FP16", "ONNX FP16", WhisperRuntime.ONNX, "High quality"),
-    LITERT_I4("litert_i4", "LRT I4", "LiteRT I4", WhisperRuntime.LITERT, "LiteRT GPU / CPU"),
-    LITERT_I8("litert_i8", "LRT I8", "LiteRT INT8", WhisperRuntime.LITERT, "LiteRT INT8");
+    ONNX_Q4("onnx_q4", "Q4", "ONNX Q4", WhisperRuntime.ONNX, "4-bit · fastest"),
+    ONNX_INT8("onnx_int8", "INT8", "ONNX INT8", WhisperRuntime.ONNX, "8-bit · higher accuracy"),
+    LITERT_I4("litert_i4", "LRT I4", "LiteRT I4", WhisperRuntime.LITERT, "LiteRT 4-bit"),
+    LITERT_I8("litert_i8", "LRT I8", "LiteRT INT8", WhisperRuntime.LITERT, "LiteRT 8-bit");
 
     companion object {
         fun fromId(id: String?, family: WhisperModelFamily? = null): WhisperVariant {
-            val parsed = entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: ONNX_Q4F16
-            return if (family != null && parsed !in family.supportedVariants()) ONNX_Q4F16 else parsed
+            val normalized = when (id?.lowercase(Locale.ROOT)) {
+                "onnx_q4f16" -> ONNX_Q4.id
+                "onnx_fp16" -> ONNX_INT8.id
+                else -> id
+            }
+            val parsed = entries.firstOrNull { it.id.equals(normalized, ignoreCase = true) } ?: ONNX_Q4
+            return if (family != null && parsed !in family.supportedVariants()) ONNX_Q4 else parsed
         }
     }
 }
@@ -1183,14 +1183,14 @@ enum class SttEngine(
         desertAntModel = DesertAntModel.VOZ,
         hasNativePunctuation = false
     ),
-    PARAKEET_V3(
-        id = "parakeet_v3",
-        title = "Parakeet V3",
-        shortSummary = "25 langs · Fast & accurate",
-        badgeText = "NPU + CPU",
+    PARAKEET_ULTRA(
+        id = "parakeet_ultra",
+        title = "Parakeet Ultra",
+        shortSummary = "25 langs · NPU & ONNX",
+        badgeText = "NPU",
         category = SttEngineCategory.RECOMMENDED,
-        desertAntModel = DesertAntModel.PARAKEET_V3,
-        hasNativePunctuation = true
+        desertAntModel = DesertAntModel.PARAKEET_ULTRA,
+        hasNativePunctuation = false
     ),
     FLUID_SPEECH_PRO(
         id = "fluid_speech_pro",
@@ -1237,14 +1237,14 @@ enum class SttEngine(
         desertAntModel = DesertAntModel.WHISPER_SMALL,
         hasNativePunctuation = true
     ),
-    PARAKEET_ULTRA(
-        id = "parakeet_ultra",
-        title = "Parakeet Ultra",
-        shortSummary = "25 langs · NPU & ONNX",
-        badgeText = "NPU",
+    PARAKEET_V3(
+        id = "parakeet_v3",
+        title = "Parakeet V3",
+        shortSummary = "25 langs · Fast & accurate",
+        badgeText = "NPU + CPU",
         category = SttEngineCategory.OTHER,
-        desertAntModel = DesertAntModel.PARAKEET_ULTRA,
-        hasNativePunctuation = false
+        desertAntModel = DesertAntModel.PARAKEET_V3,
+        hasNativePunctuation = true
     ),
     PARAKEET_REDUX(
         id = "parakeet_redux",
@@ -1920,10 +1920,10 @@ data class ModelSettings(
     val parakeetV3Variant: ParakeetV3Variant = ParakeetV3Variant.LITERT_INT8,
     val fluidSpeechProVariant: FluidSpeechProVariant = FluidSpeechProVariant.ONNX_INT8,
     val fluidSpeechProMode: FluidSpeechMode = FluidSpeechMode.CLEAN,
-    val whisperLargeV3TurboVariant: WhisperVariant = WhisperVariant.ONNX_Q4F16,
-    val whisperLargeV3Variant: WhisperVariant = WhisperVariant.ONNX_Q4F16,
-    val whisperMediumVariant: WhisperVariant = WhisperVariant.ONNX_Q4F16,
-    val whisperSmallVariant: WhisperVariant = WhisperVariant.ONNX_Q4F16,
+    val whisperLargeV3TurboVariant: WhisperVariant = WhisperVariant.ONNX_Q4,
+    val whisperLargeV3Variant: WhisperVariant = WhisperVariant.ONNX_Q4,
+    val whisperMediumVariant: WhisperVariant = WhisperVariant.ONNX_Q4,
+    val whisperSmallVariant: WhisperVariant = WhisperVariant.ONNX_Q4,
     val whisperAutoLanguage: Boolean = true,
     val whisperLanguage: String = defaultWhisperLanguage()
 ) {
@@ -1961,13 +1961,13 @@ data class ModelSettings(
             WhisperModelFamily.LARGE_V3_TURBO -> whisperLargeV3TurboVariant
             WhisperModelFamily.LARGE_V3 -> whisperLargeV3Variant
             WhisperModelFamily.MEDIUM -> whisperMediumVariant
-            WhisperModelFamily.SMALL -> whisperSmallVariant.takeIf { it.runtime == WhisperRuntime.ONNX } ?: WhisperVariant.ONNX_Q4F16
-            null -> WhisperVariant.ONNX_Q4F16
+            WhisperModelFamily.SMALL -> whisperSmallVariant.takeIf { it.runtime == WhisperRuntime.ONNX } ?: WhisperVariant.ONNX_Q4
+            null -> WhisperVariant.ONNX_Q4
         }
     }
 
     fun withWhisperVariant(family: WhisperModelFamily, variant: WhisperVariant): ModelSettings {
-        val safe = if (variant in family.supportedVariants()) variant else WhisperVariant.ONNX_Q4F16
+        val safe = if (variant in family.supportedVariants()) variant else WhisperVariant.ONNX_Q4
         return when (family) {
             WhisperModelFamily.LARGE_V3_TURBO -> copy(whisperLargeV3TurboVariant = safe)
             WhisperModelFamily.LARGE_V3 -> copy(whisperLargeV3Variant = safe)
@@ -2840,19 +2840,19 @@ data class ModelSettings(
                     prefs.getString(KEY_FLUID_SPEECH_PRO_MODE, FluidSpeechMode.CLEAN.id)
                 ),
                 whisperLargeV3TurboVariant = WhisperVariant.fromId(
-                    prefs.getString(KEY_WHISPER_LARGE_V3_TURBO_VARIANT, WhisperVariant.ONNX_Q4F16.id),
+                    prefs.getString(KEY_WHISPER_LARGE_V3_TURBO_VARIANT, WhisperVariant.ONNX_Q4.id),
                     WhisperModelFamily.LARGE_V3_TURBO
                 ),
                 whisperLargeV3Variant = WhisperVariant.fromId(
-                    prefs.getString(KEY_WHISPER_LARGE_V3_VARIANT, WhisperVariant.ONNX_Q4F16.id),
+                    prefs.getString(KEY_WHISPER_LARGE_V3_VARIANT, WhisperVariant.ONNX_Q4.id),
                     WhisperModelFamily.LARGE_V3
                 ),
                 whisperMediumVariant = WhisperVariant.fromId(
-                    prefs.getString(KEY_WHISPER_MEDIUM_VARIANT, WhisperVariant.ONNX_Q4F16.id),
+                    prefs.getString(KEY_WHISPER_MEDIUM_VARIANT, WhisperVariant.ONNX_Q4.id),
                     WhisperModelFamily.MEDIUM
                 ),
                 whisperSmallVariant = WhisperVariant.fromId(
-                    prefs.getString(KEY_WHISPER_SMALL_VARIANT, WhisperVariant.ONNX_Q4F16.id),
+                    prefs.getString(KEY_WHISPER_SMALL_VARIANT, WhisperVariant.ONNX_Q4.id),
                     WhisperModelFamily.SMALL
                 ),
                 whisperAutoLanguage = prefs.getBoolean(KEY_WHISPER_AUTO_LANGUAGE, true),
@@ -3399,7 +3399,22 @@ object DesertAntModelStorage {
             }
         }
         if (stampLines.size == artifacts.size) {
-            File(targetDir, VERIFIED_STAMP_FILE).writeText(stampLines.joinToString("\n") + "\n")
+            val stampFile = File(targetDir, VERIFIED_STAMP_FILE)
+            val updatedPrefixes = artifacts.map { "${it.relativePath}\t" }.toSet()
+            val preservedExisting = if (stampFile.exists()) {
+                runCatching {
+                    stampFile.readLines().filter { line ->
+                        val trimmed = line.trim()
+                        if (trimmed.isEmpty()) return@filter false
+                        if (updatedPrefixes.any { trimmed.startsWith(it) }) return@filter false
+                        val relPath = trimmed.substringBefore('\t')
+                        relPath.isNotEmpty() && File(targetDir, relPath).isFile
+                    }
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            stampFile.writeText((preservedExisting + stampLines).joinToString("\n") + "\n")
         }
         invalidateDirectoryCache(targetDir)
         notifyStorageChanged()
@@ -4393,9 +4408,8 @@ object DesertAntModelStorage {
         family: WhisperModelFamily,
         variant: WhisperVariant
     ): List<String> = when (variant) {
-        WhisperVariant.ONNX_Q4F16 -> listOf("encoder_model_q4f16.onnx", "decoder_model_merged_q4f16.onnx")
+        WhisperVariant.ONNX_Q4 -> listOf("encoder_model_q4.onnx", "decoder_model_merged_q4.onnx")
         WhisperVariant.ONNX_INT8 -> listOf("encoder_model_int8.onnx", "decoder_model_merged_int8.onnx")
-        WhisperVariant.ONNX_FP16 -> listOf("encoder_model_fp16.onnx", "decoder_model_merged_fp16.onnx")
         WhisperVariant.LITERT_I4 -> listOf("${family.liteRtPrefix}_i4.tflite")
         WhisperVariant.LITERT_I8 -> listOf("${family.liteRtPrefix}_i8.tflite")
     }

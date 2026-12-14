@@ -136,7 +136,8 @@ class ParakeetUltraOnnxRecognizer(
 
         val isBlockQuantized = variant == ParakeetUltraVariant.ONNX_W4A8 ||
             variant == ParakeetUltraVariant.ONNX_Q4F16
-        val useEncoderNnapi = allowNnapiForEncoder ?: !isBlockQuantized
+        val useEncoderNnapi = allowNnapiForEncoder
+            ?: (!isBlockQuantized && accelerator == HardwareAccelerator.NPU)
 
         var prepManaged: NpuHardwareManager.ManagedOnnxSession? = null
         var encManaged: NpuHardwareManager.ManagedOnnxSession? = null
@@ -155,7 +156,8 @@ class ParakeetUltraOnnxRecognizer(
                 modelPath = encFile.absolutePath,
                 requested = accelerator,
                 lowMemoryPressure = lowMemoryPressure,
-                allowNnapi = useEncoderNnapi
+                allowNnapi = useEncoderNnapi,
+                allowNnapiFp16 = false
             )
             decManaged = NpuHardwareManager.createAcceleratedOnnxSession(
                 env = ortEnv,

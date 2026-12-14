@@ -652,6 +652,7 @@ object NpuHardwareManager {
         lowMemoryPressure: Boolean,
         intraThreadsOverride: Int? = null,
         allowNnapi: Boolean = true,
+        allowNnapiFp16: Boolean = true,
         allowXnnpack: Boolean = true,
         disablePrepacking: Boolean = false
     ): String {
@@ -708,7 +709,11 @@ object NpuHardwareManager {
 
         if (useNnapi && profile.hasNnapiSupport) {
             runCatching {
-                sessionOptions.addNnapi(EnumSet.of(NNAPIFlags.USE_FP16))
+                if (allowNnapiFp16) {
+                    sessionOptions.addNnapi(EnumSet.of(NNAPIFlags.USE_FP16))
+                } else {
+                    sessionOptions.addNnapi()
+                }
                 val label = when {
                     requested == HardwareAccelerator.GPU -> "NNAPI GPU/NPU"
                     profile.vendor != NpuVendor.NONE -> "NNAPI (${profile.vendor.displayName})"
@@ -753,6 +758,7 @@ object NpuHardwareManager {
         lowMemoryPressure: Boolean,
         intraThreadsOverride: Int? = null,
         allowNnapi: Boolean = true,
+        allowNnapiFp16: Boolean = true,
         disablePrepacking: Boolean = false
     ): ManagedOnnxSession {
         val attemptNnapi = allowNnapi && !lowMemoryPressure && requested != HardwareAccelerator.CPU
@@ -764,6 +770,7 @@ object NpuHardwareManager {
                 lowMemoryPressure = lowMemoryPressure,
                 intraThreadsOverride = intraThreadsOverride,
                 allowNnapi = true,
+                allowNnapiFp16 = allowNnapiFp16,
                 allowXnnpack = true,
                 disablePrepacking = disablePrepacking
             )

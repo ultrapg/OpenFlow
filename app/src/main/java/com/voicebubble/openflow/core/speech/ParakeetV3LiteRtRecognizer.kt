@@ -404,7 +404,7 @@ class ParakeetV3LiteRtRecognizer(
 
         require(portableFile.isFile) { "Missing ${portableFile.name} in ${modelDir.absolutePath}" }
 
-        if (accelerator != HardwareAccelerator.CPU && accelerator != HardwareAccelerator.GPU) {
+        if (accelerator == HardwareAccelerator.NPU) {
             try {
                 val env = NpuHardwareManager.createLiteRtNpuEnvironment(appContext, isAotBinary = false, profile = profile)
                 if (env != null) {
@@ -430,7 +430,7 @@ class ParakeetV3LiteRtRecognizer(
             }
         }
 
-        if (accelerator != HardwareAccelerator.CPU) {
+        if (accelerator == HardwareAccelerator.GPU) {
             try {
                 val gpuOpts = CompiledModel.Options(setOf(Accelerator.GPU, Accelerator.CPU)).apply {
                     gpuOptions = CompiledModel.GpuOptions(
