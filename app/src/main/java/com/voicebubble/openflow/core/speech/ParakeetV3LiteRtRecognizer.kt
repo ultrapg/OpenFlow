@@ -479,25 +479,6 @@ class ParakeetV3LiteRtRecognizer(
                 Log.w(TAG, "Parakeet V3 cached GPU AoT load failed (${t.message})")
             }
         }
-        if (cachedAot?.first == AotArtifactKind.LITERT_XNNPACK_CACHE) {
-            val cacheFile = File(cachedAot.second, "${aotTarget.cacheKeyPrefix}_xnn.cache")
-            if (cacheFile.isFile) {
-                try {
-                    val opts = CompiledModel.Options(Accelerator.CPU).apply {
-                        cpuOptions = CompiledModel.CpuOptions(
-                            numThreads = cpuThreads,
-                            xnnPackFlags = null,
-                            xnnPackWeightCachePath = cacheFile.absolutePath
-                        )
-                    }
-                    val model = CompiledModel.create(portableFile.absolutePath, opts)
-                    return model to "CPU XNNPACK AoT ($cpuThreads threads)"
-                } catch (t: Throwable) {
-                    Log.w(TAG, "Parakeet V3 cached XNNPACK AoT load failed (${t.message})")
-                }
-            }
-        }
-
         if (accelerator == HardwareAccelerator.NPU) {
             try {
                 val env = NpuHardwareManager.createLiteRtNpuEnvironment(appContext, isAotBinary = false, profile = profile)

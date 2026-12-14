@@ -562,28 +562,6 @@ class ParakeetUltraLiteRtRecognizer(
             }
         }
 
-        if (cachedAot?.first == AotArtifactKind.LITERT_XNNPACK_CACHE &&
-            portableTargetFile.isFile &&
-            aotTarget != null
-        ) {
-            val cacheFile = File(cachedAot.second, "${aotTarget.cacheKeyPrefix}_xnn.cache")
-            if (cacheFile.isFile) {
-                try {
-                    val cpuOpts = CompiledModel.Options(Accelerator.CPU).apply {
-                        cpuOptions = CompiledModel.CpuOptions(
-                            numThreads = cpuThreads,
-                            xnnPackFlags = null,
-                            xnnPackWeightCachePath = cacheFile.absolutePath
-                        )
-                    }
-                    val model = CompiledModel.create(portableTargetFile.absolutePath, cpuOpts)
-                    return model to "CPU XNNPACK AoT ($cpuThreads threads)"
-                } catch (t: Throwable) {
-                    Log.w(TAG, "Cached XNNPACK AoT load failed (${t.message}); cascading")
-                }
-            }
-        }
-
         if (variant == ParakeetUltraVariant.LITERT_INT8) {
             require(genericI8File.isFile) { "Missing ${genericI8File.name} in ${modelDir.absolutePath}" }
             val m = cpuEncoderFactory(genericI8File, cpuThreads, "enc_i8.cache")

@@ -39,8 +39,8 @@ android {
         applicationId = "com.voicebubble.openflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 91
-        versionName = "2.49.0"
+        versionCode = 92
+        versionName = "2.50.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -207,7 +207,7 @@ dependencies {
     implementation("ai.desertant:voz:4.0.0")
     implementation("ai.desertant:ear:4.0.0")
 
-    // ONNX Runtime Android (1.27.0 adds 2-bit MatMulNBits for Parakeet Redux + QNN/NNAPI/XNNPACK EPs)
+    // ONNX Runtime Android (1.27.0 adds 2-bit MatMulNBits for Parakeet Redux + NNAPI/XNNPACK EPs)
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.27.0")
 
     // Google AI Edge LiteRT-LM 0.19.1 & NPU Compiler/Dispatch Runtimes 2.4.2 (S1-mini, Gemma 4 E2B, Parakeet, Whisper)

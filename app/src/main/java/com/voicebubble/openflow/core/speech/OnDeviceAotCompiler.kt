@@ -18,8 +18,6 @@
 
 package com.voicebubble.openflow.core.speech
 
-import ai.onnxruntime.OrtEnvironment
-import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
@@ -27,27 +25,25 @@ import android.system.Os
 import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.BackendType
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.ExperimentalApi
 import com.google.ai.edge.litertlm.ExperimentalFlags
+import com.google.ai.edge.litertlm.Modality
+import com.google.ai.edge.litertlm.ModelInfo
 import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.ExynosAotSoc
-import com.voicebubble.openflow.settings.FluidSpeechMode
-import com.voicebubble.openflow.settings.FluidSpeechProVariant
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmRuntimeBackend
 import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.ParakeetUltraAotSoc
-import com.voicebubble.openflow.settings.ParakeetUltraRuntime
 import com.voicebubble.openflow.settings.ParakeetUltraVariant
 import com.voicebubble.openflow.settings.ParakeetV3AotSoc
 import com.voicebubble.openflow.settings.ParakeetV3Variant
 import com.voicebubble.openflow.settings.SttEngine
-import com.voicebubble.openflow.settings.WhisperModelFamily
-import com.voicebubble.openflow.settings.WhisperRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,9 +56,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class AotCompileState {
     NOT_COMPILED,
@@ -77,10 +73,8 @@ enum class AotCompileState {
 enum class AotArtifactKind(val label: String) {
     PRECOMPILED_NPU_AOT("Pre-compiled NPU AoT"),
     LITERT_NPU_AOT("LiteRT NPU AoT"),
-    ONNX_QNN_AOT("Qualcomm QNN HTP AoT"),
     LITERT_LM_NPU_AOT("LiteRT-LM NPU AoT"),
-    LITERT_GPU_CACHE("GPU OpenCL AoT Cache"),
-    LITERT_XNNPACK_CACHE("CPU XNNPACK Cache");
+    LITERT_GPU_CACHE("GPU OpenCL AoT Cache");
 
     companion object {
         fun fromName(name: String?): AotArtifactKind? {
@@ -123,12 +117,6 @@ sealed class AotCompileTarget(
         val preferredGpuPrecision: CompiledModel.GpuOptions.Precision
     ) : AotCompileTarget(targetKey, displayName)
 
-    class OnnxModelSet(
-        targetKey: String,
-        displayName: String,
-        val onnxFiles: List<File>
-    ) : AotCompileTarget(targetKey, displayName)
-
     class LocalLlmLiteRtLm(
         val llmChoice: LlmModelChoice,
         val modelFile: File
@@ -139,26 +127,32 @@ sealed class AotCompileTarget(
 }
 
 /**
- * Universal on-device AoT compiler across OpenFlow's LiteRT, ONNX Runtime QNN HTP,
- * and LiteRT-LM model runtimes, with GPU OpenCL / XNNPACK cache fallback and crash recovery.
+ * On-device AoT compiler for OpenFlow's LiteRT NPU, LiteRT-LM NPU, and GPU OpenCL AoT targets
+ * with persistent crash recovery and automatic suppression when a model/device is unsupported.
  */
 object OnDeviceAotCompiler {
 
     private const val TAG = "OnDeviceAotCompiler"
-    const val RUNTIME_VERSION_STAMP = "litert_2.4.2_lm_0.19.1_qnn_2.52_ort_1.27"
+    const val RUNTIME_VERSION_STAMP = "litert_2.4.2_lm_0.19.1_qnn_2.52_v2"
     private const val COMPILED_ROOT_DIR = "openflow_aot_compiled"
     internal const val META_FILE = "_openflow_aot_meta.json"
     internal const val LOCK_FILE = "_openflow_aot_compile.lock"
-    internal const val ONNX_INDEX_FILE = "onnx_ctx_map.json"
     internal const val LITERT_NPU_SUBDIR = "litert_npu"
     internal const val LITERT_GPU_SUBDIR = "litert_gpu"
-    internal const val LITERT_XNN_SUBDIR = "litert_xnn"
     internal const val LITERT_LM_NPU_SUBDIR = "litertlm_npu"
-    private const val QNN_CONTEXT_MARKER = "EPContext"
+
+    internal val SUPPORTED_AOT_TARGET_KEYS: Set<String> = setOf(
+        "stt_parakeet_ultra_litert_npu",
+        "stt_parakeet_ultra_litert_fp16",
+        "stt_parakeet_v3_litert_npu",
+        "stt_parakeet_v3_litert_int8",
+        "llm_gemma4_e2b",
+        "llm_s1_mini"
+    )
 
     private val compileScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val compileMutex = Mutex()
-    private val indexLock = Any()
+    private val legacyCleanupDone = AtomicBoolean(false)
 
     private val _compileState = MutableStateFlow(AotCompileSessionState())
     val compileState: StateFlow<AotCompileSessionState> = _compileState.asStateFlow()
@@ -168,9 +162,6 @@ object OnDeviceAotCompiler {
 
     fun compiledTargetDir(context: Context, targetKey: String): File =
         File(compiledRootDir(context), targetKey)
-
-    private fun onnxIndexFile(context: Context): File =
-        File(compiledRootDir(context), ONNX_INDEX_FILE)
 
     private fun currentBuildFingerprint(): String =
         runCatching { Build.FINGERPRINT?.takeIf { it.isNotBlank() } }.getOrNull() ?: "unknown"
@@ -194,43 +185,46 @@ object OnDeviceAotCompiler {
         }
     }
 
-    internal fun sourceFingerprintForFiles(files: List<File>): String {
-        return files.joinToString("|") { sourceFingerprintForFile(it) }
+    internal fun purgeUnsupportedLegacyCachesInDir(root: File) {
+        if (!root.isDirectory) return
+        val legacyIndex = File(root, "onnx_ctx_map.json")
+        if (legacyIndex.exists()) {
+            runCatching { legacyIndex.delete() }
+        }
+        root.listFiles()?.forEach { child ->
+            if (child.isDirectory && child.name !in SUPPORTED_AOT_TARGET_KEYS) {
+                runCatching { DesertAntModelStorage.deleteModelDirectoryTree(child) }
+            }
+        }
     }
 
-    internal fun containsAsciiMarker(file: File, marker: String = QNN_CONTEXT_MARKER): Boolean {
-        if (!file.isFile || file.length() <= 0L || marker.isEmpty()) return false
-        val needle = marker.toByteArray(Charsets.US_ASCII)
-        val buf = ByteArray(64 * 1024 + needle.size)
+    fun purgeUnsupportedLegacyCaches(context: Context) {
+        if (!legacyCleanupDone.compareAndSet(false, true)) return
+        purgeUnsupportedLegacyCachesInDir(compiledRootDir(context.applicationContext))
+    }
+
+    internal fun inspectLiteRtLmNpuSupport(modelFile: File): Boolean? {
+        if (!modelFile.isFile || modelFile.length() <= 0L) return null
         return try {
-            BufferedInputStream(file.inputStream(), 64 * 1024).use { input ->
-                var carry = 0
-                while (true) {
-                    val read = input.read(buf, carry, 64 * 1024)
-                    if (read <= 0) break
-                    val total = carry + read
-                    val limit = total - needle.size
-                    for (i in 0..limit) {
-                        var match = true
-                        for (j in needle.indices) {
-                            if (buf[i + j] != needle[j]) {
-                                match = false
-                                break
-                            }
-                        }
-                        if (match) return true
-                    }
-                    val keep = minOf(needle.size - 1, total)
-                    if (keep > 0) {
-                        System.arraycopy(buf, total - keep, buf, 0, keep)
-                    }
-                    carry = keep
-                }
+            ModelInfo.from(modelFile.absolutePath).use { info ->
+                val backends = runCatching { info.supportedBackends(Modality.TEXT) }.getOrNull()
+                if (backends.isNullOrEmpty()) null else BackendType.NPU in backends
             }
-            false
         } catch (_: Throwable) {
-            false
+            null
         }
+    }
+
+    internal fun isUnsupportedAotThrowable(message: String?): Boolean {
+        val lower = message?.lowercase() ?: return false
+        return lower.contains("not supported") ||
+            lower.contains("unsupported") ||
+            lower.contains("ort_invalid_argument") ||
+            lower.contains("not npu-partitionable") ||
+            lower.contains("delegated 0") ||
+            lower.contains("invalid backend") ||
+            lower.contains("backend not found") ||
+            lower.contains("no npu")
     }
 
     private fun purgeNonOpenFlowFiles(dir: File) {
@@ -324,29 +318,50 @@ object OnDeviceAotCompiler {
             val totalSubgraphs = obj.optInt("totalSubgraphs", 0)
             val errMsg = obj.optString("errorMessage", "").takeIf { it.isNotBlank() }
 
+            val isFresh = metaSrcFp == expectedSourceFingerprint &&
+                metaFp == buildFingerprint &&
+                metaRuntime == runtimeVersion
+
             when {
-                status == AotCompileState.FAILED.name -> AotCompiledInfo(
-                    state = AotCompileState.FAILED,
-                    artifactKind = artifactKind,
-                    cacheBytes = cacheBytes,
-                    backendLabel = backendLabel,
-                    compileDurationMs = durationMs,
-                    compiledSubgraphs = compiledSubgraphs,
-                    totalSubgraphs = totalSubgraphs,
-                    errorMessage = errMsg ?: "On-device AoT compilation failed"
-                )
-                status == AotCompileState.UNSUPPORTED.name -> AotCompiledInfo(
-                    state = AotCompileState.UNSUPPORTED,
-                    artifactKind = artifactKind,
-                    cacheBytes = cacheBytes,
-                    backendLabel = backendLabel,
-                    compileDurationMs = durationMs,
-                    errorMessage = errMsg
-                )
+                status == AotCompileState.FAILED.name -> if (isFresh) {
+                    AotCompiledInfo(
+                        state = AotCompileState.FAILED,
+                        artifactKind = artifactKind,
+                        cacheBytes = cacheBytes,
+                        backendLabel = backendLabel,
+                        compileDurationMs = durationMs,
+                        compiledSubgraphs = compiledSubgraphs,
+                        totalSubgraphs = totalSubgraphs,
+                        errorMessage = errMsg ?: "On-device AoT compilation failed"
+                    )
+                } else {
+                    AotCompiledInfo(
+                        state = AotCompileState.NOT_COMPILED,
+                        artifactKind = null,
+                        cacheBytes = 0L,
+                        backendLabel = null,
+                        compileDurationMs = 0L
+                    )
+                }
+                status == AotCompileState.UNSUPPORTED.name -> if (isFresh) {
+                    AotCompiledInfo(
+                        state = AotCompileState.UNSUPPORTED,
+                        artifactKind = artifactKind,
+                        cacheBytes = cacheBytes,
+                        backendLabel = backendLabel,
+                        compileDurationMs = durationMs,
+                        errorMessage = errMsg
+                    )
+                } else {
+                    AotCompiledInfo(
+                        state = AotCompileState.NOT_COMPILED,
+                        artifactKind = null,
+                        cacheBytes = 0L,
+                        backendLabel = null,
+                        compileDurationMs = 0L
+                    )
+                }
                 status == AotCompileState.COMPILED.name && cacheBytes > 0L -> {
-                    val isFresh = metaSrcFp == expectedSourceFingerprint &&
-                        metaFp == buildFingerprint &&
-                        metaRuntime == runtimeVersion
                     AotCompiledInfo(
                         state = if (isFresh) AotCompileState.COMPILED else AotCompileState.STALE,
                         artifactKind = artifactKind,
@@ -564,12 +579,14 @@ object OnDeviceAotCompiler {
         val appContext = context.applicationContext
         val profile = NpuHardwareManager.detectHardwareProfile()
         return when (profile.vendor) {
-            NpuVendor.QUALCOMM_HEXAGON -> {
+            NpuVendor.QUALCOMM_HEXAGON,
+            NpuVendor.MEDIATEK_NEUROPILOT,
+            NpuVendor.GOOGLE_TENSOR -> {
                 val hasPlugin = LiteRtNpuLibraryManager.hasOnDeviceCompilerPlugin(appContext, profile.vendor)
                 if (hasPlugin) {
                     "${profile.npuArchitecture} · LiteRT NPU AoT Ready"
                 } else {
-                    "${profile.npuArchitecture} · GPU OpenCL Cache"
+                    "${profile.npuArchitecture} · GPU OpenCL AoT"
                 }
             }
             NpuVendor.SAMSUNG_EXYNOS -> {
@@ -577,13 +594,11 @@ object OnDeviceAotCompiler {
                 val hasPlugin = LiteRtNpuLibraryManager.hasOnDeviceCompilerPlugin(appContext, profile.vendor)
                 when {
                     hasPlugin -> "${profile.npuArchitecture} · Exynos AI LiteCore NPU AoT Ready"
-                    hasEnn -> "${profile.npuArchitecture} · Exynos AI LiteCore ENN Dispatch + GPU/CPU Cache"
-                    else -> "${profile.npuArchitecture} · Exynos GPU/CPU Cache"
+                    hasEnn -> "${profile.npuArchitecture} · Exynos AI LiteCore ENN Dispatch + GPU OpenCL AoT"
+                    else -> "${profile.npuArchitecture} · GPU OpenCL AoT"
                 }
             }
-            NpuVendor.MEDIATEK_NEUROPILOT -> "${profile.npuArchitecture} · LiteRT NPU AoT Ready"
-            NpuVendor.GOOGLE_TENSOR -> "${profile.npuArchitecture} · LiteRT NPU AoT Ready"
-            else -> "GPU OpenCL & CPU XNNPACK Cache"
+            else -> "GPU OpenCL AoT"
         }
     }
 
@@ -614,9 +629,22 @@ object OnDeviceAotCompiler {
             )
         }
 
+        if (target is AotCompileTarget.LocalLlmLiteRtLm &&
+            target.modelFile.isFile &&
+            inspectLiteRtLmNpuSupport(target.modelFile) == false
+        ) {
+            return AotCompiledInfo(
+                state = AotCompileState.UNSUPPORTED,
+                artifactKind = null,
+                cacheBytes = 0L,
+                backendLabel = null,
+                compileDurationMs = 0L,
+                errorMessage = "${target.llmChoice.title} does not support NPU AoT."
+            )
+        }
+
         val srcFp = when (target) {
             is AotCompileTarget.SttLiteRt -> sourceFingerprintForFile(target.sourceFile)
-            is AotCompileTarget.OnnxModelSet -> sourceFingerprintForFiles(target.onnxFiles)
             is AotCompileTarget.LocalLlmLiteRtLm -> sourceFingerprintForFile(target.modelFile)
         }
         return inspectCompiledDirectory(compiledDir, expectedSourceFingerprint = srcFp)
@@ -634,7 +662,6 @@ object OnDeviceAotCompiler {
         val subDir = when (info.artifactKind) {
             AotArtifactKind.LITERT_NPU_AOT -> File(compiledDir, LITERT_NPU_SUBDIR)
             AotArtifactKind.LITERT_GPU_CACHE -> File(compiledDir, LITERT_GPU_SUBDIR)
-            AotArtifactKind.LITERT_XNNPACK_CACHE -> File(compiledDir, LITERT_XNN_SUBDIR)
             else -> null
         } ?: return null
         return if (subDir.isDirectory && computeCompiledCacheBytes(subDir) > 0L) {
@@ -660,122 +687,12 @@ object OnDeviceAotCompiler {
         return if (npuDir.isDirectory && computeCompiledCacheBytes(npuDir) > 0L) npuDir else null
     }
 
-    fun resolveCompiledOnnxContextFile(
-        context: Context?,
-        sourceModelPath: String
-    ): File? {
-        if (context == null || sourceModelPath.isBlank()) return null
-        val appContext = context.applicationContext
-        val idxFile = onnxIndexFile(appContext)
-        if (!idxFile.isFile) return null
-
-        val sourceFile = File(sourceModelPath)
-        val canonicalSource = runCatching { sourceFile.canonicalPath }.getOrDefault(sourceFile.absolutePath)
-        return synchronized(indexLock) {
-            try {
-                val rootObj = JSONObject(idxFile.readText(Charsets.UTF_8))
-                val entry = rootObj.optJSONObject(canonicalSource) ?: return@synchronized null
-                val targetKey = entry.optString("targetKey", "").takeIf { it.isNotBlank() }
-                    ?: return@synchronized null
-                val ctxPath = entry.optString("ctxPath", "").takeIf { it.isNotBlank() }
-                    ?: return@synchronized null
-                val expectedSrcLen = entry.optLong("sourceSize", -1L)
-                val expectedSrcMtime = entry.optLong("sourceMtime", -1L)
-                val runtimeStamp = entry.optString("runtimeVersion", "")
-                val buildFp = entry.optString("buildFingerprint", "")
-
-                if (!sourceFile.isFile ||
-                    sourceFile.length() != expectedSrcLen ||
-                    sourceFile.lastModified() != expectedSrcMtime ||
-                    runtimeStamp != RUNTIME_VERSION_STAMP ||
-                    buildFp != currentBuildFingerprint()
-                ) {
-                    return@synchronized null
-                }
-                val compiledDir = compiledTargetDir(appContext, targetKey)
-                val metaInfo = inspectCompiledDirectory(
-                    compiledDir = compiledDir,
-                    expectedSourceFingerprint = sourceFingerprintForFile(sourceFile).let {
-                        val obj = runCatching {
-                            JSONObject(File(compiledDir, META_FILE).readText(Charsets.UTF_8))
-                        }.getOrNull()
-                        obj?.optString("sourceFingerprint", "") ?: ""
-                    }
-                )
-                if (metaInfo.state == AotCompileState.FAILED || File(compiledDir, LOCK_FILE).exists()) {
-                    return@synchronized null
-                }
-                val ctxFile = File(ctxPath)
-                if (ctxFile.isFile && ctxFile.length() > 0L) ctxFile else null
-            } catch (_: Throwable) {
-                null
-            }
-        }
-    }
-
-    private fun registerOnnxContextMappings(
-        context: Context,
-        targetKey: String,
-        mappings: List<Pair<File, File>>
-    ) {
-        if (mappings.isEmpty()) return
-        val idxFile = onnxIndexFile(context)
-        val buildFp = currentBuildFingerprint()
-        synchronized(indexLock) {
-            val rootObj = if (idxFile.isFile) {
-                runCatching { JSONObject(idxFile.readText(Charsets.UTF_8)) }.getOrElse { JSONObject() }
-            } else {
-                JSONObject()
-            }
-            for ((src, ctx) in mappings) {
-                val key = runCatching { src.canonicalPath }.getOrDefault(src.absolutePath)
-                rootObj.put(
-                    key,
-                    JSONObject().apply {
-                        put("targetKey", targetKey)
-                        put("ctxPath", ctx.absolutePath)
-                        put("sourceSize", src.length())
-                        put("sourceMtime", src.lastModified())
-                        put("runtimeVersion", RUNTIME_VERSION_STAMP)
-                        put("buildFingerprint", buildFp)
-                    }
-                )
-            }
-            syncWriteText(idxFile, rootObj.toString())
-        }
-    }
-
-    private fun removeOnnxContextMappingsForTarget(context: Context, targetKey: String) {
-        val idxFile = onnxIndexFile(context)
-        if (!idxFile.isFile) return
-        synchronized(indexLock) {
-            try {
-                val rootObj = JSONObject(idxFile.readText(Charsets.UTF_8))
-                val keysToRemove = mutableListOf<String>()
-                val it = rootObj.keys()
-                while (it.hasNext()) {
-                    val key = it.next()
-                    val obj = rootObj.optJSONObject(key)
-                    if (obj?.optString("targetKey") == targetKey) {
-                        keysToRemove.add(key)
-                    }
-                }
-                for (k in keysToRemove) {
-                    rootObj.remove(k)
-                }
-                syncWriteText(idxFile, rootObj.toString())
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
     fun clearCompiledCache(context: Context, targetKey: String) {
         val appContext = context.applicationContext
         val compiledDir = compiledTargetDir(appContext, targetKey)
         if (compiledDir.exists()) {
             DesertAntModelStorage.deleteModelDirectoryTree(compiledDir)
         }
-        removeOnnxContextMappingsForTarget(appContext, targetKey)
         val current = _compileState.value
         if (!current.isCompiling && current.activeTargetKey == targetKey) {
             _compileState.value = AotCompileSessionState()
@@ -841,8 +758,6 @@ object OnDeviceAotCompiler {
                 val result = when (target) {
                     is AotCompileTarget.SttLiteRt ->
                         compileSttLiteRt(appContext, target, compiledDir)
-                    is AotCompileTarget.OnnxModelSet ->
-                        compileOnnxModelSet(appContext, target, compiledDir)
                     is AotCompileTarget.LocalLlmLiteRtLm ->
                         compileLocalLlmLiteRtLm(appContext, target, compiledDir)
                 }
@@ -854,7 +769,7 @@ object OnDeviceAotCompiler {
                     lastResultMessage = if (result.state == AotCompileState.COMPILED || result.state == AotCompileState.PRECOMPILED_AOT) {
                         result.backendLabel ?: result.artifactKind?.label
                     } else null,
-                    lastError = if (result.state == AotCompileState.FAILED || result.state == AotCompileState.UNSUPPORTED) {
+                    lastError = if (result.state == AotCompileState.FAILED) {
                         result.errorMessage
                     } else null
                 )
@@ -964,11 +879,11 @@ object OnDeviceAotCompiler {
                                 totalSubgraphs = 1
                             )
                         } else {
-                            npuFailureNote = "NPU compiler delegated 0 ops; using GPU/CPU cache."
+                            npuFailureNote = "NPU compiler delegated 0 ops; using GPU OpenCL cache."
                         }
                     } catch (t: Throwable) {
-                        npuFailureNote = "NPU AoT unsupported (${t.message?.take(90)}); built GPU/CPU cache."
-                        DebugLogManager.logWarn(TAG, "LiteRT NPU AoT fell back to GPU/CPU for ${target.displayName}: ${t.message}")
+                        npuFailureNote = "NPU AoT unsupported (${t.message?.take(90)}); built GPU OpenCL cache."
+                        DebugLogManager.logWarn(TAG, "LiteRT NPU AoT fell back to GPU OpenCL cache for ${target.displayName}: ${t.message}")
                     } finally {
                         runCatching { env.close() }
                         if (computeCompiledCacheBytes(npuCacheDir) == 0L || npuFailureNote != null) {
@@ -978,10 +893,10 @@ object OnDeviceAotCompiler {
                 }
             } else if (profile.vendor == NpuVendor.SAMSUNG_EXYNOS) {
                 npuFailureNote =
-                    "Exynos AI LiteCore ENN executes pre-compiled SoC models; built GPU/CPU cache for portable graphs."
+                    "Exynos AI LiteCore ENN executes pre-compiled SoC models; built GPU OpenCL cache for portable graphs."
             }
 
-            // Path B1: GPU OpenCL serialized program cache (works on Exynos Xclipse, Adreno, Mali)
+            // Path B: GPU OpenCL serialized program cache (works on Exynos Xclipse, Adreno, Mali)
             _compileState.value = _compileState.value.copy(
                 statusMessage = "Pre-compiling ${target.displayName} GPU OpenCL cache..."
             )
@@ -1025,219 +940,20 @@ object OnDeviceAotCompiler {
             } catch (t: Throwable) {
                 DebugLogManager.logWarn(TAG, "GPU OpenCL AoT cache failed for ${target.displayName}: ${t.message}")
             }
-            runCatching { DesertAntModelStorage.deleteModelDirectoryTree(gpuCacheDir) }
+            purgeNonOpenFlowFiles(compiledDir)
 
-            // Path B2: CPU XNNPACK weight cache
-            _compileState.value = _compileState.value.copy(
-                statusMessage = "Building ${target.displayName} XNNPACK CPU weight cache..."
-            )
-            val xnnCacheDir = File(compiledDir, LITERT_XNN_SUBDIR).apply { mkdirs() }
-            val xnnCacheFile = File(xnnCacheDir, "${target.cacheKeyPrefix}_xnn.cache")
-            val cpuOpts = CompiledModel.Options(Accelerator.CPU).apply {
-                cpuOptions = CompiledModel.CpuOptions(
-                    numThreads = profile.recommendedCpuThreads,
-                    xnnPackFlags = null,
-                    xnnPackWeightCachePath = xnnCacheFile.absolutePath
-                )
-            }
-            CompiledModel.create(target.sourceFile.absolutePath, cpuOpts).close()
-            val xnnBytes = computeCompiledCacheBytes(xnnCacheDir)
-            if (xnnBytes > 0L) {
-                val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
-                val label = "CPU XNNPACK Cache (${profile.recommendedCpuThreads}t)"
-                writeCompiledMetadata(
-                    compiledDir = compiledDir,
-                    status = AotCompileState.COMPILED.name,
-                    artifactKind = AotArtifactKind.LITERT_XNNPACK_CACHE,
-                    sourceFingerprint = srcFp,
-                    backendLabel = label,
-                    compileDurationMs = elapsed,
-                    compiledSubgraphs = 1,
-                    totalSubgraphs = 1,
-                    errorMessage = npuFailureNote
-                )
-                return AotCompiledInfo(
-                    state = AotCompileState.COMPILED,
-                    artifactKind = AotArtifactKind.LITERT_XNNPACK_CACHE,
-                    cacheBytes = xnnBytes,
-                    backendLabel = label,
-                    compileDurationMs = elapsed,
-                    compiledSubgraphs = 1,
-                    totalSubgraphs = 1,
-                    errorMessage = npuFailureNote
-                )
-            }
-
-            val err = "No persistent AoT or weight cache generated for ${target.displayName}."
-            writeCompiledMetadata(
-                compiledDir = compiledDir,
-                status = AotCompileState.FAILED.name,
-                artifactKind = null,
-                sourceFingerprint = srcFp,
-                backendLabel = null,
-                compileDurationMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L),
-                errorMessage = err
-            )
-            return AotCompiledInfo(AotCompileState.FAILED, null, 0L, null, 0L, errorMessage = err)
-        } finally {
-            runCatching { lockFile.delete() }
-        }
-    }
-
-    private fun compileOnnxModelSet(
-        appContext: Context,
-        target: AotCompileTarget.OnnxModelSet,
-        compiledDir: File
-    ): AotCompiledInfo {
-        val existingFiles = target.onnxFiles.filter { it.isFile && it.length() > 0L }
-        if (existingFiles.isEmpty()) {
-            val msg = "Download ${target.displayName} first before compiling."
-            return AotCompiledInfo(AotCompileState.FAILED, null, 0L, null, 0L, errorMessage = msg)
-        }
-
-        val srcFp = sourceFingerprintForFiles(existingFiles)
-        val profile = NpuHardwareManager.detectHardwareProfile()
-        if (profile.vendor != NpuVendor.QUALCOMM_HEXAGON && !profile.hasFastRpcSupport) {
-            val msg = if (profile.vendor == NpuVendor.SAMSUNG_EXYNOS) {
-                "ONNX QNN AoT targets Snapdragon Hexagon HTP; Exynos uses NNAPI/XNNPACK for ONNX and Exynos AI LiteCore ENN for LiteRT models."
-            } else {
-                "ONNX NPU AoT (QNN EPContext) requires Qualcomm Hexagon HTP; ${profile.npuArchitecture} runs ONNX via NNAPI/XNNPACK."
-            }
+            val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+            val err = "On-device AoT is not supported for ${target.displayName} on this device."
             writeCompiledMetadata(
                 compiledDir = compiledDir,
                 status = AotCompileState.UNSUPPORTED.name,
                 artifactKind = null,
                 sourceFingerprint = srcFp,
                 backendLabel = null,
-                compileDurationMs = 0L,
-                errorMessage = msg
+                compileDurationMs = elapsed,
+                errorMessage = err
             )
-            return AotCompiledInfo(AotCompileState.UNSUPPORTED, null, 0L, null, 0L, errorMessage = msg)
-        }
-
-        val jitDir = LiteRtNpuLibraryManager.resolveNpuDispatchDir(
-            context = appContext,
-            vendor = NpuVendor.QUALCOMM_HEXAGON,
-            includeCompilerPlugin = false,
-            includePrepareLib = true
-        )
-        val htpLib = jitDir?.let { File(it, "libQnnHtp.so") }?.takeIf { it.isFile }
-        val prepareLib = jitDir?.let { File(it, LiteRtNpuLibraryManager.QAIRT_PREPARE_LIB_NAME) }?.takeIf { it.isFile }
-        if (jitDir == null || htpLib == null || prepareLib == null) {
-            val msg = "Qualcomm QAIRT HTP prepare libraries missing; cannot compile ONNX QNN AoT."
-            return AotCompiledInfo(AotCompileState.FAILED, null, 0L, null, 0L, errorMessage = msg)
-        }
-
-        val baseDsp = profile.dspLibraryPath
-            ?: "/vendor/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp"
-        val dspPath = "${jitDir.absolutePath};$baseDsp"
-        runCatching {
-            Os.setenv("ADSP_LIBRARY_PATH", dspPath, true)
-            Os.setenv("CDSP_LIBRARY_PATH", dspPath, true)
-            Os.setenv("QNN_LIBRARY_PATH", jitDir.absolutePath, true)
-        }
-
-        clearCompiledCache(appContext, target.targetKey)
-        compiledDir.mkdirs()
-        val lockFile = File(compiledDir, LOCK_FILE)
-        syncWriteText(lockFile, System.currentTimeMillis().toString())
-
-        val startMs = SystemClock.elapsedRealtime()
-        val compiledPairs = mutableListOf<Pair<File, File>>()
-        var lastErr: String? = null
-        val ortEnv = OrtEnvironment.getEnvironment()
-
-        try {
-            for ((idx, srcFile) in existingFiles.withIndex()) {
-                _compileState.value = _compileState.value.copy(
-                    statusMessage = "QNN AoT compiling ${srcFile.name} (${idx + 1}/${existingFiles.size})..."
-                )
-                val outFile = File(compiledDir, "${srcFile.nameWithoutExtension}_qnn_ctx.onnx")
-                runCatching { outFile.delete() }
-                val opts = OrtSession.SessionOptions()
-                try {
-                    opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                    opts.setIntraOpNumThreads(profile.recommendedCpuThreads.coerceAtLeast(1))
-                    opts.setInterOpNumThreads(1)
-                    opts.addQnn(
-                        mapOf(
-                            "backend_path" to htpLib.absolutePath,
-                            "htp_performance_mode" to "sustained_high_performance",
-                            "enable_htp_fp16_precision" to "1",
-                            "htp_graph_finalization_optimization_mode" to "3"
-                        )
-                    )
-                    opts.addConfigEntry("ep.context_enable", "1")
-                    opts.addConfigEntry("ep.context_embed_mode", "1")
-                    opts.addConfigEntry("ep.context_file_path", outFile.absolutePath)
-                    ortEnv.createSession(srcFile.absolutePath, opts).use { }
-
-                    if (outFile.isFile && outFile.length() > 0L && containsAsciiMarker(outFile, QNN_CONTEXT_MARKER)) {
-                        compiledPairs.add(srcFile to outFile)
-                    } else {
-                        runCatching { outFile.delete() }
-                        lastErr = "QNN HTP could not partition static EPContext ops in ${srcFile.name}."
-                    }
-                } catch (t: Throwable) {
-                    runCatching { outFile.delete() }
-                    lastErr = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
-                    DebugLogManager.logWarn(TAG, "ONNX QNN AoT skipped ${srcFile.name}: $lastErr")
-                } finally {
-                    runCatching { opts.close() }
-                }
-            }
-
-            val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
-            return if (compiledPairs.isNotEmpty()) {
-                registerOnnxContextMappings(appContext, target.targetKey, compiledPairs)
-                val bytes = computeCompiledCacheBytes(compiledDir)
-                val label = "Qualcomm QNN HTP AoT (${compiledPairs.size}/${existingFiles.size} graphs)"
-                writeCompiledMetadata(
-                    compiledDir = compiledDir,
-                    status = AotCompileState.COMPILED.name,
-                    artifactKind = AotArtifactKind.ONNX_QNN_AOT,
-                    sourceFingerprint = srcFp,
-                    backendLabel = label,
-                    compileDurationMs = elapsed,
-                    compiledSubgraphs = compiledPairs.size,
-                    totalSubgraphs = existingFiles.size,
-                    errorMessage = lastErr
-                )
-                AotCompiledInfo(
-                    state = AotCompileState.COMPILED,
-                    artifactKind = AotArtifactKind.ONNX_QNN_AOT,
-                    cacheBytes = bytes,
-                    backendLabel = label,
-                    compileDurationMs = elapsed,
-                    compiledSubgraphs = compiledPairs.size,
-                    totalSubgraphs = existingFiles.size,
-                    errorMessage = lastErr
-                )
-            } else {
-                purgeNonOpenFlowFiles(compiledDir)
-                val msg = lastErr ?: "Graph uses dynamic shapes or ops not supported for offline QNN HTP EPContext."
-                writeCompiledMetadata(
-                    compiledDir = compiledDir,
-                    status = AotCompileState.FAILED.name,
-                    artifactKind = null,
-                    sourceFingerprint = srcFp,
-                    backendLabel = null,
-                    compileDurationMs = elapsed,
-                    compiledSubgraphs = 0,
-                    totalSubgraphs = existingFiles.size,
-                    errorMessage = msg
-                )
-                AotCompiledInfo(
-                    state = AotCompileState.FAILED,
-                    artifactKind = null,
-                    cacheBytes = 0L,
-                    backendLabel = null,
-                    compileDurationMs = elapsed,
-                    compiledSubgraphs = 0,
-                    totalSubgraphs = existingFiles.size,
-                    errorMessage = msg
-                )
-            }
+            return AotCompiledInfo(AotCompileState.UNSUPPORTED, null, 0L, null, elapsed, errorMessage = err)
         } finally {
             runCatching { lockFile.delete() }
         }
@@ -1253,10 +969,25 @@ object OnDeviceAotCompiler {
             return AotCompiledInfo(AotCompileState.FAILED, null, 0L, null, 0L, errorMessage = msg)
         }
         val srcFp = sourceFingerprintForFile(target.modelFile)
+        if (inspectLiteRtLmNpuSupport(target.modelFile) == false) {
+            clearCompiledCache(appContext, target.targetKey)
+            val msg = "${target.llmChoice.title} does not support NPU AoT."
+            writeCompiledMetadata(
+                compiledDir = compiledDir,
+                status = AotCompileState.UNSUPPORTED.name,
+                artifactKind = null,
+                sourceFingerprint = srcFp,
+                backendLabel = null,
+                compileDurationMs = 0L,
+                errorMessage = msg
+            )
+            return AotCompiledInfo(AotCompileState.UNSUPPORTED, null, 0L, null, 0L, errorMessage = msg)
+        }
         val profile = NpuHardwareManager.detectHardwareProfile()
         if (!profile.hasHardwareNpu ||
             !LiteRtNpuLibraryManager.hasOnDeviceCompilerPlugin(appContext, profile.vendor)
         ) {
+            clearCompiledCache(appContext, target.targetKey)
             val msg = if (profile.vendor == NpuVendor.SAMSUNG_EXYNOS) {
                 "Exynos AI LiteCore compiler plugin is host-only; ${target.llmChoice.title} runs best via GPU OpenCL or CPU XNNPACK."
             } else {
@@ -1356,14 +1087,14 @@ object OnDeviceAotCompiler {
                 val msg = "${target.llmChoice.title} is not NPU-partitionable on this SoC (will use GPU/CPU)."
                 writeCompiledMetadata(
                     compiledDir = compiledDir,
-                    status = AotCompileState.FAILED.name,
+                    status = AotCompileState.UNSUPPORTED.name,
                     artifactKind = null,
                     sourceFingerprint = srcFp,
                     backendLabel = null,
                     compileDurationMs = elapsed,
                     errorMessage = msg
                 )
-                AotCompiledInfo(AotCompileState.FAILED, null, 0L, null, elapsed, errorMessage = msg)
+                AotCompiledInfo(AotCompileState.UNSUPPORTED, null, 0L, null, elapsed, errorMessage = msg)
             }
         } catch (t: Throwable) {
             runCatching { engine?.close() }
@@ -1371,16 +1102,20 @@ object OnDeviceAotCompiler {
             val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
             val msg = t.message?.takeIf { it.isNotBlank() }
                 ?: "${target.llmChoice.title} NPU AoT compile failed (will use GPU/CPU)."
+            val isUnsupported = t is IllegalArgumentException ||
+                t is UnsupportedOperationException ||
+                isUnsupportedAotThrowable(t.message)
+            val resultState = if (isUnsupported) AotCompileState.UNSUPPORTED else AotCompileState.FAILED
             writeCompiledMetadata(
                 compiledDir = compiledDir,
-                status = AotCompileState.FAILED.name,
+                status = resultState.name,
                 artifactKind = null,
                 sourceFingerprint = srcFp,
                 backendLabel = null,
                 compileDurationMs = elapsed,
                 errorMessage = msg
             )
-            return AotCompiledInfo(AotCompileState.FAILED, null, 0L, null, elapsed, errorMessage = msg)
+            return AotCompiledInfo(resultState, null, 0L, null, elapsed, errorMessage = msg)
         } finally {
             runCatching { lockFile.delete() }
         }

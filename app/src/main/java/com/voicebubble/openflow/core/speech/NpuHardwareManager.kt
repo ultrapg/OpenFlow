@@ -673,8 +673,7 @@ object NpuHardwareManager {
 
     /**
      * Configures an ONNX Runtime [OrtSession.SessionOptions] instance to maximize NPU/GPU/SIMD
-     * execution (Qualcomm QNN HTP, Android NNAPI with FP16 relaxation, XNNPACK, and multi-core
-     * CPU threads).
+     * execution (Android NNAPI with FP16 relaxation, XNNPACK, and multi-core CPU threads).
      */
     fun configureOnnxSessionForNpu(
         sessionOptions: OrtSession.SessionOptions,
@@ -696,11 +695,6 @@ object NpuHardwareManager {
             requested != HardwareAccelerator.CPU &&
             (profile.hasHardwareNpu || profile.hasNnapiSupport || requested == HardwareAccelerator.NPU || requested == HardwareAccelerator.GPU)
 
-        val preferDirectQnn = allowNnapi &&
-            !lowMemoryPressure &&
-            (requested == HardwareAccelerator.NPU ||
-                (requested == HardwareAccelerator.AUTO && (profile.hasHardwareNpu || profile.hasNnapiSupport)))
-
         runCatching {
             sessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             sessionOptions.setIntraOpNumThreads(threads)
@@ -720,23 +714,6 @@ object NpuHardwareManager {
         }
 
         val activeProviders = mutableListOf<String>()
-
-        if (preferDirectQnn &&
-            (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport)
-        ) {
-            val htpLib = resolveStagedQnnHtpLibPath(cachedAppContext, profile)
-            if (htpLib != null) {
-                val qnnOptions = mapOf(
-                    "backend_path" to htpLib,
-                    "htp_performance_mode" to if (lowMemoryPressure) "balanced" else "sustained_high_performance",
-                    "enable_htp_fp16_precision" to "1"
-                )
-                runCatching {
-                    sessionOptions.addQnn(qnnOptions)
-                    activeProviders.add("QNN-HTP")
-                }
-            }
-        }
 
         if (useNnapi && profile.hasNnapiSupport) {
             runCatching {
@@ -776,36 +753,10 @@ object NpuHardwareManager {
         return summary
     }
 
-    internal fun resolveStagedQnnHtpLibPath(
-        context: Context?,
-        profile: NpuHardwareProfile
-    ): String? {
-        val stagedDir = context?.let {
-            runCatching { LiteRtNpuLibraryManager.stageQairtRuntime(it) }.getOrNull()
-        }
-        if (stagedDir != null) {
-            val stagedHtp = File(stagedDir, "libQnnHtp.so")
-            if (stagedHtp.isFile) {
-                if (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport) {
-                    val baseDsp = profile.dspLibraryPath
-                        ?: "/vendor/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp"
-                    val dspPath = "${stagedDir.absolutePath};$baseDsp"
-                    runCatching {
-                        Os.setenv("ADSP_LIBRARY_PATH", dspPath, true)
-                        Os.setenv("CDSP_LIBRARY_PATH", dspPath, true)
-                    }
-                }
-                return stagedHtp.absolutePath
-            }
-        }
-        return profile.discoveredLibraries.firstOrNull { it.endsWith("libQnnHtp.so") }
-    }
-
     /**
      * Creates an [OrtSession] using [requested] hardware acceleration with an automatic safe cascade:
-     * 0. Pre-compiled Qualcomm QNN HTP AoT `EPContext` ONNX graph (when compiled via [OnDeviceAotCompiler])
      * 1. NPU/GPU + XNNPACK + CPU (when [allowNnapi] is true and [requested] permits NPU/GPU acceleration)
-     * 2. XNNPACK SIMD + CPU fallback if QNN/NNAPI session compilation rejects graph ops
+     * 2. XNNPACK SIMD + CPU fallback if NNAPI session compilation rejects graph ops
      * 3. Pure ONNX Runtime CPU fallback
      */
     fun createAcceleratedOnnxSession(
@@ -818,55 +769,6 @@ object NpuHardwareManager {
         allowNnapiFp16: Boolean = true,
         disablePrepacking: Boolean = false
     ): ManagedOnnxSession {
-        val appCtx = cachedAppContext
-        val profile = detectHardwareProfile()
-        val compiledCtxFile = if (appCtx != null &&
-            !lowMemoryPressure &&
-            requested != HardwareAccelerator.CPU &&
-            requested != HardwareAccelerator.GPU &&
-            (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport)
-        ) {
-            OnDeviceAotCompiler.resolveCompiledOnnxContextFile(appCtx, modelPath)
-        } else {
-            null
-        }
-        if (compiledCtxFile != null && compiledCtxFile.isFile) {
-            val htpLib = resolveStagedQnnHtpLibPath(appCtx, profile)
-            if (htpLib != null) {
-                val ctxOptions = OrtSession.SessionOptions()
-                try {
-                    val threads = (intraThreadsOverride ?: profile.recommendedCpuThreads).coerceAtLeast(1)
-                    ctxOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                    ctxOptions.setIntraOpNumThreads(threads)
-                    ctxOptions.setInterOpNumThreads(1)
-                    ctxOptions.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
-                    ctxOptions.addQnn(
-                        mapOf(
-                            "backend_path" to htpLib,
-                            "htp_performance_mode" to "sustained_high_performance",
-                            "enable_htp_fp16_precision" to "1"
-                        )
-                    )
-                    runCatching {
-                        ctxOptions.addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
-                    }
-                    runCatching { ctxOptions.addCPU(true) }
-                    val session = env.createSession(compiledCtxFile.absolutePath, ctxOptions)
-                    DebugLogManager.logInfo(
-                        TAG,
-                        "Loaded QNN-HTP AoT context ${compiledCtxFile.name} for ${File(modelPath).name}"
-                    )
-                    return ManagedOnnxSession(session, ctxOptions, "QNN-HTP AoT -> XNNPACK")
-                } catch (t: Throwable) {
-                    runCatching { ctxOptions.close() }
-                    DebugLogManager.logWarn(
-                        TAG,
-                        "QNN-HTP AoT context load failed for ${compiledCtxFile.name} (${t.message}); falling back to standard model"
-                    )
-                }
-            }
-        }
-
         val attemptNnapi = allowNnapi && !lowMemoryPressure && requested != HardwareAccelerator.CPU
         if (attemptNnapi) {
             val nnapiOptions = OrtSession.SessionOptions()

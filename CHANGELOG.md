@@ -2,6 +2,16 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.50.0] - 2026-12-14
+
+### Fixed & Changed
+- **Removed Unsupported ONNX QNN EP Calls & Hidden Unavailable AoT Cards (`NpuHardwareManager`, `OnDeviceAotCompiler`, `SpeechRecognitionSettingsSection`):**
+  - Removed dead `sessionOptions.addQnn(...)` and ONNX QNN `EPContext` AoT paths (`OnnxModelSet`, `ONNX_QNN_AOT`, `resolveCompiledOnnxContextFile`, `resolveStagedQnnHtpLibPath`) since `com.microsoft.onnxruntime:onnxruntime-android:1.27.0` does not compile QNN Execution Provider (`ORT_INVALID_ARGUMENT: QNN execution provider is not supported in this build.`). ONNX models (`CleanupTagger V3.1`, `Fluid Speech Pro`, `Cohere Transcribe 2 Nano`, `Parakeet Redux`, `Whisper`, `Nemotron`) cleanly cascade `NNAPI -> XNNPACK -> CPU` with zero wasted QAIRT staging.
+  - Removed non-AoT CPU XNNPACK pseudo-AoT fallback (`LITERT_XNNPACK_CACHE`) and added `ModelInfo.supportedBackends(Modality.TEXT)` capability inspection (`inspectLiteRtLmNpuSupport`) so both `OnDeviceAotCompiler` and `GemmaTextProcessor` skip `Backend.NPU` on CPU/GPU-only `.litertlm` bundles.
+  - Updated `OnDeviceAotCompileCard` to hide completely whenever AoT is unsupported on the active model/device (and before IO status inspection settles), eliminating broken `"Failed"` / `"Recompile AoT"` / `"Info"` cards.
+  - Added automatic one-time purge (`purgeUnsupportedLegacyCaches`) of legacy `openflow_aot_compiled/` directories (including `llm_cleanup_tagger_v3_1` and `onnx_ctx_map.json`) from prior versions and auto-reset of stale `UNSUPPORTED`/`FAILED` metadata across runtime/build upgrades.
+  - Updated `ExynosAndAotCompilerTest` covering legacy AoT cache purging, stale `UNSUPPORTED`/`FAILED` invalidation, and `isUnsupportedAotThrowable`.
+
 ## [2.49.0] - 2026-12-14
 
 ### Changed

@@ -48,7 +48,7 @@ import kotlin.math.min
  *   lowercasing falsely capitalized continuation words while preserving German/proper-noun capitalization,
  *   acronyms, `"I"`, and custom vocabulary terms.
  * - **NPU Hardware Acceleration:** Dispatches INT8/FP16 transformer layers to the device NPU via
- *   Qualcomm QNN HTP (`addQnn`) and Android NNAPI (`addNnapi(USE_FP16)`) with XNNPACK SIMD fallback.
+ *   Android NNAPI (`addNnapi(USE_FP16)`) with XNNPACK SIMD fallback.
  */
 class PunctuationRestorer(
     @Suppress("UNUSED_PARAMETER") context: Context,

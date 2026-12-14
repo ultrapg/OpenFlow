@@ -396,25 +396,6 @@ class WhisperLiteRtRecognizer(
                 Log.w(TAG, "Whisper cached GPU AoT load failed (${t.message}); cascading")
             }
         }
-        if (cachedAot?.first == AotArtifactKind.LITERT_XNNPACK_CACHE) {
-            val cacheFile = File(cachedAot.second, "${cacheTag}_xnn.cache")
-            if (cacheFile.isFile) {
-                try {
-                    val cpuOpts = CompiledModel.Options(Accelerator.CPU).apply {
-                        cpuOptions = CompiledModel.CpuOptions(
-                            numThreads = cpuThreads,
-                            xnnPackFlags = null,
-                            xnnPackWeightCachePath = cacheFile.absolutePath
-                        )
-                    }
-                    val m = CompiledModel.create(modelFile.absolutePath, cpuOpts)
-                    return m to "CPU XNNPACK AoT ($cpuThreads threads)"
-                } catch (t: Throwable) {
-                    Log.w(TAG, "Whisper cached XNNPACK AoT load failed (${t.message}); cascading")
-                }
-            }
-        }
-
         // Dynamic-range int4/int8 Whisper LiteRT graphs have no NPU AOT binaries and fail/stall under JIT NPU.
         // CPU XNNPACK is validated and fast; GPU OpenCL FP32 is attempted only when GPU is explicitly selected.
         if (accelerator == HardwareAccelerator.GPU) {

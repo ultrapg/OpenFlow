@@ -3267,7 +3267,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             hasCompiledAotCache = hasCompiledAotCache
         )
 
-        if (allowNpu) {
+        val modelAllowsNpu = metadata.declaredTextBackends.isEmpty() || BackendType.NPU in metadata.declaredTextBackends
+        if (allowNpu && modelAllowsNpu) {
             val isolatedNpuDir = LiteRtNpuLibraryManager.resolveNpuDispatchDir(
                 context = appContext,
                 vendor = profile.vendor,

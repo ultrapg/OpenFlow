@@ -240,33 +240,114 @@ class ExynosAndAotCompilerTest {
     }
 
     @Test
-    fun `OnDeviceAotCompiler containsAsciiMarker finds EPContext within and across 64KB chunk boundaries`() {
-        val tempRoot = Files.createTempDirectory("aot_marker_scan_test").toFile()
+    fun `OnDeviceAotCompiler purges legacy unsupported caches and resets stale UNSUPPORTED or FAILED state`() {
+        val tempRoot = Files.createTempDirectory("aot_legacy_purge_test").toFile()
         try {
-            // 1. Inside a small file
-            val smallMatch = File(tempRoot, "small_ctx.onnx")
-            smallMatch.writeBytes("header_bytes_EPContext_footer".toByteArray(Charsets.US_ASCII))
-            assertTrue(OnDeviceAotCompiler.containsAsciiMarker(smallMatch))
-
-            // 2. Straddling the exact 64 KB buffer boundary ("EPCo" + "ntext")
-            val boundaryMatch = File(tempRoot, "boundary_ctx.onnx")
-            val prefix = ByteArray(64 * 1024 - 4) { 0x41 } // 'A'
-            val marker = "EPContext".toByteArray(Charsets.US_ASCII)
-            val suffix = ByteArray(1024) { 0x42 } // 'B'
-            boundaryMatch.outputStream().use { out ->
-                out.write(prefix)
-                out.write(marker)
-                out.write(suffix)
+            val legacyDirs = listOf(
+                "llm_cleanup_tagger_v3_1",
+                "llm_cleanup_1",
+                "stt_fluid_speech_pro_int8_clean",
+                "stt_whisper_small_onnx_int8",
+                "stt_parakeet_ultra_onnx_int8"
+            )
+            val keptDirs = listOf(
+                "stt_parakeet_ultra_litert_fp16",
+                "stt_parakeet_v3_litert_int8",
+                "llm_gemma4_e2b"
+            )
+            legacyDirs.forEach { name ->
+                File(tempRoot, name).apply { mkdirs() }.let { dir ->
+                    File(dir, "_openflow_aot_meta.json").writeText("{\"status\":\"FAILED\"}")
+                }
             }
-            assertTrue(OnDeviceAotCompiler.containsAsciiMarker(boundaryMatch))
+            keptDirs.forEach { name ->
+                File(tempRoot, name).apply { mkdirs() }.let { dir ->
+                    File(dir, "_openflow_aot_meta.json").writeText("{\"status\":\"COMPILED\"}")
+                }
+            }
+            val legacyIndex = File(tempRoot, "onnx_ctx_map.json").apply { writeText("{}") }
 
-            // 3. Absent or truncated marker -> false
-            val noMatch = File(tempRoot, "no_ctx.onnx")
-            noMatch.writeBytes(ByteArray(70_000) { 0x43 } + "EPContex".toByteArray(Charsets.US_ASCII))
-            assertFalse(OnDeviceAotCompiler.containsAsciiMarker(noMatch))
+            OnDeviceAotCompiler.purgeUnsupportedLegacyCachesInDir(tempRoot)
+
+            assertFalse(legacyIndex.exists())
+            legacyDirs.forEach { name ->
+                assertFalse("Legacy cache $name should have been purged", File(tempRoot, name).exists())
+            }
+            keptDirs.forEach { name ->
+                assertTrue("Supported cache $name should remain", File(tempRoot, name).isDirectory)
+            }
+
+            // Fresh UNSUPPORTED persists UNSUPPORTED; mismatched stamp/build/source resets to NOT_COMPILED
+            val gemmaDir = File(tempRoot, "llm_gemma4_e2b")
+            val sourceFp = "gemma-4-E2B-it.litertlm:2588147712:1700000000000"
+            val buildFp = "samsung/e3qxxx/15/AP3A"
+            OnDeviceAotCompiler.writeCompiledMetadata(
+                compiledDir = gemmaDir,
+                status = AotCompileState.UNSUPPORTED.name,
+                artifactKind = null,
+                sourceFingerprint = sourceFp,
+                buildFingerprint = buildFp,
+                backendLabel = null,
+                compileDurationMs = 0L,
+                errorMessage = "Gemma 4 E2B does not support NPU AoT."
+            )
+
+            assertEquals(
+                AotCompileState.UNSUPPORTED,
+                OnDeviceAotCompiler.inspectCompiledDirectory(
+                    compiledDir = gemmaDir,
+                    expectedSourceFingerprint = sourceFp,
+                    buildFingerprint = buildFp
+                ).state
+            )
+            assertEquals(
+                AotCompileState.NOT_COMPILED,
+                OnDeviceAotCompiler.inspectCompiledDirectory(
+                    compiledDir = gemmaDir,
+                    expectedSourceFingerprint = sourceFp,
+                    buildFingerprint = buildFp,
+                    runtimeVersion = "older_runtime_stamp"
+                ).state
+            )
+
+            OnDeviceAotCompiler.writeCompiledMetadata(
+                compiledDir = gemmaDir,
+                status = AotCompileState.FAILED.name,
+                artifactKind = null,
+                sourceFingerprint = sourceFp,
+                buildFingerprint = buildFp,
+                backendLabel = null,
+                compileDurationMs = 0L,
+                errorMessage = "Transient error"
+            )
+            assertEquals(
+                AotCompileState.NOT_COMPILED,
+                OnDeviceAotCompiler.inspectCompiledDirectory(
+                    compiledDir = gemmaDir,
+                    expectedSourceFingerprint = sourceFp,
+                    buildFingerprint = "samsung/e3qxxx/16/BP2A"
+                ).state
+            )
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `OnDeviceAotCompiler classifies unsupported AoT error messages separately from transient failures`() {
+        assertTrue(
+            OnDeviceAotCompiler.isUnsupportedAotThrowable(
+                "Error code - ORT_INVALID_ARGUMENT - message: QNN execution provider is not supported in this build."
+            )
+        )
+        assertTrue(
+            OnDeviceAotCompiler.isUnsupportedAotThrowable(
+                "Gemma 4 E2B is not NPU-partitionable on this SoC (will use GPU/CPU)."
+            )
+        )
+        assertTrue(OnDeviceAotCompiler.isUnsupportedAotThrowable("Unsupported backend: NPU"))
+        assertFalse(OnDeviceAotCompiler.isUnsupportedAotThrowable("No space left on device"))
+        assertFalse(OnDeviceAotCompiler.isUnsupportedAotThrowable(null))
     }
 
     @Test
