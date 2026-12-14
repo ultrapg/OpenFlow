@@ -24,6 +24,7 @@ import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.FluidSpeechMode
 import com.voicebubble.openflow.settings.FluidSpeechProVariant
+import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelFileArtifact
 import com.voicebubble.openflow.settings.ModelSettings
@@ -421,5 +422,80 @@ class NewSttModelsTest {
         val noSpeechLogits = FloatArray(50_365) { -30f }
         noSpeechLogits[tokenizer.noSpeechId] = 10f
         assertTrue(tokenizer.computeNoSpeechProbability(noSpeechLogits, 0, noSpeechLogits.size) > 0.99f)
+    }
+
+    @Test
+    fun `Model picker size labels format megabytes accurately across all STT and Local AI models`() {
+        assertEquals("0 MB", ModelSettings.formatModelSizeMb(-5))
+        assertEquals("0 MB", ModelSettings.formatModelSizeMb(0))
+        assertEquals("26 MB", ModelSettings.formatModelSizeMb(26))
+        assertEquals("765 MB", ModelSettings.formatModelSizeMb(765))
+        assertEquals("1,197 MB", ModelSettings.formatModelSizeMb(1197))
+        assertEquals("2,546 MB", ModelSettings.formatModelSizeMb(2546))
+
+        val defaultSettings = ModelSettings()
+        assertEquals(
+            DesertAntModel.VOZ.sizeMb + DesertAntModel.EAR.sizeMb,
+            defaultSettings.copy(earEnabled = true).estimatedSttEngineSizeMb(SttEngine.VOZ_EAR)
+        )
+        assertEquals(
+            DesertAntModel.VOZ.sizeMb,
+            defaultSettings.copy(earEnabled = false).estimatedSttEngineSizeMb(SttEngine.VOZ_EAR)
+        )
+        assertEquals(
+            FluidSpeechProVariant.ONNX_INT8.estimatedSizeMb,
+            defaultSettings.copy(fluidSpeechProVariant = FluidSpeechProVariant.ONNX_INT8)
+                .estimatedSttEngineSizeMb(SttEngine.FLUID_SPEECH_PRO)
+        )
+        assertEquals(
+            FluidSpeechProVariant.ONNX_FP32.estimatedSizeMb,
+            defaultSettings.copy(fluidSpeechProVariant = FluidSpeechProVariant.ONNX_FP32)
+                .estimatedSttEngineSizeMb(SttEngine.FLUID_SPEECH_PRO)
+        )
+        assertEquals(
+            defaultSettings.parakeetUltraVariant.estimatedSizeMb,
+            defaultSettings.estimatedSttEngineSizeMb(SttEngine.PARAKEET_ULTRA)
+        )
+        assertEquals(
+            defaultSettings.parakeetV3Variant.estimatedSizeMb,
+            defaultSettings.estimatedSttEngineSizeMb(SttEngine.PARAKEET_V3)
+        )
+        assertEquals(
+            defaultSettings.cohereTranscribeVariant.estimatedSizeMb,
+            defaultSettings.estimatedSttEngineSizeMb(SttEngine.COHERE_TRANSCRIBE_2_NANO)
+        )
+        assertEquals(
+            DesertAntModel.NEMOTRON_3_5_INT8.sizeMb,
+            defaultSettings.estimatedSttEngineSizeMb(SttEngine.NEMOTRON_3_5_LIVE)
+        )
+        assertEquals(
+            DesertAntModel.PARAKEET_REDUX.sizeMb,
+            defaultSettings.estimatedSttEngineSizeMb(SttEngine.PARAKEET_REDUX)
+        )
+        for (engine in listOf(
+            SttEngine.WHISPER_LARGE_V3_TURBO,
+            SttEngine.WHISPER_LARGE_V3,
+            SttEngine.WHISPER_MEDIUM,
+            SttEngine.WHISPER_SMALL
+        )) {
+            val wf = engine.whisperFamily!!
+            assertEquals(
+                wf.estimatedSizeMb(defaultSettings.activeWhisperVariant(wf)),
+                defaultSettings.estimatedSttEngineSizeMb(engine)
+            )
+        }
+        for (engine in SttEngine.entries) {
+            assertTrue(
+                "${engine.name} estimated size must be positive",
+                defaultSettings.estimatedSttEngineSizeMb(engine) > 0
+            )
+        }
+        assertTrue(LlmModelChoice.entries.isNotEmpty())
+        for (choice in LlmModelChoice.entries) {
+            assertTrue(
+                "${choice.name} MB size must be positive",
+                choice.desertAntModel.sizeMb > 0
+            )
+        }
     }
 }

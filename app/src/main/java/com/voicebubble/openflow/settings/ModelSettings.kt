@@ -2077,6 +2077,24 @@ data class ModelSettings(
      * Active disk footprint in MB based on currently enabled OpenFlow-downloaded models
      * (`0 MB` extra for cloud APIs).
      */
+    fun estimatedSttEngineSizeMb(engine: SttEngine): Int = when (engine) {
+        SttEngine.NEMOTRON_3_5_LIVE -> DesertAntModel.NEMOTRON_3_5_INT8.sizeMb
+        SttEngine.PARAKEET_ULTRA -> parakeetUltraVariant.estimatedSizeMb
+        SttEngine.COHERE_TRANSCRIBE_2_NANO -> cohereTranscribeVariant.estimatedSizeMb
+        SttEngine.PARAKEET_REDUX -> DesertAntModel.PARAKEET_REDUX.sizeMb
+        SttEngine.PARAKEET_V3 -> parakeetV3Variant.estimatedSizeMb
+        SttEngine.FLUID_SPEECH_PRO -> fluidSpeechProVariant.estimatedSizeMb
+        SttEngine.WHISPER_LARGE_V3_TURBO,
+        SttEngine.WHISPER_LARGE_V3,
+        SttEngine.WHISPER_MEDIUM,
+        SttEngine.WHISPER_SMALL -> {
+            val wf = engine.whisperFamily!!
+            wf.estimatedSizeMb(activeWhisperVariant(wf))
+        }
+        SttEngine.VOZ_EAR ->
+            DesertAntModel.VOZ.sizeMb + (if (earEnabled) DesertAntModel.EAR.sizeMb else 0)
+    }
+
     val activeDiskFootprintMb: Int
         get() = when (activeSttEngine) {
             SttEngine.NEMOTRON_3_5_LIVE ->
@@ -2859,6 +2877,9 @@ data class ModelSettings(
                 whisperLanguage = sanitizedWhisperLang
             )
         }
+
+        fun formatModelSizeMb(sizeMb: Int): String =
+            String.format(Locale.US, "%,d MB", sizeMb.coerceAtLeast(0))
 
         fun save(context: Context, settings: ModelSettings) {
             val sanitizedVocab = settings.customVocabulary

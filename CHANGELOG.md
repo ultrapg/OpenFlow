@@ -2,6 +2,12 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.45.0] - 2026-12-14
+
+### Changed
+- **Model Card Size Labels (STT & Local AI Pickers):** Extracted a shared `ModelPickerOptionCard` component and added formatted megabyte sizes (e.g., `1,197 MB`, `1,207 MB`, `765 MB`, `26 MB`) to the lower-right corner of every model card in both the **Speech Recognition Engine** and **Local AI Model** picker sheets.
+- **Recommended Engines Verified:** Confirmed the **Recommended** section in the Speech Recognition Engine picker highlights **Voz + Ear**, **Parakeet Ultra**, and **Fluid Speech Pro**, with **Parakeet V3** listed under **Other Engines**.
+
 ## [2.44.0] - 2026-12-14
 
 ### Fixed
