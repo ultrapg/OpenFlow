@@ -507,6 +507,13 @@ fun OnboardingScreen(
 
                 if (modelsToDownload.isNotEmpty()) {
                     OutlinedButton(
+                        onClick = { completeOnboarding(configuredSettings) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Download later")
+                    }
+
+                    OutlinedButton(
                         onClick = {
                             val apiSettings = configuredSettings.copy(
                                 remoteVozEnabled = true,

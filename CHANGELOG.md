@@ -2,6 +2,14 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.48.0] - 2026-12-14
+
+### Changed
+- **Explicit Download Button for Default `Voz + Ear` (`MainActivity`, `SpeechRecognitionSettingsSection`, `OnboardingScreen`):**
+  - Fresh installs now open directly into OpenFlow with **Voz + Ear** selected by default and an explicit **Download Voz + Ear** button instead of forcing the upfront onboarding download gate.
+  - Toggling **Ear** ON in Settings no longer auto-downloads; it enables Ear cleanly and displays the explicit **Download Ear** / **Download Voz + Ear** button (deduplicated alongside any Resume/Error state and showing neutral `"On-device"` while storage checks settle).
+  - Added a `"Download later"` option in `OnboardingScreen`.
+
 ## [2.47.0] - 2026-12-14
 
 ### Added

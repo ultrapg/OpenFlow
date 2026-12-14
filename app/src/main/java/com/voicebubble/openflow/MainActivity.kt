@@ -95,19 +95,18 @@ class MainActivity : ComponentActivity() {
             val isAccessibilityConnected by TextInjectionAccessibilityService.isServiceConnected.collectAsState()
 
             LaunchedEffect(Unit) {
-                val (loadedSettings, allReady) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val loadedSettings = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val loaded = ModelSettings.load(context)
-                    val ready = ModelSettings.isOnboardingCompleted(context) ||
-                        DesertAntModelStorage.areAllEnabledModelsDownloaded(context, loaded)
-                    loaded to ready
+                    if (!ModelSettings.isOnboardingCompleted(context)) {
+                        ModelSettings.setOnboardingCompleted(context, true)
+                    }
+                    loaded
                 }
                 modelSettings = loadedSettings
-                requiresOnboarding = !allReady
+                requiresOnboarding = false
                 isCheckingModels = false
-                if (allReady) {
-                    SmartPipeline.getInstance(context).refreshStatusSnapshotAsync()
-                    FloatingBubbleService.ensureRunningIfEnabled(context, reason = "main_activity_launch")
-                }
+                SmartPipeline.getInstance(context).refreshStatusSnapshotAsync()
+                FloatingBubbleService.ensureRunningIfEnabled(context, reason = "main_activity_launch")
             }
 
             var showOnlyOnInputs by remember {

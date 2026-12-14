@@ -2372,6 +2372,7 @@ fun SpeechRecognitionSettingsSection(
                         )
                     }
                 } else {
+                    val storageChecked = DesertAntModel.VOZ in downloadedStatusMap
                     val vozDownloaded = downloadedStatusMap[DesertAntModel.VOZ] == true
                     val earDownloaded = downloadedStatusMap[DesertAntModel.EAR] == true
                     val localMissingMb = (if (!vozDownloaded) DesertAntModel.VOZ.sizeMb else 0) +
@@ -2384,10 +2385,10 @@ fun SpeechRecognitionSettingsSection(
                     ) {
                         AiFormatterModeCard(
                             title = "Local",
-                            subtitle = if (localMissingMb == 0) {
-                                "On-device · Ready"
-                            } else {
-                                "On-device · ${ModelSettings.formatModelSizeMb(localMissingMb)}"
+                            subtitle = when {
+                                !storageChecked -> "On-device"
+                                localMissingMb == 0 -> "On-device · Ready"
+                                else -> "On-device · ${ModelSettings.formatModelSizeMb(localMissingMb)}"
                             },
                             selected = settings.vozEarMode == VozEarMode.LOCAL,
                             icon = Icons.Default.Memory,
@@ -2558,13 +2559,30 @@ fun SpeechRecognitionSettingsSection(
                         title = earTitle,
                         subtitle = earSubtitle,
                         loadState = pipelineStatus.modelStates[DesertAntModel.EAR],
-                        checked = settings.earEnabled || DesertAntModel.EAR in downloadState.pendingAutoEnableModels,
+                        checked = settings.earEnabled,
                         enabled = !(downloadState.isRunning && downloadState.activeModel == DesertAntModel.EAR),
                         isLocked = false,
                         activeDownloadState = if (!settings.remoteEarEnabled && downloadState.activeModel == DesertAntModel.EAR && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
                         onPause = { ModelDownloadManager.pauseDownloads() },
-                        onResume = { handleOptionalToggle(DesertAntModel.EAR, true) },
-                        onCheckedChange = { handleOptionalToggle(DesertAntModel.EAR, it) }
+                        onResume = {
+                            ModelDownloadManager.startQueue(
+                                context = context,
+                                models = listOf(DesertAntModel.EAR),
+                                autoEnableOnComplete = false,
+                                onAllCompleted = {
+                                    storageRefreshTick++
+                                    val latest = ModelSettings.load(context)
+                                    onSettingsChanged(latest)
+                                    smartPipeline.reloadSettingsAsync(latest)
+                                }
+                            )
+                        },
+                        onCheckedChange = { enabled ->
+                            if (!enabled) {
+                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.EAR)
+                            }
+                            persistAndReload(settings.copy(earEnabled = enabled))
+                        }
                     )
                     if (settings.earEnabled) {
                         Row(
@@ -2589,15 +2607,17 @@ fun SpeechRecognitionSettingsSection(
                         }
                     }
 
-                    val vozNeedsDownload = !settings.remoteVozEnabled && !vozDownloaded
-                    val earNeedsDownload = settings.earEnabled && !settings.remoteEarEnabled && !earDownloaded
+                    val vozNeedsDownload = !settings.remoteVozEnabled && downloadedStatusMap[DesertAntModel.VOZ] == false
+                    val earNeedsDownload = settings.earEnabled && !settings.remoteEarEnabled && downloadedStatusMap[DesertAntModel.EAR] == false
                     val vozOrEarBusy = (downloadState.isRunning || downloadState.isPaused) &&
                         downloadState.activeModel in setOf(DesertAntModel.VOZ, DesertAntModel.EAR)
-                    if (!vozOrEarBusy && (vozNeedsDownload || earNeedsDownload)) {
-                        val missingModels = buildList {
-                            if (vozNeedsDownload) add(DesertAntModel.VOZ)
-                            if (earNeedsDownload) add(DesertAntModel.EAR)
-                        }
+                    val genericVozError = downloadState.errorMessage != null &&
+                        downloadState.activeModel in setOf(DesertAntModel.VOZ, DesertAntModel.EAR)
+                    val missingModels = buildList {
+                        if (vozNeedsDownload) add(DesertAntModel.VOZ)
+                        if (earNeedsDownload) add(DesertAntModel.EAR)
+                    }
+                    if (!vozOrEarBusy && !genericVozError && missingModels.isNotEmpty()) {
                         val downloadLabel = when {
                             vozNeedsDownload && earNeedsDownload ->
                                 "Download Voz + Ear (${ModelSettings.formatModelSizeMb(DesertAntModel.VOZ.sizeMb + DesertAntModel.EAR.sizeMb)})"
@@ -2629,6 +2649,43 @@ fun SpeechRecognitionSettingsSection(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(downloadLabel)
+                        }
+                    }
+
+                    if (genericVozError) {
+                        Text(
+                            text = downloadState.errorMessage ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        val targetModels = missingModels.ifEmpty {
+                            listOfNotNull(downloadState.activeModel).filter { it in setOf(DesertAntModel.VOZ, DesertAntModel.EAR) }
+                        }
+                        if (targetModels.isNotEmpty()) {
+                            Button(
+                                onClick = {
+                                    ModelDownloadManager.startQueue(
+                                        context = context,
+                                        models = targetModels,
+                                        autoEnableOnComplete = false,
+                                        onAllCompleted = {
+                                            storageRefreshTick++
+                                            val latest = ModelSettings.load(context)
+                                            onSettingsChanged(latest)
+                                            smartPipeline.reloadSettingsAsync(latest)
+                                        }
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Resume")
+                            }
                         }
                     }
 
@@ -2672,45 +2729,6 @@ fun SpeechRecognitionSettingsSection(
                         },
                         onPauseDownload = { ModelDownloadManager.pauseDownloads() }
                     )
-
-                    val genericVozError = downloadState.errorMessage != null &&
-                        downloadState.activeModel in setOf(DesertAntModel.VOZ, DesertAntModel.EAR)
-                    if (genericVozError) {
-                        Text(
-                            text = downloadState.errorMessage ?: "",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                        val targetModels = (downloadState.pendingAutoEnableModels + listOfNotNull(downloadState.activeModel))
-                            .filter { it in setOf(DesertAntModel.VOZ, DesertAntModel.EAR) }
-                            .distinct()
-                        if (targetModels.isNotEmpty()) {
-                            Button(
-                                onClick = {
-                                    ModelDownloadManager.startQueue(
-                                        context = context,
-                                        models = targetModels,
-                                        autoEnableOnComplete = downloadState.pendingAutoEnableModels.isNotEmpty(),
-                                        onAllCompleted = {
-                                            storageRefreshTick++
-                                            val latest = ModelSettings.load(context)
-                                            onSettingsChanged(latest)
-                                            smartPipeline.reloadSettingsAsync(latest)
-                                        }
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Resume")
-                            }
-                        }
-                    }
                 }
 
                 val sttAotTarget = remember(settings, storageRefreshTick, storageVersion, aotRefreshTick) {
