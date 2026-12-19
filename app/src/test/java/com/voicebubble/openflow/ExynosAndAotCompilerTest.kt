@@ -18,13 +18,18 @@ package com.voicebubble.openflow
 
 import com.voicebubble.openflow.core.speech.AotArtifactKind
 import com.voicebubble.openflow.core.speech.AotCompileState
+import com.voicebubble.openflow.core.speech.GemmaTextProcessor
 import com.voicebubble.openflow.core.speech.LiteRtNpuLibraryManager
 import com.voicebubble.openflow.core.speech.NpuHardwareManager
 import com.voicebubble.openflow.core.speech.NpuVendor
 import com.voicebubble.openflow.core.speech.OnDeviceAotCompiler
 import com.voicebubble.openflow.settings.ExynosAotSoc
 import com.voicebubble.openflow.settings.FluidSpeechProVariant
+import com.voicebubble.openflow.settings.Gemma4E2bAotSoc
+import com.voicebubble.openflow.settings.Gemma4E2bVariant
+import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.LlmModelChoice
+import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.ParakeetUltraAotSoc
 import com.voicebubble.openflow.settings.ParakeetUltraVariant
@@ -482,6 +487,131 @@ class ExynosAndAotCompilerTest {
                     hasOnDeviceNpuCompilerPlugin = true
                 )
             )
+        }
+    }
+
+    @Test
+    fun `Gemma4E2bAotSoc detects all 9 supported SoCs and excludes incompatible chips`() {
+        val positiveCases = listOf(
+            "Qualcomm SM8850 Snapdragon 8 Elite Gen 5" to 36 to Gemma4E2bAotSoc.QUALCOMM_SM8850,
+            "Qualcomm SM8750 sun 8 Elite" to 35 to Gemma4E2bAotSoc.QUALCOMM_SM8750,
+            "Qualcomm SM8650 pineapple 8 Gen 3" to 35 to Gemma4E2bAotSoc.QUALCOMM_SM8650,
+            "Qualcomm SM8550 kalama 8 Gen 2" to 34 to Gemma4E2bAotSoc.QUALCOMM_SM8550,
+            "Qualcomm SM8450 taro 8 Gen 1" to 34 to Gemma4E2bAotSoc.QUALCOMM_SM8450,
+            "Qualcomm QCS8275" to 34 to Gemma4E2bAotSoc.QUALCOMM_QCS8275,
+            "MediaTek MT6989 Dimensity 9300" to 34 to Gemma4E2bAotSoc.MEDIATEK_MT6989,
+            "Google Tensor G5 laguna" to 37 to Gemma4E2bAotSoc.GOOGLE_TENSOR_G5,
+            "Google Tensor G6 malibu" to 36 to Gemma4E2bAotSoc.GOOGLE_TENSOR_G6
+        )
+        for ((sigAndSdk, expected) in positiveCases) {
+            val (sig, sdk) = sigAndSdk
+            assertEquals("Expected $expected for '$sig' (sdk=$sdk)", expected, Gemma4E2bAotSoc.detect(sig, sdk))
+        }
+
+        // Negative guards: Tensor G5 < SDK 37, Gen 6 Snapdragon, SM8475 (8+ Gen 1), Exynos
+        assertNull(Gemma4E2bAotSoc.detect("Google Tensor G5 laguna", 36))
+        assertNull(Gemma4E2bAotSoc.detect("Qualcomm SM8950 Snapdragon 8 Elite Gen 6", 37))
+        assertNull(Gemma4E2bAotSoc.detect("Qualcomm SM8975 Snapdragon 8 Elite Extreme Gen 6", 37))
+        assertNull(Gemma4E2bAotSoc.detect("Qualcomm SM8475 Snapdragon 8+ Gen 1", 34))
+        assertNull(Gemma4E2bAotSoc.detect("Samsung S5E9965 Exynos 2600", 36))
+    }
+
+    @Test
+    fun `Gemma4E2bAotSoc and standard artifact use valid SHA-256 sizes and pinned HuggingFace commits`() {
+        val sha256Regex = Regex("^[0-9a-f]{64}$")
+        val pinnedUrlRegex = Regex("^https://huggingface\\.co/.+/resolve/[0-9a-f]{40}/.+\\.litertlm$")
+
+        for (soc in Gemma4E2bAotSoc.entries) {
+            assertTrue("Bad size for ${soc.name}", soc.modelSizeBytes > 2_000_000_000L)
+            assertTrue("Bad SHA-256 for ${soc.name}", sha256Regex.matches(soc.modelSha256))
+            assertTrue("Unpinned URL for ${soc.name}: ${soc.downloadUrl}", pinnedUrlRegex.matches(soc.downloadUrl))
+            assertTrue("Missing fileName match for ${soc.name}", soc.downloadUrl.endsWith("/${soc.fileName}"))
+            assertTrue(Gemma4E2bAotSoc.isPrecompiledAotFileName(soc.fileName))
+        }
+        assertFalse(Gemma4E2bAotSoc.isPrecompiledAotFileName(LlmModelChoice.GEMMA_4_E2B.modelFileName))
+
+        val std = ModelDownloadManager.GEMMA_4_E2B_STANDARD_ARTIFACT
+        assertTrue(std.sizeBytes > 2_000_000_000L)
+        assertTrue(sha256Regex.matches(std.sha256))
+        val stdUrl = std.downloadUrl
+        assertNotNull(stdUrl)
+        assertTrue(pinnedUrlRegex.matches(stdUrl!!))
+        assertTrue(stdUrl.endsWith("/gemma-4-E2B-it.litertlm"))
+    }
+
+    @Test
+    fun `Gemma4E2bVariant defaults, artifacts, and delete guards behave accurately`() {
+        assertEquals(Gemma4E2bVariant.NPU_AOT, Gemma4E2bVariant.defaultForDevice(Gemma4E2bAotSoc.QUALCOMM_SM8750))
+        assertEquals(Gemma4E2bVariant.STANDARD, Gemma4E2bVariant.defaultForDevice(null))
+        assertEquals(Gemma4E2bVariant.STANDARD, Gemma4E2bVariant.effectiveVariant(Gemma4E2bVariant.NPU_AOT, null))
+        assertEquals(Gemma4E2bVariant.NPU_AOT, Gemma4E2bVariant.effectiveVariant(Gemma4E2bVariant.NPU_AOT, Gemma4E2bAotSoc.QUALCOMM_SM8650))
+
+        val aotArtifacts = ModelDownloadManager.artifactsForGemma4E2b(Gemma4E2bVariant.NPU_AOT, Gemma4E2bAotSoc.QUALCOMM_SM8750)
+        assertEquals(listOf(Gemma4E2bAotSoc.QUALCOMM_SM8750.fileName), aotArtifacts.map { it.relativePath })
+
+        val stdArtifacts = ModelDownloadManager.artifactsForGemma4E2b(Gemma4E2bVariant.NPU_AOT, null)
+        assertEquals(listOf("gemma-4-E2B-it.litertlm"), stdArtifacts.map { it.relativePath })
+
+        val activeGemmaAot = ModelSettings(
+            gemmaEnabled = true,
+            selectedLlmModel = LlmModelChoice.GEMMA_4_E2B,
+            gemma4E2bVariant = Gemma4E2bVariant.NPU_AOT
+        )
+        assertFalse(activeGemmaAot.canDeleteGemma4Variant(Gemma4E2bVariant.NPU_AOT, Gemma4E2bAotSoc.QUALCOMM_SM8750))
+        assertTrue(activeGemmaAot.canDeleteGemma4Variant(Gemma4E2bVariant.STANDARD, Gemma4E2bAotSoc.QUALCOMM_SM8750))
+        assertFalse(activeGemmaAot.canDeleteGemma4Variant(Gemma4E2bVariant.STANDARD, null))
+
+        val disabledGemma = activeGemmaAot.copy(gemmaEnabled = false)
+        assertTrue(disabledGemma.canDeleteGemma4Variant(Gemma4E2bVariant.NPU_AOT, Gemma4E2bAotSoc.QUALCOMM_SM8750))
+    }
+
+    @Test
+    fun `GemmaTextProcessor resolves pre-compiled AOT bundle and forces NPU without FP16 activation override`() {
+        val tempDir = Files.createTempDirectory("gemma4_aot_resolve_test").toFile()
+        try {
+            val soc = Gemma4E2bAotSoc.QUALCOMM_SM8750
+            val stdFile = File(tempDir, "gemma-4-E2B-it.litertlm").apply { writeBytes(ByteArray(16)) }
+            val aotFile = File(tempDir, soc.fileName).apply { writeBytes(ByteArray(16)) }
+
+            assertEquals(
+                aotFile.absolutePath,
+                GemmaTextProcessor.resolveBestModelFile(
+                    modelDir = tempDir,
+                    llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                    wantNpu = true,
+                    gemma4Variant = Gemma4E2bVariant.NPU_AOT,
+                    gemma4AotSoc = soc
+                ).absolutePath
+            )
+            assertEquals(
+                stdFile.absolutePath,
+                GemmaTextProcessor.resolveBestModelFile(
+                    modelDir = tempDir,
+                    llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                    wantNpu = true,
+                    gemma4Variant = Gemma4E2bVariant.STANDARD,
+                    gemma4AotSoc = soc
+                ).absolutePath
+            )
+
+            assertNull(
+                GemmaTextProcessor.preferredActivationDataType(
+                    llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                    isCpuBackend = false,
+                    isNpuBackend = true
+                )
+            )
+            assertTrue(
+                GemmaTextProcessor.shouldAllowNpuBackend(
+                    llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                    accelerator = HardwareAccelerator.CPU,
+                    hasHardwareNpu = false,
+                    hasCustomNpuModelFile = false,
+                    isPrecompiledAotModelFile = true
+                )
+            )
+        } finally {
+            tempDir.deleteRecursively()
         }
     }
 }

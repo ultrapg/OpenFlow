@@ -20,6 +20,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
+import android.system.Os
 import android.text.InputType
 import android.util.Log
 import com.google.ai.edge.litertlm.ActivationDataType
@@ -44,6 +45,8 @@ import com.google.ai.edge.litertlm.ThinkingConfig
 import com.voicebubble.openflow.core.accessibility.TextInjectionAccessibilityService
 import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.settings.Cleanup1Tone
+import com.voicebubble.openflow.settings.Gemma4E2bAotSoc
+import com.voicebubble.openflow.settings.Gemma4E2bVariant
 import com.voicebubble.openflow.settings.GemmaPromptPreset
 import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.LlmModelChoice
@@ -212,7 +215,8 @@ class GemmaTextProcessor(
     private val modelDir: File,
     private val accelerator: HardwareAccelerator,
     private val memoryMode: GemmaMemoryMode = GemmaMemoryMode.HIGH_HEADROOM,
-    val llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B
+    val llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
+    private val gemma4Variant: Gemma4E2bVariant = Gemma4E2bVariant.defaultForDevice()
 ) : AutoCloseable {
 
     constructor(
@@ -220,13 +224,15 @@ class GemmaTextProcessor(
         modelDir: File,
         accelerator: HardwareAccelerator,
         lowMemoryPressure: Boolean,
-        llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B
+        llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
+        gemma4Variant: Gemma4E2bVariant = Gemma4E2bVariant.defaultForDevice()
     ) : this(
         context = context,
         modelDir = modelDir,
         accelerator = accelerator,
         memoryMode = if (lowMemoryPressure) GemmaMemoryMode.LOW_MEMORY else GemmaMemoryMode.HIGH_HEADROOM,
-        llmChoice = llmChoice
+        llmChoice = llmChoice,
+        gemma4Variant = gemma4Variant
     )
 
     companion object {
@@ -240,7 +246,7 @@ class GemmaTextProcessor(
         private const val DEFAULT_MAX_CONTEXT_TOKENS = 4_096
         private const val FALLBACK_MAX_CONTEXT_TOKENS = 2_048
         private const val LOW_MEM_MAX_CONTEXT_TOKENS = 1_536
-        private const val RUNTIME_CACHE_STAMP_VERSION = "litertlm_0.19.0_litert_2.3.2_v2"
+        private const val RUNTIME_CACHE_STAMP_VERSION = "litertlm_0.19.1_litert_2.4.2_qnn_2.52_v1"
         private const val RUNTIME_CACHE_STAMP_FILE = "_openflow_runtime_stamp.txt"
         private const val INFLIGHT_LOCK_PREFIX = "_openflow_init_inflight_"
         private const val CRASH_COUNT_PREFIX = "_openflow_init_crash_count_"
@@ -2498,8 +2504,10 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             accelerator: HardwareAccelerator,
             hasHardwareNpu: Boolean,
             hasCustomNpuModelFile: Boolean,
-            hasCompiledAotCache: Boolean = false
+            hasCompiledAotCache: Boolean = false,
+            isPrecompiledAotModelFile: Boolean = false
         ): Boolean {
+            if (isPrecompiledAotModelFile) return true
             val modelSupportsNpu = llmChoice.supportsNpuBackend || hasCustomNpuModelFile || hasCompiledAotCache
             if (!modelSupportsNpu) return false
             return accelerator == HardwareAccelerator.NPU ||
@@ -2523,9 +2531,10 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
          */
         internal fun preferredActivationDataType(
             llmChoice: LlmModelChoice,
-            isCpuBackend: Boolean
+            isCpuBackend: Boolean,
+            isNpuBackend: Boolean = false
         ): ActivationDataType? {
-            if (isCpuBackend) return null
+            if (isCpuBackend || isNpuBackend) return null
             return ActivationDataType.FLOAT16
         }
 
@@ -2706,18 +2715,41 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         }
 
         /**
-         * Resolves the best `.litertlm` model file in [modelDir] for [llmChoice], preferring an
-         * NPU-optimized or JIT-uncompiled `.litertlm` variant when [wantNpu] is true and present on disk,
-         * and falling back seamlessly to the standard [LlmModelChoice.modelFileName].
+         * Resolves the best `.litertlm` model file in [modelDir] for [llmChoice].
+         * For [LlmModelChoice.GEMMA_4_E2B], honors [gemma4Variant] so [Gemma4E2bVariant.NPU_AOT]
+         * prefers the SoC's pre-compiled NPU `.litertlm` while [Gemma4E2bVariant.STANDARD] prefers
+         * the universal `gemma-4-E2B-it.litertlm` bundle.
          */
         fun resolveBestModelFile(
             modelDir: File,
             llmChoice: LlmModelChoice,
-            wantNpu: Boolean = false
+            wantNpu: Boolean = false,
+            gemma4Variant: Gemma4E2bVariant = Gemma4E2bVariant.defaultForDevice(),
+            gemma4AotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
         ): File {
             val primary = File(modelDir, llmChoice.modelFileName)
             if (llmChoice.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) return primary
-            if (!wantNpu || !modelDir.isDirectory) return primary
+            if (!modelDir.isDirectory) return primary
+            if (llmChoice == LlmModelChoice.GEMMA_4_E2B) {
+                val aotFile = gemma4AotSoc?.fileName?.let { File(modelDir, it) }?.takeIf { it.isFile && it.length() > 0L }
+                if (gemma4Variant == Gemma4E2bVariant.NPU_AOT && aotFile != null) {
+                    return aotFile
+                }
+                if (gemma4Variant == Gemma4E2bVariant.STANDARD && gemma4AotSoc != null && primary.isFile && primary.length() > 0L) {
+                    return primary
+                }
+                if (wantNpu) {
+                    val stem = llmChoice.modelFileName.removeSuffix(".litertlm")
+                    val customCandidates = listOf(
+                        File(modelDir, "${stem}_npu.litertlm"),
+                        File(modelDir, "${stem}_NPU_Uncompiled.litertlm"),
+                        File(modelDir, "${llmChoice.id}_npu.litertlm")
+                    )
+                    customCandidates.firstOrNull { it.isFile && it.length() > 0L }?.let { return it }
+                }
+                return if (primary.isFile && primary.length() > 0L) primary else aotFile ?: primary
+            }
+            if (!wantNpu) return primary
             val stem = llmChoice.modelFileName.removeSuffix(".litertlm")
             val npuCandidates = listOf(
                 File(modelDir, "${stem}_npu.litertlm"),
@@ -2930,11 +2962,16 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
 
     private val appContext: Context = context.applicationContext
     private val engineLock = Any()
+    private val detectedGemma4AotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
     private val modelFile: File = resolveBestModelFile(
         modelDir = modelDir,
         llmChoice = llmChoice,
-        wantNpu = accelerator == HardwareAccelerator.NPU || accelerator == HardwareAccelerator.AUTO
+        wantNpu = accelerator == HardwareAccelerator.NPU || accelerator == HardwareAccelerator.AUTO,
+        gemma4Variant = gemma4Variant,
+        gemma4AotSoc = detectedGemma4AotSoc
     )
+    private val isPrecompiledAotModelFile: Boolean =
+        llmChoice == LlmModelChoice.GEMMA_4_E2B && Gemma4E2bAotSoc.isPrecompiledAotFileName(modelFile.name)
     private val optionalLoraFile: File? = resolveOptionalLoraFile(modelDir, llmChoice)
     private val cacheDirectory: File = File(appContext.cacheDir, "litert_llm_cache/${llmChoice.id}").apply { mkdirs() }
 
@@ -3139,7 +3176,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                     try {
                         val preferredActivationType = preferredActivationDataType(
                             llmChoice = llmChoice,
-                            isCpuBackend = isCpuCandidate
+                            isCpuBackend = isCpuCandidate,
+                            isNpuBackend = candidate.isNpu
                         )
                         val effectiveCacheDir = if (
                             candidate.backend is Backend.NPU &&
@@ -3149,6 +3187,25 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                             compiledAotDir.absolutePath
                         } else {
                             guardPlan.effectiveCacheDir
+                        }
+                        if (candidate.backend is Backend.NPU) {
+                            val npuDir = candidate.backend.nativeLibraryDir.takeIf { it.isNotBlank() }
+                            if (npuDir != null) {
+                                runCatching {
+                                    Os.setenv("LITERT_DISPATCH_LIBRARY_DIR", npuDir, true)
+                                    Os.setenv("LITERT_DISPATCH_LIB_PATH", npuDir, true)
+                                }
+                                if (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport) {
+                                    val baseDsp = profile.dspLibraryPath
+                                        ?: "/vendor/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp"
+                                    val dspPath = "$npuDir;$baseDsp"
+                                    runCatching {
+                                        Os.setenv("ADSP_LIBRARY_PATH", dspPath, true)
+                                        Os.setenv("CDSP_LIBRARY_PATH", dspPath, true)
+                                        Os.setenv("QNN_LIBRARY_PATH", npuDir, true)
+                                    }
+                                }
+                            }
                         }
                         val primaryConfig = EngineConfig(
                             modelPath = modelFile.absolutePath,
@@ -3264,31 +3321,44 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             accelerator = accelerator,
             hasHardwareNpu = profile.hasHardwareNpu,
             hasCustomNpuModelFile = hasCustomNpuModelFile,
-            hasCompiledAotCache = hasCompiledAotCache
+            hasCompiledAotCache = hasCompiledAotCache,
+            isPrecompiledAotModelFile = isPrecompiledAotModelFile
         )
 
-        val modelAllowsNpu = metadata.declaredTextBackends.isEmpty() || BackendType.NPU in metadata.declaredTextBackends
+        val modelAllowsNpu = isPrecompiledAotModelFile ||
+            metadata.declaredTextBackends.isEmpty() ||
+            BackendType.NPU in metadata.declaredTextBackends
         if (allowNpu && modelAllowsNpu) {
             val isolatedNpuDir = LiteRtNpuLibraryManager.resolveNpuDispatchDir(
                 context = appContext,
                 vendor = profile.vendor,
-                includeCompilerPlugin = true
+                includeCompilerPlugin = !isPrecompiledAotModelFile,
+                includePrepareLib = false
             )?.absolutePath ?: nativeLibDir
             if (profile.vendor == NpuVendor.GOOGLE_TENSOR) {
                 list.add(
                     BackendCandidate(
                         backend = Backend.GOOGLE_TENSOR(),
-                        label = "Google Tensor TPU (Artisan)",
+                        label = if (isPrecompiledAotModelFile) {
+                            "${detectedGemma4AotSoc?.chipDisplayName ?: "Google Tensor"} (TPU AoT)"
+                        } else {
+                            "Google Tensor TPU (Artisan)"
+                        },
                         isNpu = true,
                         enableMtp = false
                     )
                 )
             }
-            val npuTag = if (hasCompiledAotCache) "LiteRT NPU AoT" else "LiteRT NPU"
+            val npuLabel = when {
+                isPrecompiledAotModelFile ->
+                    "${detectedGemma4AotSoc?.chipDisplayName ?: profile.vendor.displayName} (NPU AoT)"
+                hasCompiledAotCache -> "${profile.vendor.displayName} (LiteRT NPU AoT)"
+                else -> "${profile.vendor.displayName} (LiteRT NPU)"
+            }
             list.add(
                 BackendCandidate(
                     backend = Backend.NPU(nativeLibraryDir = isolatedNpuDir),
-                    label = "${profile.vendor.displayName} ($npuTag)",
+                    label = npuLabel,
                     isNpu = true,
                     enableMtp = false
                 )
@@ -3330,8 +3400,9 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 )
                 val declaredBackends = runCatching { info.supportedBackends(Modality.TEXT).toSet() }.getOrDefault(emptySet())
                 val maxCtx = runCatching { info.maxContextTokens().takeIf { it > 0 } }.getOrNull()
+                    ?: if (isPrecompiledAotModelFile) DEFAULT_MAX_CONTEXT_TOKENS else null
                 val isDynamicCtx = runCatching { info.isDynamicContext() }
-                    .getOrDefault(llmChoice.hasDynamicKvCache)
+                    .getOrDefault(if (isPrecompiledAotModelFile) false else llmChoice.hasDynamicKvCache)
                 DetectedModelMetadata(
                     supportsMtp = supportsMtp,
                     supportsThinking = supportsThinking,
@@ -3345,8 +3416,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 supportsMtp = false,
                 supportsThinking = llmChoice.supportsThinking,
                 declaredTextBackends = emptySet(),
-                fileMaxContextTokens = null,
-                isDynamicContext = llmChoice.hasDynamicKvCache
+                fileMaxContextTokens = if (isPrecompiledAotModelFile) DEFAULT_MAX_CONTEXT_TOKENS else null,
+                isDynamicContext = if (isPrecompiledAotModelFile) false else llmChoice.hasDynamicKvCache
             )
         }
     }

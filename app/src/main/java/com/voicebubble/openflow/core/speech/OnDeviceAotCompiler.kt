@@ -36,6 +36,8 @@ import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.ExynosAotSoc
+import com.voicebubble.openflow.settings.Gemma4E2bAotSoc
+import com.voicebubble.openflow.settings.Gemma4E2bVariant
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmRuntimeBackend
 import com.voicebubble.openflow.settings.ModelSettings
@@ -119,7 +121,8 @@ sealed class AotCompileTarget(
 
     class LocalLlmLiteRtLm(
         val llmChoice: LlmModelChoice,
-        val modelFile: File
+        val modelFile: File,
+        val precompiledSocLabel: String? = null
     ) : AotCompileTarget(
         targetKey = "llm_${llmChoice.id}",
         displayName = llmChoice.title
@@ -555,10 +558,35 @@ object OnDeviceAotCompiler {
         }
     }
 
-    fun resolveLocalAiTarget(context: Context, llmChoice: LlmModelChoice): AotCompileTarget? {
+    fun resolveLocalAiTarget(
+        context: Context,
+        llmChoice: LlmModelChoice,
+        settings: ModelSettings = ModelSettings.load(context)
+    ): AotCompileTarget? {
         if (llmChoice.runtimeBackend != LlmRuntimeBackend.LITERT_LM) return null
         val appContext = context.applicationContext
         val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, llmChoice.desertAntModel)
+        if (llmChoice == LlmModelChoice.GEMMA_4_E2B) {
+            val aotSoc = Gemma4E2bAotSoc.detectCurrentDevice()
+            if (settings.effectiveGemma4Variant(aotSoc) == Gemma4E2bVariant.NPU_AOT && aotSoc != null) {
+                val aotFile = File(modelDir, aotSoc.fileName)
+                return if (aotFile.isFile && aotFile.length() > 0L) {
+                    AotCompileTarget.LocalLlmLiteRtLm(
+                        llmChoice = llmChoice,
+                        modelFile = aotFile,
+                        precompiledSocLabel = aotSoc.chipDisplayName
+                    )
+                } else {
+                    null
+                }
+            }
+            // Universal CPU/GPU gemma-4-E2B-it.litertlm cannot be compiled to NPU AoT on-device;
+            // only expose an AoT target if a custom side-loaded *_npu.litertlm bundle exists.
+            val customNpuVariant = File(modelDir, llmChoice.modelFileName.replace(".litertlm", "_npu.litertlm"))
+            if (!customNpuVariant.isFile) {
+                return null
+            }
+        }
         val npuVariant = File(modelDir, llmChoice.modelFileName.replace(".litertlm", "_npu.litertlm"))
         val profile = NpuHardwareManager.detectHardwareProfile()
         val hasPlugin = profile.hasHardwareNpu &&
@@ -624,6 +652,19 @@ object OnDeviceAotCompiler {
                 state = AotCompileState.PRECOMPILED_AOT,
                 artifactKind = AotArtifactKind.PRECOMPILED_NPU_AOT,
                 cacheBytes = target.sourceFile.length(),
+                backendLabel = target.precompiledSocLabel,
+                compileDurationMs = 0L
+            )
+        }
+
+        if (target is AotCompileTarget.LocalLlmLiteRtLm &&
+            target.precompiledSocLabel != null &&
+            target.modelFile.isFile
+        ) {
+            return AotCompiledInfo(
+                state = AotCompileState.PRECOMPILED_AOT,
+                artifactKind = AotArtifactKind.PRECOMPILED_NPU_AOT,
+                cacheBytes = target.modelFile.length(),
                 backendLabel = target.precompiledSocLabel,
                 compileDurationMs = 0L
             )
@@ -967,6 +1008,15 @@ object OnDeviceAotCompiler {
         if (!target.modelFile.isFile || target.modelFile.length() <= 0L) {
             val msg = "Download ${target.llmChoice.title} first before compiling."
             return AotCompiledInfo(AotCompileState.FAILED, null, 0L, null, 0L, errorMessage = msg)
+        }
+        if (target.precompiledSocLabel != null) {
+            return AotCompiledInfo(
+                state = AotCompileState.PRECOMPILED_AOT,
+                artifactKind = AotArtifactKind.PRECOMPILED_NPU_AOT,
+                cacheBytes = target.modelFile.length(),
+                backendLabel = target.precompiledSocLabel,
+                compileDurationMs = 0L
+            )
         }
         val srcFp = sourceFingerprintForFile(target.modelFile)
         if (inspectLiteRtLmNpuSupport(target.modelFile) == false) {

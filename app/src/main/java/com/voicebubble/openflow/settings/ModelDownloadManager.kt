@@ -108,7 +108,9 @@ data class DownloadSessionState(
     val activeFluidSpeechVariant: FluidSpeechProVariant? = null,
     val pendingFluidSpeechVariant: FluidSpeechProVariant? = null,
     val activeWhisperVariants: Map<WhisperModelFamily, WhisperVariant> = emptyMap(),
-    val pendingWhisperVariants: Map<WhisperModelFamily, WhisperVariant> = emptyMap()
+    val pendingWhisperVariants: Map<WhisperModelFamily, WhisperVariant> = emptyMap(),
+    val activeGemma4Variant: Gemma4E2bVariant? = null,
+    val pendingGemma4Variant: Gemma4E2bVariant? = null
 ) {
     val modelProgress: Float
         get() = if (modelTotalBytes > 0L) {
@@ -864,6 +866,13 @@ object ModelDownloadManager {
         }
     }
 
+    val GEMMA_4_E2B_STANDARD_ARTIFACT = ModelFileArtifact(
+        relativePath = "gemma-4-E2B-it.litertlm",
+        sizeBytes = 2_588_147_712L,
+        sha256 = "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
+        downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/2d74ac41a33d7da82f39f7d5720a04c68514a103/gemma-4-E2B-it.litertlm"
+    )
+
     val MODEL_SPECS: Map<DesertAntModel, Pair<String, List<ModelFileArtifact>>> = mapOf(
         DesertAntModel.EAR to (
             "v0.2.0" to listOf(
@@ -976,14 +985,7 @@ object ModelDownloadManager {
             )
             ),
         DesertAntModel.GEMMA_4_E2B to (
-            "v1.0.0" to listOf(
-                ModelFileArtifact(
-                    relativePath = "gemma-4-E2B-it.litertlm",
-                    sizeBytes = 2_588_147_712L,
-                    sha256 = "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
-                    downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm"
-                )
-            )
+            "v1.0.0" to listOf(GEMMA_4_E2B_STANDARD_ARTIFACT)
             ),
         DesertAntModel.NEMOTRON_3_5_INT8 to (
             "v1.0.0" to artifactsForNemotron(NemotronChunkSize.MS_560)
@@ -1034,6 +1036,22 @@ object ModelDownloadManager {
         return resolveArtifacts(context, model)?.second?.sumOf { it.sizeBytes } ?: model.expectedBytes
     }
 
+    fun artifactsForGemma4E2b(
+        variant: Gemma4E2bVariant,
+        aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
+    ): List<ModelFileArtifact> {
+        return if (variant == Gemma4E2bVariant.NPU_AOT && aotSoc != null) {
+            listOf(aotSoc.toArtifact())
+        } else {
+            listOf(GEMMA_4_E2B_STANDARD_ARTIFACT)
+        }
+    }
+
+    fun gemma4E2bTotalBytes(
+        variant: Gemma4E2bVariant,
+        aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
+    ): Long = artifactsForGemma4E2b(variant, aotSoc).sumOf { it.sizeBytes }
+
     private fun resolveArtifacts(
         context: Context,
         model: DesertAntModel,
@@ -1042,7 +1060,8 @@ object ModelDownloadManager {
         cohereVariantOverride: CohereTranscribeVariant? = null,
         parakeetV3VariantOverride: ParakeetV3Variant? = null,
         fluidSpeechVariantOverride: FluidSpeechProVariant? = null,
-        whisperVariantOverride: WhisperVariant? = null
+        whisperVariantOverride: WhisperVariant? = null,
+        gemma4VariantOverride: Gemma4E2bVariant? = null
     ): Pair<String, List<ModelFileArtifact>>? {
         if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
             val chunkSize = nemotronChunkOverride
@@ -1073,6 +1092,12 @@ object ModelDownloadManager {
                 ?: synchronized(queueLock) { targetFluidSpeechVariant }
                 ?: ModelSettings.load(context).fluidSpeechProVariant
             return DesertAntModelStorage.modelRevision(model) to artifactsForFluidSpeechPro(variant)
+        }
+        if (model == DesertAntModel.GEMMA_4_E2B) {
+            val variant = gemma4VariantOverride
+                ?: synchronized(queueLock) { targetGemma4Variant }
+                ?: ModelSettings.load(context).effectiveGemma4Variant()
+            return DesertAntModelStorage.modelRevision(model) to artifactsForGemma4E2b(variant)
         }
         WhisperModelFamily.fromDesertAntModel(model)?.let { family ->
             val variant = whisperVariantOverride
@@ -1109,6 +1134,11 @@ object ModelDownloadManager {
                 val variant = synchronized(queueLock) { targetFluidSpeechVariant }
                     ?: ModelSettings.load(context).fluidSpeechProVariant
                 DesertAntModelStorage.isFluidSpeechProVariantVerified(context, variant)
+            }
+            DesertAntModel.GEMMA_4_E2B -> {
+                val variant = synchronized(queueLock) { targetGemma4Variant }
+                    ?: ModelSettings.load(context).effectiveGemma4Variant()
+                DesertAntModelStorage.isGemma4VariantVerified(context, variant)
             }
             else -> {
                 val family = WhisperModelFamily.fromDesertAntModel(model)
@@ -1149,6 +1179,11 @@ object ModelDownloadManager {
                 val variant = synchronized(queueLock) { targetFluidSpeechVariant }
                     ?: ModelSettings.load(context).fluidSpeechProVariant
                 DesertAntModelStorage.isFluidSpeechProVariantDownloaded(context, variant)
+            }
+            DesertAntModel.GEMMA_4_E2B -> {
+                val variant = synchronized(queueLock) { targetGemma4Variant }
+                    ?: ModelSettings.load(context).effectiveGemma4Variant()
+                DesertAntModelStorage.isGemma4VariantDownloaded(context, variant)
             }
             else -> {
                 val family = WhisperModelFamily.fromDesertAntModel(model)
@@ -1198,6 +1233,7 @@ object ModelDownloadManager {
     private var targetCohereVariant: CohereTranscribeVariant? = null
     private var targetParakeetV3Variant: ParakeetV3Variant? = null
     private var targetFluidSpeechVariant: FluidSpeechProVariant? = null
+    private var targetGemma4Variant: Gemma4E2bVariant? = null
     private val targetWhisperVariants = mutableMapOf<WhisperModelFamily, WhisperVariant>()
     @Volatile
     private var replacingSubvariantJob: Boolean = false
@@ -1215,6 +1251,7 @@ object ModelDownloadManager {
                 DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> targetCohereVariant = null
                 DesertAntModel.PARAKEET_V3 -> targetParakeetV3Variant = null
                 DesertAntModel.FLUID_SPEECH_PRO -> targetFluidSpeechVariant = null
+                DesertAntModel.GEMMA_4_E2B -> targetGemma4Variant = null
                 else -> WhisperModelFamily.fromDesertAntModel(model)?.let { targetWhisperVariants.remove(it) }
             }
             pendingAutoEnable.toSet()
@@ -1228,6 +1265,7 @@ object ModelDownloadManager {
                 pendingCohereVariant = if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) null else pendingCohereVariant,
                 pendingParakeetV3Variant = if (model == DesertAntModel.PARAKEET_V3) null else pendingParakeetV3Variant,
                 pendingFluidSpeechVariant = if (model == DesertAntModel.FLUID_SPEECH_PRO) null else pendingFluidSpeechVariant,
+                pendingGemma4Variant = if (model == DesertAntModel.GEMMA_4_E2B) null else pendingGemma4Variant,
                 pendingWhisperVariants = if (whisperFamily != null) pendingWhisperVariants - whisperFamily else pendingWhisperVariants
             )
         }
@@ -1270,10 +1308,14 @@ object ModelDownloadManager {
     fun cancelAllLlmAutoEnables(keepModel: DesertAntModel? = null) {
         val snapshotPending = synchronized(queueLock) {
             pendingAutoEnable.removeAll { it.isLlmModel && it != keepModel }
+            if (keepModel != DesertAntModel.GEMMA_4_E2B) targetGemma4Variant = null
             pendingAutoEnable.toSet()
         }
         updateState {
-            copy(pendingAutoEnableModels = snapshotPending)
+            copy(
+                pendingAutoEnableModels = snapshotPending,
+                pendingGemma4Variant = if (keepModel == DesertAntModel.GEMMA_4_E2B) pendingGemma4Variant else null
+            )
         }
     }
 
@@ -1310,6 +1352,11 @@ object ModelDownloadManager {
         }
         val fluidVariant = if (model == DesertAntModel.FLUID_SPEECH_PRO) {
             synchronized(queueLock) { targetFluidSpeechVariant }
+        } else {
+            null
+        }
+        val gemma4Variant = if (model == DesertAntModel.GEMMA_4_E2B) {
+            synchronized(queueLock) { targetGemma4Variant }
         } else {
             null
         }
@@ -1363,7 +1410,12 @@ object ModelDownloadManager {
                     current.copy(
                         gemmaEnabled = true,
                         selectedLlmModel = llmChoice,
-                        gemmaDisableThinking = nextDisableThinking
+                        gemmaDisableThinking = nextDisableThinking,
+                        gemma4E2bVariant = if (llmChoice == LlmModelChoice.GEMMA_4_E2B) {
+                            gemma4Variant ?: current.gemma4E2bVariant
+                        } else {
+                            current.gemma4E2bVariant
+                        }
                     )
                 }
                 else -> current
@@ -1379,6 +1431,7 @@ object ModelDownloadManager {
                 DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> targetCohereVariant = null
                 DesertAntModel.PARAKEET_V3 -> targetParakeetV3Variant = null
                 DesertAntModel.FLUID_SPEECH_PRO -> targetFluidSpeechVariant = null
+                DesertAntModel.GEMMA_4_E2B -> targetGemma4Variant = null
                 else -> whisperFamily?.let { targetWhisperVariants.remove(it) }
             }
             Triple(
@@ -1396,6 +1449,9 @@ object ModelDownloadManager {
         val remainingFluidVariant = synchronized(queueLock) {
             if (DesertAntModel.FLUID_SPEECH_PRO in pendingAutoEnable) targetFluidSpeechVariant else null
         }
+        val remainingGemma4Variant = synchronized(queueLock) {
+            if (DesertAntModel.GEMMA_4_E2B in pendingAutoEnable) targetGemma4Variant else null
+        }
         val remainingWhisperVariants = synchronized(queueLock) {
             targetWhisperVariants.filterKeys { it.desertAntModel in pendingAutoEnable }
         }
@@ -1407,6 +1463,7 @@ object ModelDownloadManager {
                 pendingCohereVariant = remainingCohereVariant,
                 pendingParakeetV3Variant = remainingParakeetV3Variant,
                 pendingFluidSpeechVariant = remainingFluidVariant,
+                pendingGemma4Variant = remainingGemma4Variant,
                 pendingWhisperVariants = remainingWhisperVariants
             )
         }
@@ -1514,6 +1571,41 @@ object ModelDownloadManager {
             onAllCompleted = onAllCompleted,
             replacedJob = jobToCancel,
             forcedCohereVariant = variant
+        )
+    }
+
+    /**
+     * Starts or resumes downloading a specific runtime [variant] of Gemma 4 E2B (`NPU AoT` or `GPU / CPU`).
+     */
+    @Synchronized
+    fun startGemma4VariantQueue(
+        context: Context,
+        variant: Gemma4E2bVariant,
+        autoEnableOnComplete: Boolean = true,
+        onAllCompleted: (() -> Unit)? = null
+    ) {
+        val effective = Gemma4E2bVariant.effectiveVariant(variant)
+        val previousVariant = synchronized(queueLock) { targetGemma4Variant }
+        val isSwitchingActiveVariant = (_sessionState.value.isRunning || _sessionState.value.isPaused) &&
+            _sessionState.value.activeModel == DesertAntModel.GEMMA_4_E2B &&
+            previousVariant != null &&
+            previousVariant != effective
+        var jobToCancel: Job? = null
+        if (isSwitchingActiveVariant) {
+            replacingSubvariantJob = true
+            jobToCancel = activeJob
+            activeJob = null
+        }
+        synchronized(queueLock) {
+            targetGemma4Variant = effective
+        }
+        startQueueInternal(
+            context = context,
+            models = listOf(DesertAntModel.GEMMA_4_E2B),
+            autoEnableOnComplete = autoEnableOnComplete,
+            onAllCompleted = onAllCompleted,
+            replacedJob = jobToCancel,
+            forcedGemma4Variant = effective
         )
     }
 
@@ -1655,7 +1747,8 @@ object ModelDownloadManager {
         forcedParakeetV3Variant: ParakeetV3Variant? = null,
         forcedFluidSpeechVariant: FluidSpeechProVariant? = null,
         forcedWhisperFamily: WhisperModelFamily? = null,
-        forcedWhisperVariant: WhisperVariant? = null
+        forcedWhisperVariant: WhisperVariant? = null,
+        forcedGemma4Variant: Gemma4E2bVariant? = null
     ) {
         val appContext = context.applicationContext
         val requested = models.distinct()
@@ -1687,6 +1780,11 @@ object ModelDownloadManager {
                 targetFluidSpeechVariant = forcedFluidSpeechVariant
             } else if (DesertAntModel.FLUID_SPEECH_PRO in requested && targetFluidSpeechVariant == null) {
                 targetFluidSpeechVariant = loadedSettings.fluidSpeechProVariant
+            }
+            if (forcedGemma4Variant != null) {
+                targetGemma4Variant = forcedGemma4Variant
+            } else if (DesertAntModel.GEMMA_4_E2B in requested && targetGemma4Variant == null) {
+                targetGemma4Variant = loadedSettings.effectiveGemma4Variant()
             }
             if (forcedWhisperFamily != null && forcedWhisperVariant != null) {
                 targetWhisperVariants[forcedWhisperFamily] = forcedWhisperVariant
@@ -1733,6 +1831,7 @@ object ModelDownloadManager {
                 val activeCohereSnap = targetCohereVariant
                 val activeParakeetV3Snap = targetParakeetV3Variant
                 val activeFluidSnap = targetFluidSpeechVariant
+                val activeGemma4Snap = targetGemma4Variant
                 val activeWhisperSnap = targetWhisperVariants.toMap()
                 updateState {
                     copy(
@@ -1751,6 +1850,8 @@ object ModelDownloadManager {
                         pendingParakeetV3Variant = if (DesertAntModel.PARAKEET_V3 in snapshotPending) activeParakeetV3Snap else pendingParakeetV3Variant,
                         activeFluidSpeechVariant = if (DesertAntModel.FLUID_SPEECH_PRO in snapshotQueue) activeFluidSnap else activeFluidSpeechVariant,
                         pendingFluidSpeechVariant = if (DesertAntModel.FLUID_SPEECH_PRO in snapshotPending) activeFluidSnap else pendingFluidSpeechVariant,
+                        activeGemma4Variant = if (DesertAntModel.GEMMA_4_E2B in snapshotQueue) activeGemma4Snap else activeGemma4Variant,
+                        pendingGemma4Variant = if (DesertAntModel.GEMMA_4_E2B in snapshotPending) activeGemma4Snap else pendingGemma4Variant,
                         activeWhisperVariants = activeWhisperSnap.filterKeys { it.desertAntModel in snapshotQueue },
                         pendingWhisperVariants = activeWhisperSnap.filterKeys { it.desertAntModel in snapshotPending }
                     )
@@ -1773,6 +1874,7 @@ object ModelDownloadManager {
         val activeCohereSnapshot = synchronized(queueLock) { targetCohereVariant }
         val activeParakeetV3Snapshot = synchronized(queueLock) { targetParakeetV3Variant }
         val activeFluidSnapshot = synchronized(queueLock) { targetFluidSpeechVariant }
+        val activeGemma4Snapshot = synchronized(queueLock) { targetGemma4Variant }
         val activeWhisperSnapshot = synchronized(queueLock) { targetWhisperVariants.toMap() }
         val initialStatuses = initialQueueSnapshot.associateWith { model ->
             if (isModelVerifiedForQueue(appContext, model)) {
@@ -1806,6 +1908,8 @@ object ModelDownloadManager {
             pendingParakeetV3Variant = activeParakeetV3Snapshot.takeIf { DesertAntModel.PARAKEET_V3 in initialPendingSnapshot },
             activeFluidSpeechVariant = activeFluidSnapshot.takeIf { DesertAntModel.FLUID_SPEECH_PRO in initialQueueSnapshot },
             pendingFluidSpeechVariant = activeFluidSnapshot.takeIf { DesertAntModel.FLUID_SPEECH_PRO in initialPendingSnapshot },
+            activeGemma4Variant = activeGemma4Snapshot.takeIf { DesertAntModel.GEMMA_4_E2B in initialQueueSnapshot },
+            pendingGemma4Variant = activeGemma4Snapshot.takeIf { DesertAntModel.GEMMA_4_E2B in initialPendingSnapshot },
             activeWhisperVariants = activeWhisperSnapshot.filterKeys { it.desertAntModel in initialQueueSnapshot },
             pendingWhisperVariants = activeWhisperSnapshot.filterKeys { it.desertAntModel in initialPendingSnapshot }
         )
@@ -1898,6 +2002,7 @@ object ModelDownloadManager {
                     targetCohereVariant = null
                     targetParakeetV3Variant = null
                     targetFluidSpeechVariant = null
+                    targetGemma4Variant = null
                     targetWhisperVariants.clear()
                 }
                 updateState {
@@ -1921,6 +2026,8 @@ object ModelDownloadManager {
                         pendingParakeetV3Variant = null,
                         activeFluidSpeechVariant = null,
                         pendingFluidSpeechVariant = null,
+                        activeGemma4Variant = null,
+                        pendingGemma4Variant = null,
                         activeWhisperVariants = emptyMap(),
                         pendingWhisperVariants = emptyMap()
                     )
@@ -1967,6 +2074,8 @@ object ModelDownloadManager {
                             pendingParakeetV3Variant = null,
                             activeFluidSpeechVariant = null,
                             pendingFluidSpeechVariant = null,
+                            activeGemma4Variant = null,
+                            pendingGemma4Variant = null,
                             activeWhisperVariants = emptyMap(),
                             pendingWhisperVariants = emptyMap()
                         )
@@ -2041,6 +2150,7 @@ object ModelDownloadManager {
                 DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> targetCohereVariant = null
                 DesertAntModel.PARAKEET_V3 -> targetParakeetV3Variant = null
                 DesertAntModel.FLUID_SPEECH_PRO -> targetFluidSpeechVariant = null
+                DesertAntModel.GEMMA_4_E2B -> targetGemma4Variant = null
                 else -> whisperFamily?.let { targetWhisperVariants.remove(it) }
             }
             pendingAutoEnable.toSet() to activeQueue.size
@@ -2072,6 +2182,8 @@ object ModelDownloadManager {
                 pendingParakeetV3Variant = if (model == DesertAntModel.PARAKEET_V3) null else pendingParakeetV3Variant,
                 activeFluidSpeechVariant = if (model == DesertAntModel.FLUID_SPEECH_PRO) null else activeFluidSpeechVariant,
                 pendingFluidSpeechVariant = if (model == DesertAntModel.FLUID_SPEECH_PRO) null else pendingFluidSpeechVariant,
+                activeGemma4Variant = if (model == DesertAntModel.GEMMA_4_E2B) null else activeGemma4Variant,
+                pendingGemma4Variant = if (model == DesertAntModel.GEMMA_4_E2B) null else pendingGemma4Variant,
                 activeWhisperVariants = if (whisperFamily != null) activeWhisperVariants - whisperFamily else activeWhisperVariants,
                 pendingWhisperVariants = if (whisperFamily != null) pendingWhisperVariants - whisperFamily else pendingWhisperVariants,
                 modelStatuses = cleanedStatuses

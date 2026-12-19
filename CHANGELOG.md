@@ -2,6 +2,19 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.51.0] - 2026-12-19
+
+### Added
+- **Pre-Compiled NPU AOT Support for Gemma 4 E2B (~1.8–3.4s Cold Load on Flagship Snapdragon SoCs):**
+  - Added `Gemma4E2bAotSoc` covering 9 verified pre-compiled `.litertlm` NPU/TPU bundles pinned to immutable Hugging Face commits with SHA-256 verification: **Snapdragon 8 Elite Gen 5 (`SM8850`)**, **Snapdragon 8 Elite (`SM8750`)**, **Snapdragon 8 Gen 3 (`SM8650`)**, **Snapdragon 8 Gen 2 (`SM8550`)**, **Snapdragon 8 Gen 1 (`SM8450`)**, **Qualcomm `QCS8275`**, **MediaTek Dimensity 9300 (`MT6989`)**, **Google Tensor G5** (SDK 37+), and **Google Tensor G6** — with explicit exclusion guards preventing `SM8950`/`SM8975` ("8 Elite Gen 6") and `SM8475` ("8+ Gen 1") misclassification.
+  - Added `Gemma4E2bVariant` (`NPU_AOT` | `STANDARD`), persistent preference `gemma4_e2b_variant` with non-breaking upgrade migration (keeping existing `STANDARD` users on their already-downloaded universal file until they switch), `DesertAntModelStorage` per-variant helpers, and `ModelDownloadManager.startGemma4VariantQueue`.
+  - Updated `GemmaTextProcessor` to select the SoC's pre-compiled AOT bundle when `NPU_AOT` is active, force `activationDataType = null` on NPU/Tensor backends, pass `includeCompilerPlugin = false` (skipping the 90 MB `libQnnHtpPrepare.so` compiler plugin for fast loads), configure `LITERT_DISPATCH_LIBRARY_DIR` / `ADSP_LIBRARY_PATH` / `CDSP_LIBRARY_PATH` / `QNN_LIBRARY_PATH` before `Engine.initialize()`, and default pre-compiled AOT bundles to static `4,096`-token KV context.
+  - Added **`NPU AoT` | `GPU / CPU`** variant selector, accurate MB/GB size labels, per-variant Storage cleanup, and green `On-Device AoT [Pre-compiled AoT]` status badge in Settings (`SpeechRecognitionSettingsSection`, `OnDeviceAotCompiler`, `SmartPipeline`).
+  - Added 4 unit tests in `ExynosAndAotCompilerTest` verifying SoC detection + negative guards, SHA-256/pinned-URL integrity, variant defaults/delete guards, and `GemmaTextProcessor` AOT routing.
+
+### Fixed
+- **Pinned Universal `gemma-4-E2B-it.litertlm` Download URL:** Pinned `GEMMA_4_E2B_STANDARD_ARTIFACT` to verified commit `2d74ac41a33d7da82f39f7d5720a04c68514a103` so downloads match the stored SHA-256 after upstream `litert-community` replaced `main`.
+
 ## [2.50.0] - 2026-12-14
 
 ### Fixed & Changed

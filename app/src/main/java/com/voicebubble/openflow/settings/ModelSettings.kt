@@ -477,6 +477,209 @@ enum class ExynosAotSoc(
 }
 
 /**
+ * Pre-compiled NPU AOT `.litertlm` targets for **Gemma 4 E2B IT** (`google/gemma-4-E2B-it`).
+ * Using LiteRT-LM 0.19.1 + LiteRT 2.4.2 + QAIRT 2.52.0 cuts cold NPU initialization down to
+ * roughly 1.8–3.4 seconds on flagship Snapdragon SoCs without running on-device graph compilation.
+ */
+enum class Gemma4E2bAotSoc(
+    val socTag: String,
+    val chipDisplayName: String,
+    val fileName: String,
+    val modelSizeBytes: Long,
+    val modelSha256: String,
+    val downloadUrl: String,
+    val loadSpeedNote: String
+) {
+    QUALCOMM_SM8850(
+        socTag = "Qualcomm_SM8850",
+        chipDisplayName = "Snapdragon 8 Elite Gen 5",
+        fileName = "gemma-4-E2B-it-v3_Qualcomm_SM8850.litertlm",
+        modelSizeBytes = 2_313_922_784L,
+        modelSha256 = "9783b13b076517bfd4d199df97464ed07bc87d2b5d2cdddfebef5a6b7c8ef0f3",
+        downloadUrl = "https://huggingface.co/Fertroll10/gemma-4-E2B-it-litert-lm-npu/resolve/399afd4768f4148aa92afab489abc80ac879b780/gemma-4-E2B-it-v3_Qualcomm_SM8850.litertlm",
+        loadSpeedNote = "~2s NPU load"
+    ),
+    QUALCOMM_SM8750(
+        socTag = "Qualcomm_SM8750",
+        chipDisplayName = "Snapdragon 8 Elite",
+        fileName = "gemma-4-E2B-it-v3_Qualcomm_SM8750.litertlm",
+        modelSizeBytes = 2_310_744_288L,
+        modelSha256 = "94a9b4ba784548666d61fd5122e0843376374110963f410348d6e947ddf56a6d",
+        downloadUrl = "https://huggingface.co/Fertroll10/gemma-4-E2B-it-litert-lm-npu/resolve/399afd4768f4148aa92afab489abc80ac879b780/gemma-4-E2B-it-v3_Qualcomm_SM8750.litertlm",
+        loadSpeedNote = "~2s NPU load"
+    ),
+    QUALCOMM_SM8650(
+        socTag = "Qualcomm_SM8650",
+        chipDisplayName = "Snapdragon 8 Gen 3",
+        fileName = "gemma-4-E2B-it-v3_Qualcomm_SM8650.litertlm",
+        modelSizeBytes = 2_311_186_656L,
+        modelSha256 = "5ef17192d43cb6b084c931da56f1fa3eccf92c91b1ab7772ca08b7d0f211bc0c",
+        downloadUrl = "https://huggingface.co/Fertroll10/gemma-4-E2B-it-litert-lm-npu/resolve/399afd4768f4148aa92afab489abc80ac879b780/gemma-4-E2B-it-v3_Qualcomm_SM8650.litertlm",
+        loadSpeedNote = "~1.8s NPU load"
+    ),
+    QUALCOMM_SM8550(
+        socTag = "Qualcomm_SM8550",
+        chipDisplayName = "Snapdragon 8 Gen 2",
+        fileName = "gemma-4-E2B-it-v3_Qualcomm_SM8550.litertlm",
+        modelSizeBytes = 3_160_664_288L,
+        modelSha256 = "ff365e873a91700875746589ddf324bb546c293c7e3a4743754e4f74ddf2c932",
+        downloadUrl = "https://huggingface.co/Fertroll10/gemma-4-E2B-it-litert-lm-npu/resolve/399afd4768f4148aa92afab489abc80ac879b780/gemma-4-E2B-it-v3_Qualcomm_SM8550.litertlm",
+        loadSpeedNote = "~3s NPU load"
+    ),
+    QUALCOMM_SM8450(
+        socTag = "Qualcomm_SM8450",
+        chipDisplayName = "Snapdragon 8 Gen 1",
+        fileName = "gemma4-e2b-qat_sm8450.litertlm",
+        modelSizeBytes = 2_968_435_216L,
+        modelSha256 = "0947bf296e110f905037c7192d0c03ffa4fbf7bf7c26eb8f9e4a828ac9a43413",
+        downloadUrl = "https://huggingface.co/assassinshadow/Gemma-4-E2B-it-text-SM8450-LiteRT-LM-NPU/resolve/5626bbc7e15325b2ec5938ecf4a54e49c3f84424/gemma4-e2b-qat_sm8450.litertlm",
+        loadSpeedNote = "~3s NPU load"
+    ),
+    QUALCOMM_QCS8275(
+        socTag = "Qualcomm_QCS8275",
+        chipDisplayName = "Qualcomm QCS8275",
+        fileName = "gemma-4-E2B-it_Qualcomm_QCS8275.litertlm",
+        modelSizeBytes = 2_722_352_245L,
+        modelSha256 = "794339191f0e1dc8353b7f84fb205af5e62870ed5647a315eddbf7a9a9c90f06",
+        downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it_Qualcomm_QCS8275.litertlm",
+        loadSpeedNote = "NPU AoT"
+    ),
+    MEDIATEK_MT6989(
+        socTag = "MediaTek_MT6989",
+        chipDisplayName = "Dimensity 9300",
+        fileName = "gemma-4-E2B-it-v3_MediaTek_MT6989.litertlm",
+        modelSizeBytes = 2_972_690_656L,
+        modelSha256 = "ccc431929718304fa4a4409ecc7239831b9c489b3da4d3b0a30f1eee79538d5c",
+        downloadUrl = "https://huggingface.co/Fertroll10/gemma-4-E2B-it-litert-lm-npu/resolve/399afd4768f4148aa92afab489abc80ac879b780/gemma-4-E2B-it-v3_MediaTek_MT6989.litertlm",
+        loadSpeedNote = "~7s NPU load"
+    ),
+    GOOGLE_TENSOR_G5(
+        socTag = "Google_Tensor_G5",
+        chipDisplayName = "Google Tensor G5",
+        fileName = "gemma-4-E2B-it_Google_Tensor_G5.litertlm",
+        modelSizeBytes = 3_206_299_658L,
+        modelSha256 = "72d056066f34362adcecf6b76995de67ad899f6f33dfe9079593c1acd2984191",
+        downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it_Google_Tensor_G5.litertlm",
+        loadSpeedNote = "Tensor TPU AoT"
+    ),
+    GOOGLE_TENSOR_G6(
+        socTag = "Google_Tensor_G6",
+        chipDisplayName = "Google Tensor G6",
+        fileName = "gemma-4-E2B-it_Google_Tensor_G6.litertlm",
+        modelSizeBytes = 3_453_960_202L,
+        modelSha256 = "d6cbe8d625f4965a8c32565f65ae774d19598d0d967a4c2101a7e04988daaf58",
+        downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it_Google_Tensor_G6.litertlm",
+        loadSpeedNote = "Tensor TPU AoT"
+    );
+
+    val sizeMb: Int
+        get() = ((modelSizeBytes + 524_288L) / 1_048_576L).toInt()
+
+    val sizeGbLabel: String
+        get() = String.format(Locale.US, "%.2f GB", modelSizeBytes.toDouble() / (1024.0 * 1024.0 * 1024.0))
+
+    fun toArtifact(): ModelFileArtifact = ModelFileArtifact(
+        relativePath = fileName,
+        sizeBytes = modelSizeBytes,
+        sha256 = modelSha256,
+        downloadUrl = downloadUrl
+    )
+
+    companion object {
+        fun detect(socSignature: String, sdkInt: Int): Gemma4E2bAotSoc? {
+            val norm = socSignature.lowercase(Locale.ROOT)
+            // Guard future Gen 6 Snapdragon SoCs so "8 elite" does not misclassify them as SM8750.
+            if (norm.contains("sm8975") ||
+                norm.contains("sm8950") ||
+                norm.contains("8 elite gen 6") ||
+                norm.contains("8 elite extreme gen 6")
+            ) {
+                return null
+            }
+            return when {
+                norm.contains("sm8850") || Regex("\\bcanoe\\b").containsMatchIn(norm) || norm.contains("8 elite gen 5") ->
+                    QUALCOMM_SM8850
+                norm.contains("sm8750") || Regex("\\bsun\\b").containsMatchIn(norm) || norm.contains("8 elite") ->
+                    QUALCOMM_SM8750
+                norm.contains("sm8650") || Regex("\\bpineapple\\b").containsMatchIn(norm) || norm.contains("8 gen 3") ->
+                    QUALCOMM_SM8650
+                norm.contains("sm8550") || Regex("\\bkalama\\b").containsMatchIn(norm) || norm.contains("8 gen 2") ->
+                    QUALCOMM_SM8550
+                (norm.contains("sm8450") || Regex("\\btaro\\b").containsMatchIn(norm) || norm.contains("8 gen 1")) &&
+                    !norm.contains("sm8475") && !norm.contains("8+ gen 1") ->
+                    QUALCOMM_SM8450
+                norm.contains("qcs8275") ->
+                    QUALCOMM_QCS8275
+                norm.contains("mt6989") || Regex("\\b9300\\b").containsMatchIn(norm) ->
+                    MEDIATEK_MT6989
+                Regex("\\bmalibu\\b").containsMatchIn(norm) || norm.contains("tensor g6") || Regex("\\bg6\\b").containsMatchIn(norm) ->
+                    GOOGLE_TENSOR_G6
+                Regex("\\blaguna\\b").containsMatchIn(norm) || norm.contains("tensor g5") || Regex("\\bg5\\b").containsMatchIn(norm) ->
+                    if (sdkInt >= 37) GOOGLE_TENSOR_G5 else null
+                else -> null
+            }
+        }
+
+        fun detectCurrentDevice(): Gemma4E2bAotSoc? {
+            return runCatching {
+                val profile = NpuHardwareManager.detectHardwareProfile()
+                detect(profile.socModel, Build.VERSION.SDK_INT)
+            }.getOrNull()
+        }
+
+        fun isPrecompiledAotFileName(fileName: String): Boolean =
+            entries.any { it.fileName == fileName }
+    }
+}
+
+/**
+ * Selectable runtime bundle for **Gemma 4 E2B**:
+ * - [NPU_AOT]: SoC-specific pre-compiled NPU/TPU `.litertlm` (~1.8–3s load on Snapdragon flagships).
+ * - [STANDARD]: Universal `gemma-4-E2B-it.litertlm` for GPU / CPU execution.
+ */
+enum class Gemma4E2bVariant(
+    val id: String,
+    val shortLabel: String,
+    val displayLabel: String,
+    val summary: String
+) {
+    NPU_AOT(
+        id = "npu_aot",
+        shortLabel = "NPU AoT",
+        displayLabel = "NPU AoT",
+        summary = "Pre-compiled NPU · ~2s load"
+    ),
+    STANDARD(
+        id = "standard",
+        shortLabel = "GPU / CPU",
+        displayLabel = "GPU / CPU",
+        summary = "Universal · GPU & CPU"
+    );
+
+    companion object {
+        fun defaultForDevice(aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()): Gemma4E2bVariant {
+            return if (aotSoc != null) NPU_AOT else STANDARD
+        }
+
+        fun effectiveVariant(
+            selected: Gemma4E2bVariant,
+            aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
+        ): Gemma4E2bVariant {
+            return if (selected == NPU_AOT && aotSoc != null) NPU_AOT else STANDARD
+        }
+
+        fun fromId(
+            id: String?,
+            aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
+        ): Gemma4E2bVariant {
+            if (id.isNullOrBlank()) return defaultForDevice(aotSoc)
+            val parsed = entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: return defaultForDevice(aotSoc)
+            return effectiveVariant(parsed, aotSoc)
+        }
+    }
+}
+
+/**
  * Selectable runtimes and quantizations for `moondream/parakeet-ultra`:
  * - LiteRT (`NPU` AOT/JIT FP16, portable `GPU/F16`, and CPU `LRT I8`)
  * - ONNX Runtime (`W4A8` 4-bit MatMulNBits, `INT8`, `Q4F16`, `FP16`, `FP32`)
@@ -2005,7 +2208,8 @@ data class ModelSettings(
     val whisperMediumVariant: WhisperVariant = WhisperVariant.ONNX_Q4,
     val whisperSmallVariant: WhisperVariant = WhisperVariant.ONNX_Q4,
     val whisperAutoLanguage: Boolean = true,
-    val whisperLanguage: String = defaultWhisperLanguage()
+    val whisperLanguage: String = defaultWhisperLanguage(),
+    val gemma4E2bVariant: Gemma4E2bVariant = Gemma4E2bVariant.defaultForDevice()
 ) {
     /**
      * Resolved active speech recognition engine across both legacy boolean flags and [sttEngineOverride].
@@ -2402,6 +2606,18 @@ data class ModelSettings(
     fun canDeleteWhisperVariant(family: WhisperModelFamily, variant: WhisperVariant): Boolean =
         activeSttEngine.whisperFamily != family || activeWhisperVariant(family) != variant
 
+    fun effectiveGemma4Variant(
+        aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
+    ): Gemma4E2bVariant = Gemma4E2bVariant.effectiveVariant(gemma4E2bVariant, aotSoc)
+
+    fun canDeleteGemma4Variant(
+        variant: Gemma4E2bVariant,
+        aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
+    ): Boolean {
+        if (!isLocalLlmEnabled || selectedLlmModel != LlmModelChoice.GEMMA_4_E2B) return true
+        return effectiveGemma4Variant(aotSoc) != variant
+    }
+
     val autoUnloadSummary: String
         get() = autoUnloadSummary(modelAutoUnloadMinutes)
 
@@ -2629,6 +2845,7 @@ data class ModelSettings(
         const val KEY_WHISPER_SMALL_VARIANT = "whisper_small_variant"
         const val KEY_WHISPER_AUTO_LANGUAGE = "whisper_auto_language"
         const val KEY_WHISPER_LANGUAGE = "whisper_language"
+        const val KEY_GEMMA4_E2B_VARIANT = "gemma4_e2b_variant"
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 
         const val DEFAULT_MODEL_AUTO_UNLOAD_MINUTES = 5
@@ -2771,7 +2988,7 @@ data class ModelSettings(
             val migratedFromRemovedModel = !rawSelectedId.isNullOrBlank() && !hasValidExplicitModel
             val s1DefaultAlreadyMigrated = prefs.getBoolean(KEY_S1_MINI_DEFAULT_MIGRATED, false)
             val shouldMigrateToS1 = if (!s1DefaultAlreadyMigrated) {
-                val gemmaDownloaded = DesertAntModelStorage.isModelDownloaded(context, DesertAntModel.GEMMA_4_E2B)
+                val gemmaDownloaded = DesertAntModelStorage.isAnyGemma4VariantDownloaded(context)
                 shouldMigrateDefaultLlmToS1Mini(
                     alreadyMigrated = false,
                     rawSelectedId = rawSelectedId,
@@ -2792,7 +3009,13 @@ data class ModelSettings(
                     DesertAntModel.S1_MINI,
                     DesertAntModel.CLEANUP_1,
                     DesertAntModel.GEMMA_4_E2B
-                ).any { DesertAntModelStorage.isModelDownloaded(context, it) }
+                ).any { m ->
+                    if (m == DesertAntModel.GEMMA_4_E2B) {
+                        DesertAntModelStorage.isAnyGemma4VariantDownloaded(context)
+                    } else {
+                        DesertAntModelStorage.isModelDownloaded(context, m)
+                    }
+                }
                 shouldMigrateDefaultLlmToCleanupTaggerV31(
                     alreadyMigrated = false,
                     rawSelectedId = candidateAfterS1.id.takeIf { !rawSelectedId.isNullOrBlank() || shouldMigrateToS1 },
@@ -2815,7 +3038,11 @@ data class ModelSettings(
             val gemmaEnabled = when {
                 migratedFromSystemNano && rawGemmaEnabled && llmProvider == LlmProviderMode.LOCAL -> false
                 migratedFromRemovedModel && rawGemmaEnabled && llmProvider == LlmProviderMode.LOCAL ->
-                    DesertAntModelStorage.isModelDownloaded(context, selectedLlm.desertAntModel)
+                    if (selectedLlm == LlmModelChoice.GEMMA_4_E2B) {
+                        DesertAntModelStorage.isAnyGemma4VariantDownloaded(context)
+                    } else {
+                        DesertAntModelStorage.isModelDownloaded(context, selectedLlm.desertAntModel)
+                    }
                 else -> rawGemmaEnabled
             }
             if (migratedFromRemovedModel ||
@@ -2980,7 +3207,25 @@ data class ModelSettings(
                     WhisperModelFamily.SMALL
                 ),
                 whisperAutoLanguage = prefs.getBoolean(KEY_WHISPER_AUTO_LANGUAGE, true),
-                whisperLanguage = sanitizedWhisperLang
+                whisperLanguage = sanitizedWhisperLang,
+                gemma4E2bVariant = run {
+                    val gemma4AotSoc = Gemma4E2bAotSoc.detectCurrentDevice()
+                    val rawVariantId = prefs.getString(KEY_GEMMA4_E2B_VARIANT, null)
+                    when {
+                        gemma4AotSoc == null -> Gemma4E2bVariant.STANDARD
+                        !rawVariantId.isNullOrBlank() ->
+                            Gemma4E2bVariant.fromId(rawVariantId, gemma4AotSoc)
+                        else -> {
+                            val hasStandard = DesertAntModelStorage.isGemma4VariantDownloaded(
+                                context, Gemma4E2bVariant.STANDARD, gemma4AotSoc
+                            )
+                            val hasAot = DesertAntModelStorage.isGemma4VariantDownloaded(
+                                context, Gemma4E2bVariant.NPU_AOT, gemma4AotSoc
+                            )
+                            if (hasStandard && !hasAot) Gemma4E2bVariant.STANDARD else Gemma4E2bVariant.NPU_AOT
+                        }
+                    }
+                }
             )
         }
 
@@ -3083,6 +3328,7 @@ data class ModelSettings(
                 .putString(KEY_WHISPER_SMALL_VARIANT, settings.whisperSmallVariant.id)
                 .putBoolean(KEY_WHISPER_AUTO_LANGUAGE, settings.whisperAutoLanguage)
                 .putString(KEY_WHISPER_LANGUAGE, validWhisperLang)
+                .putString(KEY_GEMMA4_E2B_VARIANT, settings.gemma4E2bVariant.id)
                 .apply()
         }
 
@@ -3370,6 +3616,9 @@ object DesertAntModelStorage {
     }
 
     fun isModelDownloaded(context: Context, model: DesertAntModel): Boolean {
+        if (model == DesertAntModel.GEMMA_4_E2B) {
+            return isGemma4VariantDownloaded(context, ModelSettings.load(context).effectiveGemma4Variant())
+        }
         val appContext = context.applicationContext
         ensureBundledModelsExtracted(appContext)
         return try {
@@ -3387,6 +3636,9 @@ object DesertAntModelStorage {
      * stamps in `.openflow_verified`.
      */
     fun isModelVerified(context: Context, model: DesertAntModel): Boolean {
+        if (model == DesertAntModel.GEMMA_4_E2B) {
+            return isGemma4VariantVerified(context, ModelSettings.load(context).effectiveGemma4Variant())
+        }
         val appContext = context.applicationContext
         ensureBundledModelsExtracted(appContext)
         return try {
@@ -3576,6 +3828,8 @@ object DesertAntModelStorage {
                     val family = WhisperModelFamily.fromDesertAntModel(model)!!
                     isWhisperVariantDownloaded(context, family, settings.activeWhisperVariant(family))
                 }
+                DesertAntModel.GEMMA_4_E2B ->
+                    isGemma4VariantDownloaded(context, settings.effectiveGemma4Variant())
                 else ->
                     isModelDownloaded(context, model)
             }
@@ -4335,6 +4589,94 @@ object DesertAntModelStorage {
             if (part.isFile) bytes += part.length()
         }
         return bytes
+    }
+
+    // --- Gemma 4 E2B ---
+
+    fun isGemma4VariantDownloaded(
+        context: Context,
+        variant: Gemma4E2bVariant,
+        aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
+    ): Boolean = checkArtifactsComplete(
+        context,
+        DesertAntModel.GEMMA_4_E2B,
+        ModelDownloadManager.artifactsForGemma4E2b(variant, aotSoc),
+        requireVerified = false
+    )
+
+    fun isGemma4VariantVerified(
+        context: Context,
+        variant: Gemma4E2bVariant,
+        aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
+    ): Boolean = checkArtifactsComplete(
+        context,
+        DesertAntModel.GEMMA_4_E2B,
+        ModelDownloadManager.artifactsForGemma4E2b(variant, aotSoc),
+        requireVerified = true
+    )
+
+    fun isAnyGemma4VariantDownloaded(
+        context: Context,
+        aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
+    ): Boolean {
+        if (isGemma4VariantDownloaded(context, Gemma4E2bVariant.STANDARD, aotSoc)) return true
+        return aotSoc != null && isGemma4VariantDownloaded(context, Gemma4E2bVariant.NPU_AOT, aotSoc)
+    }
+
+    fun downloadedGemma4Variants(
+        context: Context,
+        aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
+    ): Set<Gemma4E2bVariant> {
+        val candidates = if (aotSoc != null) Gemma4E2bVariant.entries else listOf(Gemma4E2bVariant.STANDARD)
+        return candidates.filterTo(LinkedHashSet()) { v ->
+            isGemma4VariantDownloaded(context, v, aotSoc)
+        }
+    }
+
+    internal fun gemma4VariantOwnFiles(
+        variant: Gemma4E2bVariant,
+        aotSoc: Gemma4E2bAotSoc?
+    ): List<String> = when (variant) {
+        Gemma4E2bVariant.NPU_AOT -> listOf(aotSoc?.fileName ?: LlmModelChoice.GEMMA_4_E2B.modelFileName)
+        Gemma4E2bVariant.STANDARD -> listOf(LlmModelChoice.GEMMA_4_E2B.modelFileName)
+    }
+
+    fun cachedOrPartialGemma4Variants(
+        context: Context,
+        aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
+    ): Set<Gemma4E2bVariant> {
+        val revisionDir = modelRevisionDir(context, DesertAntModel.GEMMA_4_E2B)
+        val candidates = if (aotSoc != null) Gemma4E2bVariant.entries else listOf(Gemma4E2bVariant.STANDARD)
+        return candidates.filterTo(LinkedHashSet()) { v ->
+            fileDiskBytesInDir(revisionDir, gemma4VariantOwnFiles(v, aotSoc)) > 0L
+        }
+    }
+
+    fun gemma4VariantDiskBytes(
+        context: Context,
+        variant: Gemma4E2bVariant,
+        aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
+    ): Long = fileDiskBytesInDir(
+        modelRevisionDir(context, DesertAntModel.GEMMA_4_E2B),
+        gemma4VariantOwnFiles(variant, aotSoc)
+    )
+
+    fun deleteGemma4VariantCache(
+        context: Context,
+        variant: Gemma4E2bVariant,
+        aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
+    ): Long {
+        val root = modelCacheRoot(context, DesertAntModel.GEMMA_4_E2B)
+        val revisionDir = modelRevisionDir(context, DesertAntModel.GEMMA_4_E2B)
+        val ownFiles = gemma4VariantOwnFiles(variant, aotSoc)
+        val remaining = cachedOrPartialGemma4Variants(context, aotSoc).filterNot { other ->
+            other == variant || (aotSoc == null && gemma4VariantOwnFiles(other, null) == ownFiles)
+        }
+        if (remaining.isEmpty()) {
+            val total = computeDirectoryBytes(root)
+            return if (deleteModelDirectoryTree(root)) total else 0L
+        }
+        return deleteFilesAndStampsInDir(revisionDir, ownFiles)
     }
 
     // --- Parakeet V3 ---
