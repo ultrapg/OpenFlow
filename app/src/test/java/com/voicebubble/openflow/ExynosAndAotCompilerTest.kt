@@ -23,6 +23,7 @@ import com.voicebubble.openflow.core.speech.LiteRtNpuLibraryManager
 import com.voicebubble.openflow.core.speech.NpuHardwareManager
 import com.voicebubble.openflow.core.speech.NpuVendor
 import com.voicebubble.openflow.core.speech.OnDeviceAotCompiler
+import com.voicebubble.openflow.core.speech.SmartPipeline
 import com.voicebubble.openflow.settings.ExynosAotSoc
 import com.voicebubble.openflow.settings.FluidSpeechProVariant
 import com.voicebubble.openflow.settings.Gemma4E2bAotSoc
@@ -613,5 +614,160 @@ class ExynosAndAotCompilerTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `loadingLabelForSttEngine never reports Loading Voz for non-Voz engines`() {
+        val base = ModelSettings()
+        for (engine in SttEngine.entries) {
+            val label = SmartPipeline.loadingLabelForSttEngine(base.withSttEngine(engine))
+            if (engine == SttEngine.VOZ_EAR) {
+                assertEquals("Loading Voz", label)
+            } else {
+                assertFalse(
+                    "Engine $engine must not display Loading Voz (got '$label')",
+                    label.contains("Voz", ignoreCase = true)
+                )
+                assertTrue("Expected Loading prefix for $engine, got '$label'", label.startsWith("Loading "))
+            }
+        }
+    }
+
+    @Test
+    fun `requiresExclusiveNpuStaging isolates Gemma 4 E2B NPU AoT from LiteRT NPU STT only`() {
+        // Exclusive staging required for Gemma 4 E2B NPU AoT + LiteRT STT engines
+        assertTrue(
+            SmartPipeline.requiresExclusiveNpuStaging(
+                sttEngine = SttEngine.PARAKEET_ULTRA,
+                isRemoteVozActive = false,
+                parakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU,
+                parakeetV3Variant = ParakeetV3Variant.ONNX_INT8,
+                llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                gemma4Variant = Gemma4E2bVariant.NPU_AOT
+            )
+        )
+        assertTrue(
+            SmartPipeline.requiresExclusiveNpuStaging(
+                sttEngine = SttEngine.PARAKEET_ULTRA,
+                isRemoteVozActive = false,
+                parakeetUltraVariant = ParakeetUltraVariant.LITERT_FP16,
+                parakeetV3Variant = ParakeetV3Variant.ONNX_INT8,
+                llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                gemma4Variant = Gemma4E2bVariant.NPU_AOT
+            )
+        )
+        assertTrue(
+            SmartPipeline.requiresExclusiveNpuStaging(
+                sttEngine = SttEngine.PARAKEET_V3,
+                isRemoteVozActive = false,
+                parakeetUltraVariant = ParakeetUltraVariant.ONNX_INT8,
+                parakeetV3Variant = ParakeetV3Variant.LITERT_NPU,
+                llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                gemma4Variant = Gemma4E2bVariant.NPU_AOT
+            )
+        )
+        assertTrue(
+            SmartPipeline.requiresExclusiveNpuStaging(
+                sttEngine = SttEngine.PARAKEET_V3,
+                isRemoteVozActive = false,
+                parakeetUltraVariant = ParakeetUltraVariant.ONNX_INT8,
+                parakeetV3Variant = ParakeetV3Variant.LITERT_INT8,
+                llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                gemma4Variant = Gemma4E2bVariant.NPU_AOT
+            )
+        )
+        assertTrue(
+            SmartPipeline.requiresExclusiveNpuStaging(
+                sttEngine = SttEngine.VOZ_EAR,
+                isRemoteVozActive = false,
+                parakeetUltraVariant = ParakeetUltraVariant.ONNX_INT8,
+                parakeetV3Variant = ParakeetV3Variant.ONNX_INT8,
+                llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                gemma4Variant = Gemma4E2bVariant.NPU_AOT
+            )
+        )
+
+        // Co-residency allowed for ONNX STT, remote Voz, standard Gemma 4 E2B, or other LLMs
+        assertFalse(
+            SmartPipeline.requiresExclusiveNpuStaging(
+                sttEngine = SttEngine.PARAKEET_ULTRA,
+                isRemoteVozActive = false,
+                parakeetUltraVariant = ParakeetUltraVariant.ONNX_INT8,
+                parakeetV3Variant = ParakeetV3Variant.ONNX_INT8,
+                llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                gemma4Variant = Gemma4E2bVariant.NPU_AOT
+            )
+        )
+        assertFalse(
+            SmartPipeline.requiresExclusiveNpuStaging(
+                sttEngine = SttEngine.PARAKEET_V3,
+                isRemoteVozActive = false,
+                parakeetUltraVariant = ParakeetUltraVariant.ONNX_INT8,
+                parakeetV3Variant = ParakeetV3Variant.ONNX_INT8,
+                llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                gemma4Variant = Gemma4E2bVariant.NPU_AOT
+            )
+        )
+        for (onnxEngine in listOf(
+            SttEngine.FLUID_SPEECH_PRO,
+            SttEngine.COHERE_TRANSCRIBE_2_NANO,
+            SttEngine.PARAKEET_REDUX,
+            SttEngine.NEMOTRON_3_5_LIVE
+        )) {
+            assertFalse(
+                SmartPipeline.requiresExclusiveNpuStaging(
+                    sttEngine = onnxEngine,
+                    isRemoteVozActive = false,
+                    parakeetUltraVariant = ParakeetUltraVariant.ONNX_INT8,
+                    parakeetV3Variant = ParakeetV3Variant.ONNX_INT8,
+                    llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                    gemma4Variant = Gemma4E2bVariant.NPU_AOT
+                )
+            )
+        }
+        assertFalse(
+            SmartPipeline.requiresExclusiveNpuStaging(
+                sttEngine = SttEngine.VOZ_EAR,
+                isRemoteVozActive = true,
+                parakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU,
+                parakeetV3Variant = ParakeetV3Variant.LITERT_NPU,
+                llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                gemma4Variant = Gemma4E2bVariant.NPU_AOT
+            )
+        )
+        assertFalse(
+            SmartPipeline.requiresExclusiveNpuStaging(
+                sttEngine = SttEngine.PARAKEET_ULTRA,
+                isRemoteVozActive = false,
+                parakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU,
+                parakeetV3Variant = ParakeetV3Variant.LITERT_NPU,
+                llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                gemma4Variant = Gemma4E2bVariant.STANDARD
+            )
+        )
+        assertFalse(
+            SmartPipeline.requiresExclusiveNpuStaging(
+                sttEngine = SttEngine.PARAKEET_ULTRA,
+                isRemoteVozActive = false,
+                parakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU,
+                parakeetV3Variant = ParakeetV3Variant.LITERT_NPU,
+                llmChoice = LlmModelChoice.S1_MINI,
+                gemma4Variant = Gemma4E2bVariant.NPU_AOT
+            )
+        )
+    }
+
+    @Test
+    fun `precompiled Gemma 4 NPU AoT disables GPU and CPU fallback candidates`() {
+        assertFalse(GemmaTextProcessor.shouldAppendNonNpuFallbacks(isPrecompiledAotModelFile = true))
+        assertTrue(GemmaTextProcessor.shouldAppendNonNpuFallbacks(isPrecompiledAotModelFile = false))
+    }
+
+    @Test
+    fun `runtime stamps align on LiteRT 2_5_0, LiteRT-LM 0_19_1, and QAIRT 2_53`() {
+        assertEquals("2.53", LiteRtNpuLibraryManager.QAIRT_VERSION)
+        assertTrue(OnDeviceAotCompiler.RUNTIME_VERSION_STAMP.contains("litert_2.5.0"))
+        assertTrue(OnDeviceAotCompiler.RUNTIME_VERSION_STAMP.contains("lm_0.19.1"))
+        assertTrue(OnDeviceAotCompiler.RUNTIME_VERSION_STAMP.contains("qnn_2.53"))
     }
 }

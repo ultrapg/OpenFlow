@@ -2,6 +2,20 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.52.0] - 2026-12-19
+
+### Fixed
+- **Fixed `"Loading Voz"` Bubble Status Bug on Non-Voz STT Engines (`StreamingDictationSession`, `SmartPipeline`, `FloatingBubbleService`):**
+  - Fixed `emitStopPhaseChunkProgress` checking `pipeline.isVozReady` and displaying `"Loading Voz"` on non-Voz engines (`Parakeet Ultra`, `Parakeet V3`, `Fluid Speech Pro`, `Whisper`, `Cohere`, `Parakeet Redux`, `Nemotron`) whenever `Voz` was not downloaded. It now checks `pipeline.isActiveBatchSttReady` and delegates to the shared `SmartPipeline.loadingLabelForSttEngine(...)`.
+  - Fixed `isEarlyLanguagePreDetectEligible` to require `activeSnap.activeSttEngine == SttEngine.VOZ_EAR` instead of checking only legacy flags.
+- **Fixed Gemma 4 E2B NPU AoT Failure & Dual-LiteRT Qualcomm Dispatch Conflict (`build.gradle.kts`, `LiteRtNpuLibraryManager`, `OnDeviceAotCompiler`, `GemmaTextProcessor`, `SmartPipeline`):**
+  - Upgraded to **LiteRT `2.5.0`** (`litert:2.5.0` / `litert-gpu:2.5.0` / `litert-npu-runtime-*:2.5.0`) and **QAIRT `2.53.0`** while staying on **LiteRT-LM `0.19.1`** (Java 21 / AGP 8.7 compatible, identical `LiteRtDispatchQueryInterface` ABI, default handwritten NPU acceleration enabled in C++). LiteRT `2.5.0` adds the mutex + already-initialized guard in `libLiteRtDispatch_Qualcomm.so::Initialize()` and Android 34+ `PurgeNativeHeap()` Scudo heap cleanup, eliminating the `LiteRT 2.4.2` dispatch collision between STT and Gemma 4 E2B.
+  - Updated `LiteRtNpuLibraryManager` to stage `litert_npu_qnn_253` / `litert_npu_qnn_253_prepare` and automatically purge legacy `litert_npu_qnn_252*` caches; bumped `GemmaTextProcessor` and `OnDeviceAotCompiler` runtime cache stamps so prior `v2.51.0` crash-count sentinels are cleanly wiped on upgrade.
+  - Enforced exclusive LiteRT NPU staging in `SmartPipeline` between LiteRT NPU STT engines (`Parakeet Ultra LiteRT`, `Parakeet V3 LiteRT`, local `Voz`) and `Gemma 4 E2B` (`NPU_AOT`) so Hexagon HTP never holds two competing LiteRT NPU contexts simultaneously during recording overlap, benchmarking, or post-processing; also fixed `loadedGemma4Variant` staleness tracking and surfaced `lastGemmaLoadError` in status updates while always preserving raw dictated text.
+  - Prevented `GemmaTextProcessor.buildBackendCandidates` from appending impossible `GPU`/`CPU` fallbacks onto pre-compiled NPU-only `DISPATCH_OP` binaries so real NPU errors are preserved.
+  - Migrated deprecated `enableSpeculativeDecoding` flags to `SpeculativeDecodingConfig` across `GemmaTextProcessor` and `OnDeviceAotCompiler`.
+  - Added regression unit tests in `ExynosAndAotCompilerTest`.
+
 ## [2.51.0] - 2026-12-19
 
 ### Added

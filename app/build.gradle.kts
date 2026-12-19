@@ -39,8 +39,8 @@ android {
         applicationId = "com.voicebubble.openflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 93
-        versionName = "2.51.0"
+        versionCode = 94
+        versionName = "2.52.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -197,11 +197,11 @@ dependencies {
     // Lifecycle service
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")
 
-    // Unified LiteRT 2.4.2 Core & GPU OpenCL/GL Accelerator (declared before ai.desertant:* so pickFirsts
-    // packages LiteRT 2.4.2's libLiteRt.so & libLiteRtClGlAccelerator.so required by LiteRT-LM 0.19.1 and
-    // aligned onto the LiteRtDispatchQueryInterface ABI while preserving C-API compatibility with Voz & Ear)
-    implementation("com.google.ai.edge.litert:litert:2.4.2")
-    implementation("com.google.ai.edge.litert:litert-gpu:2.4.2")
+    // Unified LiteRT 2.5.0 Core & GPU OpenCL/GL Accelerator (paired with LiteRT-LM 0.19.1, which is
+    // Java 21 / AGP 8.7 compatible and shares the identical LiteRtDispatchQueryInterface ABI while
+    // picking up LiteRT 2.5.0's mutex-guarded Qualcomm Dispatch re-init fix & Android 34+ heap purge).
+    implementation("com.google.ai.edge.litert:litert:2.5.0")
+    implementation("com.google.ai.edge.litert:litert-gpu:2.5.0")
 
     // Desert Ant Labs Audio AI Ecosystem
     implementation("ai.desertant:voz:4.0.0")
@@ -210,11 +210,11 @@ dependencies {
     // ONNX Runtime Android (1.27.0 adds 2-bit MatMulNBits for Parakeet Redux + NNAPI/XNNPACK EPs)
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.27.0")
 
-    // Google AI Edge LiteRT-LM 0.19.1 & NPU Compiler/Dispatch Runtimes 2.4.2 (S1-mini, Gemma 4 E2B, Parakeet, Whisper)
+    // Google AI Edge LiteRT-LM 0.19.1 & NPU Compiler/Dispatch Runtimes 2.5.0 (S1-mini, Gemma 4 E2B, Parakeet, Whisper)
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.2")
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.4.2")
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.2")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.5.0")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.5.0")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.5.0")
 
     // Note: llama.cpp v1.1.1 + Qualcomm Hexagon HTP NPU native runtime is staged by `prepareLlamaHexagonNative`
 
@@ -228,7 +228,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
-// QAIRT 2.52.0 runtime for LiteRT Qualcomm Hexagon NPU dispatch, kept in compressed APK assets
+// QAIRT 2.53.0 runtime for LiteRT 2.5.0 Qualcomm Hexagon NPU dispatch, kept in compressed APK assets
 // (`assets/qnnlibs_litert/`) rather than `jniLibs` to avoid 16 KB ELF alignment issues and reduce APK bloat.
 // `libQnnHtpPrepare.so` is staged separately in `assets/qnnlibs_prepare/` for on-demand AoT compilation.
 val litertQnnRuntime by configurations.creating {
@@ -236,7 +236,7 @@ val litertQnnRuntime by configurations.creating {
 }
 
 dependencies {
-    add("litertQnnRuntime", "com.qualcomm.qti:qnn-runtime:2.52.0@aar")
+    add("litertQnnRuntime", "com.qualcomm.qti:qnn-runtime:2.53.0@aar")
 }
 
 val extractLitertQnnLibs = tasks.register<Sync>("extractLitertQnnLibs") {

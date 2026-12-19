@@ -32,6 +32,8 @@ import com.google.ai.edge.litertlm.ExperimentalApi
 import com.google.ai.edge.litertlm.ExperimentalFlags
 import com.google.ai.edge.litertlm.Modality
 import com.google.ai.edge.litertlm.ModelInfo
+import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingMode
 import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
@@ -136,7 +138,7 @@ sealed class AotCompileTarget(
 object OnDeviceAotCompiler {
 
     private const val TAG = "OnDeviceAotCompiler"
-    const val RUNTIME_VERSION_STAMP = "litert_2.4.2_lm_0.19.1_qnn_2.52_v2"
+    const val RUNTIME_VERSION_STAMP = "litert_2.5.0_lm_0.19.1_qnn_2.53_v1"
     private const val COMPILED_ROOT_DIR = "openflow_aot_compiled"
     internal const val META_FILE = "_openflow_aot_meta.json"
     internal const val LOCK_FILE = "_openflow_aot_compile.lock"
@@ -1099,10 +1101,10 @@ object OnDeviceAotCompiler {
                 activationDataType = GemmaTextProcessor.preferredActivationDataType(
                     llmChoice = target.llmChoice,
                     isCpuBackend = false
-                )
+                ),
+                speculativeDecodingConfig = SpeculativeDecodingConfig(mode = SpeculativeDecodingMode.OFF)
             )
             ExperimentalFlags.enableBenchmark = false
-            ExperimentalFlags.enableSpeculativeDecoding = false
             ExperimentalFlags.filterChannelContentFromKvCache = target.llmChoice.supportsThinking
             engine = Engine(config)
             engine.initialize()

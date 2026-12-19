@@ -812,21 +812,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         }
     }
 
-    private fun loadingLabelForSttEngine(activeSnap: ModelSettings): String {
-        return when (val engine = activeSnap.activeSttEngine) {
-            SttEngine.NEMOTRON_3_5_LIVE -> "Loading Nemotron"
-            SttEngine.PARAKEET_ULTRA -> "Loading Parakeet"
-            SttEngine.COHERE_TRANSCRIBE_2_NANO -> "Loading Transcribe 2"
-            SttEngine.PARAKEET_REDUX -> "Loading Redux"
-            SttEngine.PARAKEET_V3 -> "Loading Parakeet V3"
-            SttEngine.FLUID_SPEECH_PRO -> "Loading Fluid Speech"
-            SttEngine.WHISPER_LARGE_V3_TURBO,
-            SttEngine.WHISPER_LARGE_V3,
-            SttEngine.WHISPER_MEDIUM,
-            SttEngine.WHISPER_SMALL -> "Loading ${engine.whisperFamily!!.shortLabel}"
-            SttEngine.VOZ_EAR -> "Loading Voz"
-        }
-    }
+    private fun loadingLabelForSttEngine(activeSnap: ModelSettings): String =
+        SmartPipeline.loadingLabelForSttEngine(activeSnap)
 
     /**
      * Keeps all speech and LLM models unloaded at 0 MB in RAM on service startup for maximum

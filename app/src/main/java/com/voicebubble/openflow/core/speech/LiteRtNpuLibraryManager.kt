@@ -29,7 +29,7 @@ internal data class VendorDispatchSpec(
 
 /**
  * Isolates each SoC vendor's LiteRT NPU dispatch/compiler plugin libraries into a dedicated directory
- * and stages the bundled QAIRT 2.50.0 Hexagon runtime for Qualcomm devices.
+ * and stages the bundled QAIRT 2.53.0 Hexagon runtime for Qualcomm devices.
  *
  * LiteRT scans `DispatchLibraryDir` and loads the first `libLiteRtDispatch_*.so` it finds
  * alphabetically (`GoogleTensor` before `MediaTek`/`Qualcomm`). Staging only the active vendor's
@@ -38,12 +38,12 @@ internal data class VendorDispatchSpec(
 object LiteRtNpuLibraryManager {
 
     private const val TAG = "LiteRtNpuLibraryManager"
-    const val QAIRT_VERSION = "2.52"
+    const val QAIRT_VERSION = "2.53"
     const val QAIRT_ASSET_DIR = "qnnlibs_litert"
     const val QAIRT_PREPARE_ASSET_DIR = "qnnlibs_prepare"
     const val QAIRT_PREPARE_LIB_NAME = "libQnnHtpPrepare.so"
-    private const val QAIRT_STORE_DIR_NAME = "litert_npu_qnn_252"
-    private const val QAIRT_PREPARE_STORE_DIR_NAME = "litert_npu_qnn_252_prepare"
+    private const val QAIRT_STORE_DIR_NAME = "litert_npu_qnn_253"
+    private const val QAIRT_PREPARE_STORE_DIR_NAME = "litert_npu_qnn_253_prepare"
 
     private val ENN_SYSTEM_RUNTIME_PATHS = listOf(
         "/vendor/lib64/libenn_public_api_cpp.so",
@@ -161,13 +161,19 @@ object LiteRtNpuLibraryManager {
     }
 
     /**
-     * Extracts QAIRT 2.52.0 shared libraries from APK `assets/qnnlibs_litert` into
-     * `noBackupFilesDir/litert_npu_qnn_252` on first use. Returns `null` if unavailable.
+     * Extracts QAIRT 2.53.0 shared libraries from APK `assets/qnnlibs_litert` into
+     * `noBackupFilesDir/litert_npu_qnn_253` on first use. Returns `null` if unavailable.
      */
     fun stageQairtRuntime(context: Context): File? {
         val appContext = context.applicationContext
         synchronized(stagingLock) {
-            listOf("litert_npu_qnn_250", "litert_npu_qnn_250_jit").forEach { legacy ->
+            listOf(
+                "litert_npu_qnn_250",
+                "litert_npu_qnn_250_jit",
+                "litert_npu_qnn_252",
+                "litert_npu_qnn_252_jit",
+                "litert_npu_qnn_252_prepare"
+            ).forEach { legacy ->
                 runCatching { File(appContext.noBackupFilesDir, legacy).deleteRecursively() }
             }
             val names = runCatching { appContext.assets.list(QAIRT_ASSET_DIR) }
@@ -205,7 +211,7 @@ object LiteRtNpuLibraryManager {
 
     /**
      * Extracts `libQnnHtpPrepare.so` on demand from APK `assets/qnnlibs_prepare/` into
-     * `noBackupFilesDir/litert_npu_qnn_252_prepare/libQnnHtpPrepare.so` for on-device AoT compilation.
+     * `noBackupFilesDir/litert_npu_qnn_253_prepare/libQnnHtpPrepare.so` for on-device AoT compilation.
      */
     fun stageQairtPrepareLibrary(context: Context): File? {
         val appContext = context.applicationContext

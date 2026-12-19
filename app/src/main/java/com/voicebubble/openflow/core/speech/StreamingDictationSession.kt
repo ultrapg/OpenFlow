@@ -6,6 +6,7 @@ import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.settings.DictationChunkSettings
 import com.voicebubble.openflow.settings.GemmaPromptPreset
 import com.voicebubble.openflow.settings.LlmModelChoice
+import com.voicebubble.openflow.settings.SttEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -229,9 +230,7 @@ class StreamingDictationSession(
             return false
         }
         val activeSnap = pipeline.currentSettings()
-        return !activeSnap.parakeetUltraModeEnabled &&
-            !activeSnap.cohereTranscribeModeEnabled &&
-            !activeSnap.parakeetReduxModeEnabled &&
+        return activeSnap.activeSttEngine == SttEngine.VOZ_EAR &&
             activeSnap.earEnabled &&
             pipeline.isVozReady
     }
@@ -546,10 +545,11 @@ class StreamingDictationSession(
         val total = nextIndex.get().coerceAtLeast(1)
         val current = (chunkIndex + 1).coerceIn(1, total)
         val langDetail = language?.uppercase(Locale.ROOT)
+        val sttReady = pipeline.isActiveBatchSttReady
         val progress = ProcessingProgress(
-            label = if (pipeline.isVozReady) "Transcribing" else "Loading Voz",
+            label = if (sttReady) "Transcribing" else pipeline.activeBatchSttLoadingLabel(),
             detail = langDetail,
-            stage = if (pipeline.isVozReady) {
+            stage = if (sttReady) {
                 ProcessingStageKind.TRANSCRIBING
             } else {
                 ProcessingStageKind.LOADING_MODEL

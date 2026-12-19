@@ -360,6 +360,41 @@ class SmartPipeline(
             }
         }
 
+        fun loadingLabelForSttEngine(activeSnap: ModelSettings): String {
+            return when (val engine = activeSnap.activeSttEngine) {
+                SttEngine.NEMOTRON_3_5_LIVE -> "Loading Nemotron"
+                SttEngine.PARAKEET_ULTRA -> "Loading Parakeet"
+                SttEngine.COHERE_TRANSCRIBE_2_NANO -> "Loading Transcribe 2"
+                SttEngine.PARAKEET_REDUX -> "Loading Redux"
+                SttEngine.PARAKEET_V3 -> "Loading Parakeet V3"
+                SttEngine.FLUID_SPEECH_PRO -> "Loading Fluid Speech"
+                SttEngine.WHISPER_LARGE_V3_TURBO,
+                SttEngine.WHISPER_LARGE_V3,
+                SttEngine.WHISPER_MEDIUM,
+                SttEngine.WHISPER_SMALL -> "Loading ${engine.whisperFamily!!.shortLabel}"
+                SttEngine.VOZ_EAR -> "Loading Voz"
+            }
+        }
+
+        internal fun requiresExclusiveNpuStaging(
+            sttEngine: SttEngine,
+            isRemoteVozActive: Boolean,
+            parakeetUltraVariant: ParakeetUltraVariant,
+            parakeetV3Variant: ParakeetV3Variant,
+            llmChoice: LlmModelChoice,
+            gemma4Variant: Gemma4E2bVariant
+        ): Boolean {
+            if (llmChoice != LlmModelChoice.GEMMA_4_E2B || gemma4Variant != Gemma4E2bVariant.NPU_AOT) {
+                return false
+            }
+            return when (sttEngine) {
+                SttEngine.VOZ_EAR -> !isRemoteVozActive
+                SttEngine.PARAKEET_ULTRA -> parakeetUltraVariant.runtime == ParakeetUltraRuntime.LITERT
+                SttEngine.PARAKEET_V3 -> parakeetV3Variant != ParakeetV3Variant.ONNX_INT8
+                else -> false
+            }
+        }
+
         @Volatile
         private var sharedInstance: SmartPipeline? = null
 
@@ -421,6 +456,8 @@ class SmartPipeline(
     private var loadedLlmChoice: LlmModelChoice? = null
     @Volatile
     private var loadedGemma4Variant: Gemma4E2bVariant? = null
+    @Volatile
+    private var lastGemmaLoadError: String? = null
     @Volatile
     private var cleanupTaggerProcessor: CleanupTaggerV3Processor? = null
     @Volatile
@@ -556,6 +593,9 @@ class SmartPipeline(
                 SttEngine.VOZ_EAR -> snap.isRemoteVozActive || isVozReady
             }
         }
+
+    /** User-facing loading label for whichever batch STT engine is currently selected. */
+    fun activeBatchSttLoadingLabel(): String = loadingLabelForSttEngine(settings)
 
     /** `true` when whichever STT engine is active (batch or Nemotron Live) is ready in RAM. */
     val isActiveSttReady: Boolean
@@ -1676,9 +1716,10 @@ class SmartPipeline(
                                 }
                             } else {
                                 closeCleanupTaggerLocked()
-                                if (loadedLlmChoice != null && loadedLlmChoice != selectedLlm) {
+                                if (isGemmaSelectionMismatchLocked(activeSnap)) {
                                     closeGemmaLocked()
                                 }
+                                val exclusiveNpuStaging = requiresExclusiveNpuStaging(activeSnap)
                                 val memBeforeLlm = evaluateMemoryPressure()
                                 val safeLiveOverlapHeadroom = when (selectedLlm) {
                                     LlmModelChoice.CLEANUP_TAGGER_V3_1 ->
@@ -1690,7 +1731,12 @@ class SmartPipeline(
                                     LlmModelChoice.GEMMA_4_E2B ->
                                         memBeforeLlm.systemAvailMb >= 2_900L && memBeforeLlm.systemTotalMb >= 9_000L
                                 }
-                                if (gemmaProcessor == null &&
+                                if (exclusiveNpuStaging && gemmaProcessor == null) {
+                                    DebugLogManager.logInfo(
+                                        TAG,
+                                        "Deferring Gemma 4 E2B NPU AoT load until STT finishes to keep Hexagon NPU exclusive"
+                                    )
+                                } else if (gemmaProcessor == null &&
                                     safeLiveOverlapHeadroom &&
                                     memBeforeLlm.canKeepVozAndLlmCoResident(
                                         llmChoice = selectedLlm,
@@ -1710,6 +1756,7 @@ class SmartPipeline(
                                     )
                                     loadedLlmChoice = selectedLlm
                                     loadedGemma4Variant = if (selectedLlm == LlmModelChoice.GEMMA_4_E2B) gemma4Var else null
+                                    lastGemmaLoadError = null
                                     gemmaWarmedUp = false
                                     DebugLogManager.logInfo(
                                         TAG,
@@ -3655,6 +3702,7 @@ class SmartPipeline(
         val snap = settings
         val mem = evaluateMemoryPressure()
         if (isActiveLlmReadyOnDisk(snap)) {
+            if (requiresExclusiveNpuStaging(snap)) return false
             return mem.canKeepVozAndLlmCoResident(
                 llmChoice = snap.selectedLlmModel,
                 vozAlreadyLoaded = isAnySttLoadedLocked(),
@@ -3693,6 +3741,7 @@ class SmartPipeline(
 
                 val mem = evaluateMemoryPressure()
                 if (activeLlm) {
+                    if (requiresExclusiveNpuStaging(activeSettings)) return@withLock null
                     val selectedLlm = activeSettings.selectedLlmModel
                     val canOverlap = mem.canKeepVozAndLlmCoResident(
                         llmChoice = selectedLlm,
@@ -3938,7 +3987,7 @@ class SmartPipeline(
                 }
 
                 closeCleanupTaggerLocked()
-                if (gemmaProcessor != null && loadedLlmChoice != selectedLlm) {
+                if (gemmaProcessor != null && isGemmaSelectionMismatchLocked(activeSettings)) {
                     closeGemmaLocked()
                     System.gc()
                 }
@@ -3954,16 +4003,24 @@ class SmartPipeline(
                     }
                     val memAfterAux = evaluateMemoryPressure()
                     val primarySttLoaded = isAnySttLoadedLocked()
-                    if (primarySttLoaded &&
-                        !memAfterAux.canKeepVozAndLlmCoResident(
-                            llmChoice = selectedLlm,
-                            vozAlreadyLoaded = true,
-                            llmAlreadyLoaded = false
-                        )
+                    val forceExclusiveNpuRelease = isLiteRtNpuSttLoadedLocked() &&
+                        selectedLlm == LlmModelChoice.GEMMA_4_E2B &&
+                        activeSettings.effectiveGemma4Variant() == Gemma4E2bVariant.NPU_AOT
+                    if (forceExclusiveNpuRelease ||
+                        (primarySttLoaded &&
+                            !memAfterAux.canKeepVozAndLlmCoResident(
+                                llmChoice = selectedLlm,
+                                vozAlreadyLoaded = true,
+                                llmAlreadyLoaded = false
+                            ))
                     ) {
                         DebugLogManager.logInfo(
                             TAG,
-                            "Temporarily staging STT session out of RAM to safely benchmark ${selectedLlm.title} (sysAvail=${memAfterAux.systemAvailMb}MB)",
+                            if (forceExclusiveNpuRelease) {
+                                "Releasing LiteRT NPU STT session before benchmarking ${selectedLlm.title} NPU AoT"
+                            } else {
+                                "Temporarily staging STT session out of RAM to safely benchmark ${selectedLlm.title} (sysAvail=${memAfterAux.systemAvailMb}MB)"
+                            },
                             includeMemory = true
                         )
                         closeAllSttExceptLocked(null)
@@ -3993,6 +4050,7 @@ class SmartPipeline(
                         gemmaProcessor = it
                         loadedLlmChoice = selectedLlm
                         loadedGemma4Variant = if (selectedLlm == LlmModelChoice.GEMMA_4_E2B) gemma4Var else null
+                        lastGemmaLoadError = null
                     }
                 }
 
@@ -5208,6 +5266,10 @@ class SmartPipeline(
 
         if (voz == null) {
             try {
+                if (gemmaProcessor?.isRunningOnNpu == true) {
+                    DebugLogManager.logInfo(TAG, "Releasing Gemma 4 NPU session before initializing Voz")
+                    closeGemmaLocked()
+                }
                 val mem = evaluateMemoryPressure()
                 if (mem.isJvmHeapTight) {
                     System.gc()
@@ -5390,7 +5452,7 @@ class SmartPipeline(
             }
         } else {
             closeCleanupTaggerLocked()
-            if (loadedLlmChoice != null && loadedLlmChoice != selectedLlm) {
+            if (isGemmaSelectionMismatchLocked(activeSettings)) {
                 closeGemmaLocked()
             }
         }
@@ -5408,11 +5470,12 @@ class SmartPipeline(
                     ensureCleanupTaggerLocked(activeSettings)
                 }
             } else {
-                val canKeepCoResident = llmMem.canKeepVozAndLlmCoResident(
-                    llmChoice = selectedLlm,
-                    vozAlreadyLoaded = isAnySttLoadedLocked(),
-                    llmAlreadyLoaded = gemmaProcessor != null
-                )
+                val canKeepCoResident = !requiresExclusiveNpuStaging(activeSettings) &&
+                    llmMem.canKeepVozAndLlmCoResident(
+                        llmChoice = selectedLlm,
+                        vozAlreadyLoaded = isAnySttLoadedLocked(),
+                        llmAlreadyLoaded = gemmaProcessor != null
+                    )
                 if (gemmaProcessor == null && preloadLlmIfCoResident && canKeepCoResident) {
                     try {
                         val backendLoadHint = if (selectedLlm.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) {
@@ -5438,6 +5501,7 @@ class SmartPipeline(
                         )
                         loadedLlmChoice = selectedLlm
                         loadedGemma4Variant = if (selectedLlm == LlmModelChoice.GEMMA_4_E2B) gemma4Var else null
+                        lastGemmaLoadError = null
                         gemmaWarmedUp = false
                         DebugLogManager.logInfo(
                             TAG,
@@ -5799,7 +5863,7 @@ class SmartPipeline(
         if (cleanupTaggerProcessor != null) {
             closeCleanupTaggerLocked()
         }
-        if (loadedLlmChoice != null && loadedLlmChoice != selectedLlm) {
+        if (isGemmaSelectionMismatchLocked(activeSettings)) {
             closeGemmaLocked()
             System.gc()
         }
@@ -5906,12 +5970,21 @@ class SmartPipeline(
                     gemmaProcessor = it
                     loadedLlmChoice = selectedLlm
                     loadedGemma4Variant = if (selectedLlm == LlmModelChoice.GEMMA_4_E2B) gemma4Var else null
+                    lastGemmaLoadError = null
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                Log.w(TAG, "Failed to dynamically load ${selectedLlm.title}: ${t.message}")
+                val errSummary = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                lastGemmaLoadError = errSummary
+                Log.w(TAG, "Failed to dynamically load ${selectedLlm.title}: $errSummary")
                 DebugLogManager.logError(TAG, "Failed to dynamically load ${selectedLlm.title}", t)
-                closeGemmaLocked()
+                closeGemmaLocked(clearLastError = false)
+                updateSingleModelStateLocked(
+                    activeSettings = activeSettings,
+                    model = selectedLlm.desertAntModel,
+                    state = ModelLoadState.ERROR,
+                    message = "${selectedLlm.title} failed: $errSummary"
+                )
                 return text to false
             }
         }
@@ -6334,12 +6407,15 @@ class SmartPipeline(
         }
     }
 
-    private fun closeGemmaLocked() {
+    private fun closeGemmaLocked(clearLastError: Boolean = true) {
         val instance = gemmaProcessor
         gemmaProcessor = null
         loadedLlmChoice = null
         loadedGemma4Variant = null
         gemmaWarmedUp = false
+        if (clearLastError) {
+            lastGemmaLoadError = null
+        }
         if (instance != null) {
             try {
                 instance.close()
@@ -6408,6 +6484,12 @@ class SmartPipeline(
             return false
         }
         return try {
+            if (targetVariant.runtime == ParakeetUltraRuntime.LITERT &&
+                gemmaProcessor?.isRunningOnNpu == true
+            ) {
+                DebugLogManager.logInfo(TAG, "Releasing Gemma 4 NPU session before initializing Parakeet Ultra LiteRT")
+                closeGemmaLocked()
+            }
             val mem = evaluateMemoryPressure()
             val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.PARAKEET_ULTRA)
             val created = ParakeetUltraRecognizerFactory.create(
@@ -6590,12 +6672,42 @@ class SmartPipeline(
             fluidSpeechRecognizer != null ||
             isWhisperLoadedLocked()
 
+    private fun requiresExclusiveNpuStaging(snap: ModelSettings): Boolean =
+        requiresExclusiveNpuStaging(
+            sttEngine = snap.activeSttEngine,
+            isRemoteVozActive = snap.isRemoteVozActive,
+            parakeetUltraVariant = snap.parakeetUltraVariant,
+            parakeetV3Variant = snap.parakeetV3Variant,
+            llmChoice = snap.selectedLlmModel,
+            gemma4Variant = snap.effectiveGemma4Variant()
+        )
+
+    private fun isLiteRtNpuSttLoadedLocked(): Boolean =
+        voz != null ||
+            parakeetUltraRecognizer is ParakeetUltraLiteRtRecognizer ||
+            parakeetV3LiteRtRecognizer != null
+
+    private fun isGemmaSelectionMismatchLocked(activeSettings: ModelSettings): Boolean {
+        val selected = activeSettings.selectedLlmModel
+        if (loadedLlmChoice != null && loadedLlmChoice != selected) return true
+        if (selected == LlmModelChoice.GEMMA_4_E2B &&
+            loadedGemma4Variant != null &&
+            loadedGemma4Variant != activeSettings.effectiveGemma4Variant()
+        ) {
+            return true
+        }
+        return false
+    }
+
     private fun isActiveLlmLoadedLocked(activeSettings: ModelSettings): Boolean {
         val selected = activeSettings.selectedLlmModel
         return if (selected == LlmModelChoice.CLEANUP_TAGGER_V3_1) {
             cleanupTaggerProcessor != null && loadedCleanupTaggerAccelerator == activeSettings.hardwareAccelerator
         } else {
-            gemmaProcessor != null && loadedLlmChoice == selected
+            gemmaProcessor != null &&
+                loadedLlmChoice == selected &&
+                (selected != LlmModelChoice.GEMMA_4_E2B ||
+                    loadedGemma4Variant == activeSettings.effectiveGemma4Variant())
         }
     }
 
@@ -6744,6 +6856,9 @@ class SmartPipeline(
         if (postMem.isCriticalPressure) return
         if (activeSettings.activeSttEngine == SttEngine.VOZ_EAR && activeSettings.isRemoteVozActive) return
         if (isSttReadyForEngineLocked(activeSettings)) return
+        if (gemmaProcessor?.isRunningOnNpu == true && requiresExclusiveNpuStaging(activeSettings)) {
+            return
+        }
 
         val activeLlm = if (cleanupTaggerProcessor != null) LlmModelChoice.CLEANUP_TAGGER_V3_1 else (loadedLlmChoice ?: activeSettings.selectedLlmModel)
         if ((gemmaProcessor != null || cleanupTaggerProcessor != null) &&
@@ -6766,19 +6881,27 @@ class SmartPipeline(
     private fun unloadSttForLlmStagingLocked(llmChoice: LlmModelChoice, keepWarmForStreamingOverlap: Boolean): Boolean {
         val memAfterAux = evaluateMemoryPressure()
         val primarySttLoaded = isAnySttLoadedLocked()
-        if (primarySttLoaded &&
-            !memAfterAux.canKeepVozAndLlmCoResident(
-                llmChoice = llmChoice,
-                vozAlreadyLoaded = true,
-                llmAlreadyLoaded = false
-            )
+        val forceExclusiveNpuRelease = isLiteRtNpuSttLoadedLocked() &&
+            llmChoice == LlmModelChoice.GEMMA_4_E2B &&
+            settings.effectiveGemma4Variant() == Gemma4E2bVariant.NPU_AOT
+        if (forceExclusiveNpuRelease ||
+            (primarySttLoaded &&
+                !memAfterAux.canKeepVozAndLlmCoResident(
+                    llmChoice = llmChoice,
+                    vozAlreadyLoaded = true,
+                    llmAlreadyLoaded = false
+                ))
         ) {
             if (keepWarmForStreamingOverlap) {
                 return false
             }
             DebugLogManager.logInfo(
                 TAG,
-                "Temporarily releasing primary STT session to guarantee OOM-safe RAM headroom for ${llmChoice.title} (sysAvail=${memAfterAux.systemAvailMb}MB, total=${memAfterAux.systemTotalMb}MB)",
+                if (forceExclusiveNpuRelease) {
+                    "Releasing LiteRT NPU STT session before initializing ${llmChoice.title} NPU AoT"
+                } else {
+                    "Temporarily releasing primary STT session to guarantee OOM-safe RAM headroom for ${llmChoice.title} (sysAvail=${memAfterAux.systemAvailMb}MB, total=${memAfterAux.systemTotalMb}MB)"
+                },
                 includeMemory = true
             )
             closeAllSttExceptLocked(null)
@@ -6831,6 +6954,10 @@ class SmartPipeline(
                 parakeetV3OnnxRecognizer = created
                 backendDesc = created.activeBackendSummary
             } else {
+                if (gemmaProcessor?.isRunningOnNpu == true) {
+                    DebugLogManager.logInfo(TAG, "Releasing Gemma 4 NPU session before initializing Parakeet V3 LiteRT")
+                    closeGemmaLocked()
+                }
                 val created = ParakeetV3LiteRtRecognizer(
                     context = appContext,
                     modelDir = modelDir,

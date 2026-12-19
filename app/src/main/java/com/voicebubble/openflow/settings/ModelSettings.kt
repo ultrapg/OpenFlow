@@ -478,7 +478,7 @@ enum class ExynosAotSoc(
 
 /**
  * Pre-compiled NPU AOT `.litertlm` targets for **Gemma 4 E2B IT** (`google/gemma-4-E2B-it`).
- * Using LiteRT-LM 0.19.1 + LiteRT 2.4.2 + QAIRT 2.52.0 cuts cold NPU initialization down to
+ * Using LiteRT-LM 0.19.1 + LiteRT 2.5.0 + QAIRT 2.53.0 cuts cold NPU initialization down to
  * roughly 1.8–3.4 seconds on flagship Snapdragon SoCs without running on-device graph compilation.
  */
 enum class Gemma4E2bAotSoc(

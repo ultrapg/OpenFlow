@@ -41,6 +41,8 @@ import com.google.ai.edge.litertlm.Modality
 import com.google.ai.edge.litertlm.ModelInfo
 import com.google.ai.edge.litertlm.NoRepeatNgramConfig
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingMode
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.voicebubble.openflow.core.accessibility.TextInjectionAccessibilityService
 import com.voicebubble.openflow.core.debug.DebugLogManager
@@ -246,7 +248,7 @@ class GemmaTextProcessor(
         private const val DEFAULT_MAX_CONTEXT_TOKENS = 4_096
         private const val FALLBACK_MAX_CONTEXT_TOKENS = 2_048
         private const val LOW_MEM_MAX_CONTEXT_TOKENS = 1_536
-        private const val RUNTIME_CACHE_STAMP_VERSION = "litertlm_0.19.1_litert_2.4.2_qnn_2.52_v1"
+        private const val RUNTIME_CACHE_STAMP_VERSION = "litertlm_0.19.1_litert_2.5.0_qnn_2.53_v1"
         private const val RUNTIME_CACHE_STAMP_FILE = "_openflow_runtime_stamp.txt"
         private const val INFLIGHT_LOCK_PREFIX = "_openflow_init_inflight_"
         private const val CRASH_COUNT_PREFIX = "_openflow_init_crash_count_"
@@ -2499,6 +2501,9 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
          * partitioning, so they go directly to `Backend.GPU` -> `Backend.CPU` unless a custom `*_npu.litertlm`
          * bundle is side-loaded.
          */
+        internal fun shouldAppendNonNpuFallbacks(isPrecompiledAotModelFile: Boolean): Boolean =
+            !isPrecompiledAotModelFile
+
         internal fun shouldAllowNpuBackend(
             llmChoice: LlmModelChoice,
             accelerator: HardwareAccelerator,
@@ -3207,6 +3212,9 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                                 }
                             }
                         }
+                        val specConfig = SpeculativeDecodingConfig(
+                            mode = if (candidate.enableMtp) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF
+                        )
                         val primaryConfig = EngineConfig(
                             modelPath = modelFile.absolutePath,
                             backend = candidate.backend,
@@ -3214,12 +3222,13 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                             audioBackend = null,
                             maxNumTokens = maxTokens,
                             cacheDir = effectiveCacheDir,
-                            activationDataType = preferredActivationType
+                            activationDataType = preferredActivationType,
+                            speculativeDecodingConfig = specConfig
                         )
                         // Keep ExperimentalFlags.enableBenchmark = false in production so liblitertlm_jni.so
                         // does not insert synchronous per-token profiling barriers during normal dictation.
+                        // LiteRT-LM 0.19.1 defaults all 4 handwritten NPU paths to enabled in C++.
                         ExperimentalFlags.enableBenchmark = false
-                        ExperimentalFlags.enableSpeculativeDecoding = candidate.enableMtp
                         ExperimentalFlags.filterChannelContentFromKvCache = filterKvChannels
                         try {
                             createdEngine = Engine(primaryConfig)
@@ -3235,10 +3244,10 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                                     audioBackend = null,
                                     maxNumTokens = maxTokens,
                                     cacheDir = effectiveCacheDir,
-                                    activationDataType = null
+                                    activationDataType = null,
+                                    speculativeDecodingConfig = specConfig
                                 )
                                 ExperimentalFlags.enableBenchmark = false
-                                ExperimentalFlags.enableSpeculativeDecoding = candidate.enableMtp
                                 ExperimentalFlags.filterChannelContentFromKvCache = filterKvChannels
                                 createdEngine = Engine(fallbackConfig)
                                 createdEngine.initialize()
@@ -3246,7 +3255,6 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                                 throw fp16InitErr
                             }
                         } finally {
-                            ExperimentalFlags.enableSpeculativeDecoding = false
                             ExperimentalFlags.enableBenchmark = false
                         }
 
@@ -3365,26 +3373,28 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             )
         }
 
-        val modelAllowsGpu = metadata.declaredTextBackends.isEmpty() || BackendType.GPU in metadata.declaredTextBackends
-        if (accelerator != HardwareAccelerator.CPU && modelAllowsGpu) {
+        if (shouldAppendNonNpuFallbacks(isPrecompiledAotModelFile)) {
+            val modelAllowsGpu = metadata.declaredTextBackends.isEmpty() || BackendType.GPU in metadata.declaredTextBackends
+            if (accelerator != HardwareAccelerator.CPU && modelAllowsGpu) {
+                list.add(
+                    BackendCandidate(
+                        backend = Backend.GPU(),
+                        label = "GPU OpenCL/Vulkan$mtpSuffix",
+                        isNpu = false,
+                        enableMtp = allowMtp
+                    )
+                )
+            }
+
             list.add(
                 BackendCandidate(
-                    backend = Backend.GPU(),
-                    label = "GPU OpenCL/Vulkan$mtpSuffix",
+                    backend = Backend.CPU(threadCount = cpuThreads),
+                    label = "CPU ($cpuThreads-thread XNNPACK$mtpSuffix)",
                     isNpu = false,
                     enableMtp = allowMtp
                 )
             )
         }
-
-        list.add(
-            BackendCandidate(
-                backend = Backend.CPU(threadCount = cpuThreads),
-                label = "CPU ($cpuThreads-thread XNNPACK$mtpSuffix)",
-                isNpu = false,
-                enableMtp = allowMtp
-            )
-        )
 
         return list
     }
@@ -3616,7 +3626,13 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 maxOutputToken = null,
                 thinkingConfig = thinkingConfig,
                 prefillPrefaceOnInit = true,
-                enableSpeculativeDecoding = if (isNpu) null else useMtp
+                speculativeDecodingConfig = if (isNpu) {
+                    null
+                } else {
+                    SpeculativeDecodingConfig(
+                        mode = if (useMtp) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF
+                    )
+                }
             )
 
             val prewarmStartMs = SystemClock.elapsedRealtime()
@@ -4500,7 +4516,13 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 extraContext = templateContext,
                 maxOutputToken = maxOutTokens,
                 thinkingConfig = thinkingConfig,
-                enableSpeculativeDecoding = if (isNpu) null else useMtp
+                speculativeDecodingConfig = if (isNpu) {
+                    null
+                } else {
+                    SpeculativeDecodingConfig(
+                        mode = if (useMtp) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF
+                    )
+                }
             )
         )
 
@@ -4604,7 +4626,13 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                     loraConfig = loraConfig,
                     maxOutputToken = maxOutTokens,
                     thinkingConfig = thinkingConfig,
-                    enableSpeculativeDecoding = if (isNpu) null else useMtp
+                    speculativeDecodingConfig = if (isNpu) {
+                        null
+                    } else {
+                        SpeculativeDecodingConfig(
+                            mode = if (useMtp) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF
+                        )
+                    }
                 )
             )
         } catch (t: Throwable) {
@@ -4622,7 +4650,13 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                         extraContext = templateContext,
                         maxOutputToken = maxOutTokens,
                         thinkingConfig = thinkingConfig,
-                        enableSpeculativeDecoding = if (isNpu) null else useMtp
+                        speculativeDecodingConfig = if (isNpu) {
+                            null
+                        } else {
+                            SpeculativeDecodingConfig(
+                                mode = if (useMtp) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF
+                            )
+                        }
                     )
                 )
             } else {
@@ -5133,7 +5167,13 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                         maxOutputToken = maxOutTokens,
                         thinkingConfig = thinkingCfg,
                         prefillPrefaceOnInit = false,
-                        enableSpeculativeDecoding = if (isNpu) null else useMtp
+                        speculativeDecodingConfig = if (isNpu) {
+                            null
+                        } else {
+                            SpeculativeDecodingConfig(
+                                mode = if (useMtp) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF
+                            )
+                        }
                     )
                 )
                 conv.use { activeConv ->
@@ -5279,7 +5319,13 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                         maxOutputToken = maxOutTokens,
                         thinkingConfig = thinkingCfg,
                         prefillPrefaceOnInit = true,
-                        enableSpeculativeDecoding = if (isNpu) null else useMtp
+                        speculativeDecodingConfig = if (isNpu) {
+                            null
+                        } else {
+                            SpeculativeDecodingConfig(
+                                mode = if (useMtp) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF
+                            )
+                        }
                     )
                 )
             } catch (t: Throwable) {
