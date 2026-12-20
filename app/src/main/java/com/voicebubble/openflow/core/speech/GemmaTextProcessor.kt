@@ -248,7 +248,7 @@ class GemmaTextProcessor(
         private const val DEFAULT_MAX_CONTEXT_TOKENS = 4_096
         private const val FALLBACK_MAX_CONTEXT_TOKENS = 2_048
         private const val LOW_MEM_MAX_CONTEXT_TOKENS = 1_536
-        private const val RUNTIME_CACHE_STAMP_VERSION = "litertlm_0.19.1_litert_2.5.0_qnn_2.53_v1"
+        private const val RUNTIME_CACHE_STAMP_VERSION = "litertlm_0.19.1_litert_2.4.2_qnn_2.52_v2"
         private const val RUNTIME_CACHE_STAMP_FILE = "_openflow_runtime_stamp.txt"
         private const val INFLIGHT_LOCK_PREFIX = "_openflow_init_inflight_"
         private const val CRASH_COUNT_PREFIX = "_openflow_init_crash_count_"
@@ -3212,9 +3212,13 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                                 }
                             }
                         }
-                        val specConfig = SpeculativeDecodingConfig(
-                            mode = if (candidate.enableMtp) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF
-                        )
+                        val specConfig = if (candidate.isNpu) {
+                            null
+                        } else if (candidate.enableMtp) {
+                            SpeculativeDecodingConfig(mode = SpeculativeDecodingMode.ON)
+                        } else {
+                            null
+                        }
                         val primaryConfig = EngineConfig(
                             modelPath = modelFile.absolutePath,
                             backend = candidate.backend,
@@ -3626,12 +3630,10 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 maxOutputToken = null,
                 thinkingConfig = thinkingConfig,
                 prefillPrefaceOnInit = true,
-                speculativeDecodingConfig = if (isNpu) {
-                    null
+                speculativeDecodingConfig = if (!isNpu && useMtp) {
+                    SpeculativeDecodingConfig(mode = SpeculativeDecodingMode.ON)
                 } else {
-                    SpeculativeDecodingConfig(
-                        mode = if (useMtp) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF
-                    )
+                    null
                 }
             )
 
@@ -4516,12 +4518,10 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 extraContext = templateContext,
                 maxOutputToken = maxOutTokens,
                 thinkingConfig = thinkingConfig,
-                speculativeDecodingConfig = if (isNpu) {
-                    null
+                speculativeDecodingConfig = if (!isNpu && useMtp) {
+                    SpeculativeDecodingConfig(mode = SpeculativeDecodingMode.ON)
                 } else {
-                    SpeculativeDecodingConfig(
-                        mode = if (useMtp) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF
-                    )
+                    null
                 }
             )
         )
@@ -4626,12 +4626,10 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                     loraConfig = loraConfig,
                     maxOutputToken = maxOutTokens,
                     thinkingConfig = thinkingConfig,
-                    speculativeDecodingConfig = if (isNpu) {
-                        null
+                    speculativeDecodingConfig = if (!isNpu && useMtp) {
+                        SpeculativeDecodingConfig(mode = SpeculativeDecodingMode.ON)
                     } else {
-                        SpeculativeDecodingConfig(
-                            mode = if (useMtp) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF
-                        )
+                        null
                     }
                 )
             )
@@ -4650,12 +4648,10 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                         extraContext = templateContext,
                         maxOutputToken = maxOutTokens,
                         thinkingConfig = thinkingConfig,
-                        speculativeDecodingConfig = if (isNpu) {
-                            null
+                        speculativeDecodingConfig = if (!isNpu && useMtp) {
+                            SpeculativeDecodingConfig(mode = SpeculativeDecodingMode.ON)
                         } else {
-                            SpeculativeDecodingConfig(
-                                mode = if (useMtp) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF
-                            )
+                            null
                         }
                     )
                 )
@@ -5167,12 +5163,10 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                         maxOutputToken = maxOutTokens,
                         thinkingConfig = thinkingCfg,
                         prefillPrefaceOnInit = false,
-                        speculativeDecodingConfig = if (isNpu) {
-                            null
+                        speculativeDecodingConfig = if (!isNpu && useMtp) {
+                            SpeculativeDecodingConfig(mode = SpeculativeDecodingMode.ON)
                         } else {
-                            SpeculativeDecodingConfig(
-                                mode = if (useMtp) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF
-                            )
+                            null
                         }
                     )
                 )
@@ -5319,12 +5313,10 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                         maxOutputToken = maxOutTokens,
                         thinkingConfig = thinkingCfg,
                         prefillPrefaceOnInit = true,
-                        speculativeDecodingConfig = if (isNpu) {
-                            null
+                        speculativeDecodingConfig = if (!isNpu && useMtp) {
+                            SpeculativeDecodingConfig(mode = SpeculativeDecodingMode.ON)
                         } else {
-                            SpeculativeDecodingConfig(
-                                mode = if (useMtp) SpeculativeDecodingMode.ON else SpeculativeDecodingMode.OFF
-                            )
+                            null
                         }
                     )
                 )

@@ -2,6 +2,26 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.53.0] - 2026-12-20
+
+### Fixed
+- **Android 15 SELinux-Compliant Qualcomm NPU Packaging & Symlinked Dispatch Dir (`app/build.gradle.kts`, `AndroidManifest.xml`, `LiteRtNpuLibraryManager`):**
+  - Packaged all 8 ARM64 QAIRT `2.52.0` host libraries (`libQnnHtp.so`, `libQnnSystem.so`, `libQnnHtpV{69,73,75,79,81,85}Stub.so`, all 16 KB `0x4000`-aligned) directly into `jniLibs/arm64-v8a/` (`nativeLibraryDir`) so Android 15 allows `dlopen()` cleanly, keeping only the 6 Hexagon DSP Skels (`ELF machine 164`) compressed in `assets/qnnlibs_litert/`.
+  - Updated `LiteRtNpuLibraryManager` to build isolated per-vendor dispatch directories using symbolic links (`Os.symlink` / `Files.createSymbolicLink`) directly into `nativeLibraryDir` (never copying ARM64 `.so` binaries into `noBackupFilesDir`), purging conflicting vendor dispatch/plugin entries including broken symlinks.
+  - Removed `libQnnHtp.so` and `libQnnSystem.so` from `<uses-native-library>` in `AndroidManifest.xml` so older vendor system QNN libraries cannot shadow the bundled QAIRT `2.52.0` runtime.
+- **Restored LiteRT `2.4.2` + QAIRT `2.52.0` Stability & Scoped Gemma 4 E2B NPU Recovery (`app/build.gradle.kts`, `OnDeviceAotCompiler`, `GemmaTextProcessor`, `SmartPipeline`):**
+  - Reverted `litert`, `litert-gpu`, and `litert-npu-runtime-*` back to `2.4.2` and `qnn-runtime` back to `2.52.0` (aligned with `litertlm-android:0.19.1`), and left `speculativeDecodingConfig = null` on NPU paths.
+  - Removed aggressive global `requiresExclusiveNpuStaging` teardown across non-Gemma engines and replaced it with a surgical retry-once fallback solely when `Gemma 4 E2B` (`NPU_AOT`) initialization fails while a LiteRT NPU STT session is loaded.
+  - Kept the `"Loading Voz"` status fix in `StreamingDictationSession` and `SmartPipeline`.
+- **Storage Indicator Accuracy, `GEMMA_4_E2B` Handling & Live Refresh (`ModelSettings`, `SpeechRecognitionSettingsSection`):**
+  - Added `DesertAntModelStorage.computeStorageBreakdown(...)` using real on-disk bytes (never inflated `expectedBytes`) and clamping multi-variant totals so `In use + Unused == Total`.
+  - Fixed `gemma4VariantOwnFiles` / `canDeleteGemma4Variant` so `NPU_AOT` never aliases `STANDARD` when `aotSoc == null`, added `GEMMA_4_E2B` to `deleteAllInactiveModels`, and fixed `GEMMA_4_E2B` Storage badges (`Active` / no false `Partial`), variant counts, and action button suppression.
+  - Added `ON_RESUME` lifecycle refresh plus reactive refresh keys for active downloads, pause/error states, and AoT compilation.
+
+### Changed
+- **Removed Manual Acceleration Selector (`SpeechRecognitionSettingsSection`, `ModelSettings`):**
+  - Removed the `Acceleration` (`Auto` / `NPU` / `GPU` / `CPU`) radio selector card from Settings and locked `ModelSettings.load()` / `save()` unconditionally to `HardwareAccelerator.AUTO` (resetting any legacy saved manual selection automatically).
+
 ## [2.52.0] - 2026-12-19
 
 ### Fixed

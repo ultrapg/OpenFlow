@@ -81,7 +81,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -111,6 +110,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.voicebubble.openflow.core.speech.AotArtifactKind
 import com.voicebubble.openflow.core.speech.AotCompileSessionState
 import com.voicebubble.openflow.core.speech.AotCompileState
@@ -140,7 +142,6 @@ import com.voicebubble.openflow.settings.FluidSpeechProVariant
 import com.voicebubble.openflow.settings.Gemma4E2bAotSoc
 import com.voicebubble.openflow.settings.Gemma4E2bVariant
 import com.voicebubble.openflow.settings.GemmaPromptPreset
-import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.LlmBenchmarkSample
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmProviderMode
@@ -193,6 +194,17 @@ fun SpeechRecognitionSettingsSection(
 
     var storageRefreshTick by remember { mutableIntStateOf(0) }
     var aotRefreshTick by remember { mutableIntStateOf(0) }
+    var resumeRefreshTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeRefreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var newVocabInput by remember { mutableStateOf("") }
     var customPromptDraft by remember { mutableStateOf(settings.gemmaCustomPrompt) }
     LaunchedEffect(settings.gemmaCustomPrompt) {
@@ -228,12 +240,20 @@ fun SpeechRecognitionSettingsSection(
     val activeGemma4AotSoc = remember { Gemma4E2bAotSoc.detectCurrentDevice() }
     var isDeletingStorage by remember { mutableStateOf(false) }
     var storageActionFeedback by remember { mutableStateOf<String?>(null) }
+    val downloadProgressBucket = downloadState.modelDownloadedBytes / (5L * 1024L * 1024L)
     LaunchedEffect(
         settings,
         storageRefreshTick,
+        resumeRefreshTick,
         storageVersion,
+        aotRefreshTick,
+        aotCompileSession.isCompiling,
         downloadState.isRunning,
+        downloadState.isPaused,
         downloadState.isCompleted,
+        downloadState.activeModel,
+        downloadProgressBucket,
+        downloadState.errorMessage,
         downloadState.pendingAutoEnableModels,
         downloadState.activeNemotronChunkSize,
         downloadState.activeParakeetVariant,
@@ -307,7 +327,12 @@ fun SpeechRecognitionSettingsSection(
                 }
             }
             val gemma4Variants = DesertAntModelStorage.downloadedGemma4Variants(context, activeGemma4AotSoc)
-            val gemma4VariantBytes = Gemma4E2bVariant.entries.associateWith { v ->
+            val gemma4Candidates = if (activeGemma4AotSoc != null) {
+                Gemma4E2bVariant.entries
+            } else {
+                listOf(Gemma4E2bVariant.STANDARD)
+            }
+            val gemma4VariantBytes = gemma4Candidates.associateWith { v ->
                 DesertAntModelStorage.gemma4VariantDiskBytes(context, v, activeGemma4AotSoc)
             }
             SnapshotRefreshBundle(
@@ -3737,9 +3762,7 @@ fun SpeechRecognitionSettingsSection(
                                             verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             val npuProfile = remember { NpuHardwareManager.detectHardwareProfile() }
-                                            val hexagonEnabled = npuProfile.vendor == NpuVendor.QUALCOMM_HEXAGON &&
-                                                (settings.hardwareAccelerator == HardwareAccelerator.AUTO ||
-                                                    settings.hardwareAccelerator == HardwareAccelerator.NPU)
+                                            val hexagonEnabled = npuProfile.vendor == NpuVendor.QUALCOMM_HEXAGON
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -3759,7 +3782,7 @@ fun SpeechRecognitionSettingsSection(
                                                 text = if (hexagonEnabled) {
                                                     "Runs GGUF Q8_0 directly on Qualcomm Hexagon HTP (no compile needed)."
                                                 } else {
-                                                    "Hexagon HTP activates on Snapdragon devices with Acceleration set to Auto or NPU."
+                                                    "Hexagon HTP activates automatically on supported Snapdragon devices."
                                                 },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -4459,97 +4482,7 @@ fun SpeechRecognitionSettingsSection(
             }
         }
 
-        // 5. Hardware Acceleration Selector (Auto / NPU / GPU / CPU) across all STT & AI models
-        val accelEnabled = true
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Acceleration",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Active: ${pipelineStatus.activeAcceleratorLabel}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = pipelineStatus.detectedNpuSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        val aotHardwareSummary = remember(pipelineStatus.detectedNpuSummary) {
-                            OnDeviceAotCompiler.hardwareAoTCapabilitySummary(context)
-                        }
-                        Text(
-                            text = aotHardwareSummary,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Default.Bolt,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                HardwareAccelerator.entries.forEach { accelerator ->
-                    val selected = settings.hardwareAccelerator == accelerator
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = accelEnabled) {
-                                if (!selected) {
-                                    persistAndReload(settings.copy(hardwareAccelerator = accelerator))
-                                }
-                            }
-                            .padding(vertical = 4.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = selected,
-                            enabled = accelEnabled,
-                            onClick = {
-                                if (!selected) {
-                                    persistAndReload(settings.copy(hardwareAccelerator = accelerator))
-                                }
-                            }
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = accelerator.displayName,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                            )
-                            Text(
-                                text = accelerator.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 6. Custom Vocabulary Editor (Supported by Voz and by AI Formatting under Nemotron)
+        // 5. Custom Vocabulary Editor (Supported by Voz and by AI Formatting under Nemotron)
         val vocabEnabled = !isNemotronSelected || settings.isAiPostProcessingActive
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -4707,7 +4640,6 @@ fun SpeechRecognitionSettingsSection(
             downloadedStatusMap[model] == true || (diskBytesMap[model] ?: 0L) > 0L
         }
         val notOnDiskModels = storageModels.filter { it !in onDiskModels }
-        val totalUsedBytes = DesertAntModel.entries.sumOf { diskBytesMap[it] ?: 0L }
         val unusedModelsOnDisk = DesertAntModel.entries.filter { model ->
             val onDisk = downloadedStatusMap[model] == true || (diskBytesMap[model] ?: 0L) > 0L
             settings.canDeleteModel(model) && onDisk
@@ -4753,26 +4685,47 @@ fun SpeechRecognitionSettingsSection(
         } else {
             cachedOrPartialGemma4Variants.filter { settings.canDeleteGemma4Variant(it, activeGemma4AotSoc) }
         }
-        val reclaimableBytes = (
-            unusedModelsOnDisk.sumOf { model ->
-                maxOf(diskBytesMap[model] ?: 0L, if (downloadedStatusMap[model] == true) model.expectedBytes else 0L)
-            } + unusedNemotronChunksOnDisk.sumOf { chunk ->
-                nemotronChunkBytesMap[chunk] ?: 0L
-            } + unusedParakeetVariantsOnDisk.sumOf { variant ->
-                parakeetVariantBytesMap[variant] ?: 0L
-            } + unusedCohereVariantsOnDisk.sumOf { variant ->
-                cohereVariantBytesMap[variant] ?: 0L
-            } + unusedParakeetV3VariantsOnDisk.sumOf { variant ->
-                parakeetV3VariantBytesMap[variant] ?: 0L
-            } + unusedFluidVariantsOnDisk.sumOf { variant ->
-                fluidSpeechVariantBytesMap[variant] ?: 0L
-            } + unusedWhisperVariantsOnDisk.sumOf { key ->
-                whisperVariantBytesMap[key] ?: 0L
-            } + unusedGemma4VariantsOnDisk.sumOf { variant ->
-                gemma4VariantBytesMap[variant] ?: 0L
+        val unusedVariantBytesByModel = buildMap<DesertAntModel, Long> {
+            put(
+                DesertAntModel.NEMOTRON_3_5_INT8,
+                unusedNemotronChunksOnDisk.sumOf { nemotronChunkBytesMap[it] ?: 0L }
+            )
+            put(
+                DesertAntModel.PARAKEET_ULTRA,
+                unusedParakeetVariantsOnDisk.sumOf { parakeetVariantBytesMap[it] ?: 0L }
+            )
+            put(
+                DesertAntModel.COHERE_TRANSCRIBE_2_NANO,
+                unusedCohereVariantsOnDisk.sumOf { cohereVariantBytesMap[it] ?: 0L }
+            )
+            put(
+                DesertAntModel.PARAKEET_V3,
+                unusedParakeetV3VariantsOnDisk.sumOf { parakeetV3VariantBytesMap[it] ?: 0L }
+            )
+            put(
+                DesertAntModel.FLUID_SPEECH_PRO,
+                unusedFluidVariantsOnDisk.sumOf { fluidSpeechVariantBytesMap[it] ?: 0L }
+            )
+            WhisperModelFamily.entries.forEach { wf ->
+                val wfUnusedBytes = unusedWhisperVariantsOnDisk
+                    .filter { it.first == wf }
+                    .sumOf { whisperVariantBytesMap[it] ?: 0L }
+                put(wf.desertAntModel, wfUnusedBytes)
             }
-        ).coerceAtMost(totalUsedBytes)
-        val activeBytes = (totalUsedBytes - reclaimableBytes).coerceAtLeast(0L)
+            put(
+                DesertAntModel.GEMMA_4_E2B,
+                unusedGemma4VariantsOnDisk.sumOf { gemma4VariantBytesMap[it] ?: 0L }
+            )
+        }
+        val storageBreakdown = DesertAntModelStorage.computeStorageBreakdown(
+            diskBytesByModel = diskBytesMap,
+            unusedModels = unusedModelsOnDisk,
+            unusedVariantBytesByModel = unusedVariantBytesByModel
+        )
+        val totalUsedBytes = storageBreakdown.totalUsedBytes
+        val reclaimableBytes = storageBreakdown.reclaimableBytes
+        val activeBytes = storageBreakdown.activeBytes
+        val isGemma4Active = settings.isLocalLlmEnabled && settings.selectedLlmModel == LlmModelChoice.GEMMA_4_E2B
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -4968,6 +4921,7 @@ fun SpeechRecognitionSettingsSection(
                                 (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO && cachedOrPartialCohereVariants.isNotEmpty()) ||
                                 (model == DesertAntModel.PARAKEET_V3 && cachedOrPartialParakeetV3Variants.isNotEmpty()) ||
                                 (model == DesertAntModel.FLUID_SPEECH_PRO && cachedOrPartialFluidVariants.isNotEmpty()) ||
+                                (model == DesertAntModel.GEMMA_4_E2B && cachedOrPartialGemma4Variants.isNotEmpty()) ||
                                 (whisperFamilyForModel != null && wfVariantsOnDisk.isNotEmpty())
                             ) -> Triple(
                             "Active",
@@ -4980,6 +4934,7 @@ fun SpeechRecognitionSettingsSection(
                             model != DesertAntModel.COHERE_TRANSCRIBE_2_NANO &&
                             model != DesertAntModel.PARAKEET_V3 &&
                             model != DesertAntModel.FLUID_SPEECH_PRO &&
+                            model != DesertAntModel.GEMMA_4_E2B &&
                             whisperFamilyForModel == null -> Triple(
                             "Partial",
                             MaterialTheme.colorScheme.errorContainer,
@@ -5012,6 +4967,10 @@ fun SpeechRecognitionSettingsSection(
                             val variantWord = if (cachedOrPartialFluidVariants.size == 1) "variant" else "variants"
                             "${cachedOrPartialFluidVariants.size} $variantWord"
                         }
+                        model == DesertAntModel.GEMMA_4_E2B -> {
+                            val variantWord = if (cachedOrPartialGemma4Variants.size == 1) "variant" else "variants"
+                            "${cachedOrPartialGemma4Variants.size} $variantWord"
+                        }
                         whisperFamilyForModel != null -> {
                             val variantWord = if (wfVariantsOnDisk.size == 1) "variant" else "variants"
                             "${wfVariantsOnDisk.size} $variantWord"
@@ -5043,6 +5002,9 @@ fun SpeechRecognitionSettingsSection(
                             (model == DesertAntModel.FLUID_SPEECH_PRO &&
                                 isFluidSpeechSelected &&
                                 unusedFluidVariantsOnDisk.isEmpty()) ||
+                            (model == DesertAntModel.GEMMA_4_E2B &&
+                                isGemma4Active &&
+                                unusedGemma4VariantsOnDisk.isEmpty()) ||
                             (whisperFamilyForModel != null &&
                                 activeWhisperFamily == whisperFamilyForModel &&
                                 wfUnusedVariantsOnDisk.isEmpty())
@@ -5257,6 +5219,7 @@ fun SpeechRecognitionSettingsSection(
                                         model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> Unit
                                         (model == DesertAntModel.PARAKEET_V3 && !isParakeetV3Selected) ||
                                             (model == DesertAntModel.FLUID_SPEECH_PRO && !isFluidSpeechSelected) ||
+                                            (model == DesertAntModel.GEMMA_4_E2B && !isGemma4Active) ||
                                             (whisperFamilyForModel != null && activeWhisperFamily != whisperFamilyForModel) -> {
                                             OutlinedButton(
                                                 enabled = !isDeletingStorage,
@@ -5315,6 +5278,7 @@ fun SpeechRecognitionSettingsSection(
                                         }
                                         model == DesertAntModel.PARAKEET_V3 ||
                                             model == DesertAntModel.FLUID_SPEECH_PRO ||
+                                            model == DesertAntModel.GEMMA_4_E2B ||
                                             whisperFamilyForModel != null -> Unit
                                         canDelete -> {
                                             OutlinedButton(

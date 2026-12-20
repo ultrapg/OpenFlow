@@ -39,8 +39,8 @@ android {
         applicationId = "com.voicebubble.openflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 94
-        versionName = "2.52.0"
+        versionCode = 95
+        versionName = "2.53.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -86,6 +86,7 @@ android {
             assets.srcDir(layout.buildDirectory.dir("generated/qnnlibs_litert_assets"))
             assets.srcDir(layout.buildDirectory.dir("generated/qnnlibs_prepare_assets"))
             assets.srcDir(layout.buildDirectory.dir("generated/llama_hexagon/assets"))
+            jniLibs.srcDir(layout.buildDirectory.dir("generated/qnnlibs_litert_jni"))
             jniLibs.srcDir(layout.buildDirectory.dir("generated/llama_hexagon/jniLibs"))
         }
     }
@@ -197,11 +198,11 @@ dependencies {
     // Lifecycle service
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")
 
-    // Unified LiteRT 2.5.0 Core & GPU OpenCL/GL Accelerator (paired with LiteRT-LM 0.19.1, which is
-    // Java 21 / AGP 8.7 compatible and shares the identical LiteRtDispatchQueryInterface ABI while
-    // picking up LiteRT 2.5.0's mutex-guarded Qualcomm Dispatch re-init fix & Android 34+ heap purge).
-    implementation("com.google.ai.edge.litert:litert:2.5.0")
-    implementation("com.google.ai.edge.litert:litert-gpu:2.5.0")
+    // Unified LiteRT 2.4.2 Core & GPU OpenCL/GL Accelerator (declared before ai.desertant:* so pickFirsts
+    // packages LiteRT 2.4.2's libLiteRt.so & libLiteRtClGlAccelerator.so aligned with LiteRT-LM 0.19.1
+    // and the LiteRtDispatchQueryInterface ABI while preserving C-API compatibility with Voz & Ear).
+    implementation("com.google.ai.edge.litert:litert:2.4.2")
+    implementation("com.google.ai.edge.litert:litert-gpu:2.4.2")
 
     // Desert Ant Labs Audio AI Ecosystem
     implementation("ai.desertant:voz:4.0.0")
@@ -210,11 +211,11 @@ dependencies {
     // ONNX Runtime Android (1.27.0 adds 2-bit MatMulNBits for Parakeet Redux + NNAPI/XNNPACK EPs)
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.27.0")
 
-    // Google AI Edge LiteRT-LM 0.19.1 & NPU Compiler/Dispatch Runtimes 2.5.0 (S1-mini, Gemma 4 E2B, Parakeet, Whisper)
+    // Google AI Edge LiteRT-LM 0.19.1 & NPU Compiler/Dispatch Runtimes 2.4.2 (S1-mini, Gemma 4 E2B, Parakeet, Whisper)
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.5.0")
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.5.0")
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.5.0")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.2")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.4.2")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.2")
 
     // Note: llama.cpp v1.1.1 + Qualcomm Hexagon HTP NPU native runtime is staged by `prepareLlamaHexagonNative`
 
@@ -228,34 +229,50 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 
-// QAIRT 2.53.0 runtime for LiteRT 2.5.0 Qualcomm Hexagon NPU dispatch, kept in compressed APK assets
-// (`assets/qnnlibs_litert/`) rather than `jniLibs` to avoid 16 KB ELF alignment issues and reduce APK bloat.
-// `libQnnHtpPrepare.so` is staged separately in `assets/qnnlibs_prepare/` for on-demand AoT compilation.
+// QAIRT 2.52.0 runtime for LiteRT 2.4.2 Qualcomm Hexagon NPU dispatch:
+// - ARM64 host libraries (`libQnnHtp.so`, `libQnnSystem.so`, `libQnnHtpV*Stub.so`) all have 16 KB
+//   (`0x4000`) ELF LOAD alignment and are packaged in `jniLibs/arm64-v8a/` so Android 15 SELinux
+//   allows `dlopen()` directly from `nativeLibraryDir` (symlinked into the per-vendor dispatch dir).
+// - Hexagon DSP Skels (`ELF machine 164`) are streamed via FastRPC (`ADSP_LIBRARY_PATH`), so they
+//   stay compressed in `assets/qnnlibs_litert/`.
+// - `libQnnHtpPrepare.so` is staged separately in `assets/qnnlibs_prepare/` for on-demand AoT compilation.
 val litertQnnRuntime by configurations.creating {
     isTransitive = false
 }
 
 dependencies {
-    add("litertQnnRuntime", "com.qualcomm.qti:qnn-runtime:2.53.0@aar")
+    add("litertQnnRuntime", "com.qualcomm.qti:qnn-runtime:2.52.0@aar")
+}
+
+val extractLitertQnnArm64Libs = tasks.register<Sync>("extractLitertQnnArm64Libs") {
+    from({ zipTree(litertQnnRuntime.singleFile) }) {
+        include(
+            "jni/arm64-v8a/libQnnSystem.so",
+            "jni/arm64-v8a/libQnnHtp.so",
+            "jni/arm64-v8a/libQnnHtpV69Stub.so",
+            "jni/arm64-v8a/libQnnHtpV73Stub.so",
+            "jni/arm64-v8a/libQnnHtpV75Stub.so",
+            "jni/arm64-v8a/libQnnHtpV79Stub.so",
+            "jni/arm64-v8a/libQnnHtpV81Stub.so",
+            "jni/arm64-v8a/libQnnHtpV85Stub.so"
+        )
+        eachFile {
+            path = name
+        }
+        includeEmptyDirs = false
+    }
+    into(layout.buildDirectory.dir("generated/qnnlibs_litert_jni/arm64-v8a"))
 }
 
 val extractLitertQnnLibs = tasks.register<Sync>("extractLitertQnnLibs") {
     from({ zipTree(litertQnnRuntime.singleFile) }) {
         include(
-            "jni/arm64-v8a/libQnnSystem.so",
-            "jni/arm64-v8a/libQnnHtp.so",
             "jni/arm64-v8a/libQnnHtpV69Skel.so",
-            "jni/arm64-v8a/libQnnHtpV69Stub.so",
             "jni/arm64-v8a/libQnnHtpV73Skel.so",
-            "jni/arm64-v8a/libQnnHtpV73Stub.so",
             "jni/arm64-v8a/libQnnHtpV75Skel.so",
-            "jni/arm64-v8a/libQnnHtpV75Stub.so",
             "jni/arm64-v8a/libQnnHtpV79Skel.so",
-            "jni/arm64-v8a/libQnnHtpV79Stub.so",
             "jni/arm64-v8a/libQnnHtpV81Skel.so",
-            "jni/arm64-v8a/libQnnHtpV81Stub.so",
-            "jni/arm64-v8a/libQnnHtpV85Skel.so",
-            "jni/arm64-v8a/libQnnHtpV85Stub.so"
+            "jni/arm64-v8a/libQnnHtpV85Skel.so"
         )
         eachFile {
             path = name
@@ -405,11 +422,13 @@ tasks.configureEach {
         (name.startsWith("generate") && name.contains("Assets")) ||
         name.contains("lint", ignoreCase = true)
     ) {
+        dependsOn(extractLitertQnnArm64Libs)
         dependsOn(extractLitertQnnLibs)
         dependsOn(extractLitertQnnPrepare)
         dependsOn(prepareLlamaHexagonNative)
     }
     if (name == "preBuild") {
+        dependsOn(extractLitertQnnArm64Libs)
         dependsOn(extractLitertQnnLibs)
         dependsOn(extractLitertQnnPrepare)
         dependsOn(prepareLlamaHexagonNative)
@@ -418,6 +437,7 @@ tasks.configureEach {
         name.startsWith("buildCMake") ||
         (name.startsWith("merge") && name.contains("JniLib"))
     ) {
+        dependsOn(extractLitertQnnArm64Libs)
         dependsOn(prepareLlamaHexagonNative)
     }
 }

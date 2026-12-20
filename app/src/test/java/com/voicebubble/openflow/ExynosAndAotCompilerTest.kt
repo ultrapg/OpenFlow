@@ -24,6 +24,8 @@ import com.voicebubble.openflow.core.speech.NpuHardwareManager
 import com.voicebubble.openflow.core.speech.NpuVendor
 import com.voicebubble.openflow.core.speech.OnDeviceAotCompiler
 import com.voicebubble.openflow.core.speech.SmartPipeline
+import com.voicebubble.openflow.settings.DesertAntModel
+import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.ExynosAotSoc
 import com.voicebubble.openflow.settings.FluidSpeechProVariant
 import com.voicebubble.openflow.settings.Gemma4E2bAotSoc
@@ -634,127 +636,54 @@ class ExynosAndAotCompilerTest {
     }
 
     @Test
-    fun `requiresExclusiveNpuStaging isolates Gemma 4 E2B NPU AoT from LiteRT NPU STT only`() {
-        // Exclusive staging required for Gemma 4 E2B NPU AoT + LiteRT STT engines
-        assertTrue(
-            SmartPipeline.requiresExclusiveNpuStaging(
-                sttEngine = SttEngine.PARAKEET_ULTRA,
-                isRemoteVozActive = false,
-                parakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU,
-                parakeetV3Variant = ParakeetV3Variant.ONNX_INT8,
-                llmChoice = LlmModelChoice.GEMMA_4_E2B,
-                gemma4Variant = Gemma4E2bVariant.NPU_AOT
-            )
-        )
-        assertTrue(
-            SmartPipeline.requiresExclusiveNpuStaging(
-                sttEngine = SttEngine.PARAKEET_ULTRA,
-                isRemoteVozActive = false,
-                parakeetUltraVariant = ParakeetUltraVariant.LITERT_FP16,
-                parakeetV3Variant = ParakeetV3Variant.ONNX_INT8,
-                llmChoice = LlmModelChoice.GEMMA_4_E2B,
-                gemma4Variant = Gemma4E2bVariant.NPU_AOT
-            )
-        )
-        assertTrue(
-            SmartPipeline.requiresExclusiveNpuStaging(
-                sttEngine = SttEngine.PARAKEET_V3,
-                isRemoteVozActive = false,
-                parakeetUltraVariant = ParakeetUltraVariant.ONNX_INT8,
-                parakeetV3Variant = ParakeetV3Variant.LITERT_NPU,
-                llmChoice = LlmModelChoice.GEMMA_4_E2B,
-                gemma4Variant = Gemma4E2bVariant.NPU_AOT
-            )
-        )
-        assertTrue(
-            SmartPipeline.requiresExclusiveNpuStaging(
-                sttEngine = SttEngine.PARAKEET_V3,
-                isRemoteVozActive = false,
-                parakeetUltraVariant = ParakeetUltraVariant.ONNX_INT8,
-                parakeetV3Variant = ParakeetV3Variant.LITERT_INT8,
-                llmChoice = LlmModelChoice.GEMMA_4_E2B,
-                gemma4Variant = Gemma4E2bVariant.NPU_AOT
-            )
-        )
-        assertTrue(
-            SmartPipeline.requiresExclusiveNpuStaging(
-                sttEngine = SttEngine.VOZ_EAR,
-                isRemoteVozActive = false,
-                parakeetUltraVariant = ParakeetUltraVariant.ONNX_INT8,
-                parakeetV3Variant = ParakeetV3Variant.ONNX_INT8,
-                llmChoice = LlmModelChoice.GEMMA_4_E2B,
-                gemma4Variant = Gemma4E2bVariant.NPU_AOT
+    fun `computeStorageBreakdown uses real disk bytes and clamps multi-variant totals`() {
+        val activeGemmaBytes = 2_150_000_000L
+        val unusedWhisperQ4Bytes = 520_000_000L // smaller than Whisper Large V3 expectedBytes
+        val parakeetTotalBytes = 1_100_000_000L
+        val parakeetUnusedVariantBytes = 1_500_000_000L // intentionally > model total to test clamp
+
+        val breakdown = DesertAntModelStorage.computeStorageBreakdown(
+            diskBytesByModel = mapOf(
+                DesertAntModel.GEMMA_4_E2B to activeGemmaBytes,
+                DesertAntModel.WHISPER_LARGE_V3 to unusedWhisperQ4Bytes,
+                DesertAntModel.PARAKEET_ULTRA to parakeetTotalBytes
+            ),
+            unusedModels = listOf(DesertAntModel.WHISPER_LARGE_V3),
+            unusedVariantBytesByModel = mapOf(
+                DesertAntModel.WHISPER_LARGE_V3 to 999_000_000L, // ignored because whole model is unused
+                DesertAntModel.PARAKEET_ULTRA to parakeetUnusedVariantBytes
             )
         )
 
-        // Co-residency allowed for ONNX STT, remote Voz, standard Gemma 4 E2B, or other LLMs
-        assertFalse(
-            SmartPipeline.requiresExclusiveNpuStaging(
-                sttEngine = SttEngine.PARAKEET_ULTRA,
-                isRemoteVozActive = false,
-                parakeetUltraVariant = ParakeetUltraVariant.ONNX_INT8,
-                parakeetV3Variant = ParakeetV3Variant.ONNX_INT8,
-                llmChoice = LlmModelChoice.GEMMA_4_E2B,
-                gemma4Variant = Gemma4E2bVariant.NPU_AOT
-            )
+        val expectedTotal = activeGemmaBytes + unusedWhisperQ4Bytes + parakeetTotalBytes
+        val expectedReclaimable = unusedWhisperQ4Bytes + parakeetTotalBytes
+        assertEquals(expectedTotal, breakdown.totalUsedBytes)
+        assertEquals(expectedReclaimable, breakdown.reclaimableBytes)
+        assertEquals(activeGemmaBytes, breakdown.activeBytes)
+        assertEquals(breakdown.totalUsedBytes, breakdown.activeBytes + breakdown.reclaimableBytes)
+    }
+
+    @Test
+    fun `gemma4VariantOwnFiles and canDeleteGemma4Variant protect standard Gemma 4 when aotSoc is null`() {
+        assertTrue(DesertAntModelStorage.gemma4VariantOwnFiles(Gemma4E2bVariant.NPU_AOT, null).isEmpty())
+        assertEquals(
+            listOf(LlmModelChoice.GEMMA_4_E2B.modelFileName),
+            DesertAntModelStorage.gemma4VariantOwnFiles(Gemma4E2bVariant.STANDARD, null)
         )
-        assertFalse(
-            SmartPipeline.requiresExclusiveNpuStaging(
-                sttEngine = SttEngine.PARAKEET_V3,
-                isRemoteVozActive = false,
-                parakeetUltraVariant = ParakeetUltraVariant.ONNX_INT8,
-                parakeetV3Variant = ParakeetV3Variant.ONNX_INT8,
-                llmChoice = LlmModelChoice.GEMMA_4_E2B,
-                gemma4Variant = Gemma4E2bVariant.NPU_AOT
-            )
+        assertEquals(
+            listOf(Gemma4E2bAotSoc.QUALCOMM_SM8750.fileName),
+            DesertAntModelStorage.gemma4VariantOwnFiles(Gemma4E2bVariant.NPU_AOT, Gemma4E2bAotSoc.QUALCOMM_SM8750)
         )
-        for (onnxEngine in listOf(
-            SttEngine.FLUID_SPEECH_PRO,
-            SttEngine.COHERE_TRANSCRIBE_2_NANO,
-            SttEngine.PARAKEET_REDUX,
-            SttEngine.NEMOTRON_3_5_LIVE
-        )) {
-            assertFalse(
-                SmartPipeline.requiresExclusiveNpuStaging(
-                    sttEngine = onnxEngine,
-                    isRemoteVozActive = false,
-                    parakeetUltraVariant = ParakeetUltraVariant.ONNX_INT8,
-                    parakeetV3Variant = ParakeetV3Variant.ONNX_INT8,
-                    llmChoice = LlmModelChoice.GEMMA_4_E2B,
-                    gemma4Variant = Gemma4E2bVariant.NPU_AOT
-                )
-            )
-        }
-        assertFalse(
-            SmartPipeline.requiresExclusiveNpuStaging(
-                sttEngine = SttEngine.VOZ_EAR,
-                isRemoteVozActive = true,
-                parakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU,
-                parakeetV3Variant = ParakeetV3Variant.LITERT_NPU,
-                llmChoice = LlmModelChoice.GEMMA_4_E2B,
-                gemma4Variant = Gemma4E2bVariant.NPU_AOT
-            )
+
+        val gemmaStandard = ModelSettings(
+            gemmaEnabled = true,
+            selectedLlmModel = LlmModelChoice.GEMMA_4_E2B,
+            gemma4E2bVariant = Gemma4E2bVariant.NPU_AOT
         )
-        assertFalse(
-            SmartPipeline.requiresExclusiveNpuStaging(
-                sttEngine = SttEngine.PARAKEET_ULTRA,
-                isRemoteVozActive = false,
-                parakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU,
-                parakeetV3Variant = ParakeetV3Variant.LITERT_NPU,
-                llmChoice = LlmModelChoice.GEMMA_4_E2B,
-                gemma4Variant = Gemma4E2bVariant.STANDARD
-            )
-        )
-        assertFalse(
-            SmartPipeline.requiresExclusiveNpuStaging(
-                sttEngine = SttEngine.PARAKEET_ULTRA,
-                isRemoteVozActive = false,
-                parakeetUltraVariant = ParakeetUltraVariant.LITERT_NPU,
-                parakeetV3Variant = ParakeetV3Variant.LITERT_NPU,
-                llmChoice = LlmModelChoice.S1_MINI,
-                gemma4Variant = Gemma4E2bVariant.NPU_AOT
-            )
-        )
+        assertFalse(gemmaStandard.canDeleteGemma4Variant(Gemma4E2bVariant.NPU_AOT, null))
+        assertFalse(gemmaStandard.canDeleteGemma4Variant(Gemma4E2bVariant.STANDARD, null))
+        assertTrue(gemmaStandard.copy(gemmaEnabled = false).canDeleteGemma4Variant(Gemma4E2bVariant.STANDARD, null))
+        assertFalse(gemmaStandard.copy(gemmaEnabled = false).canDeleteGemma4Variant(Gemma4E2bVariant.NPU_AOT, null))
     }
 
     @Test
@@ -764,10 +693,10 @@ class ExynosAndAotCompilerTest {
     }
 
     @Test
-    fun `runtime stamps align on LiteRT 2_5_0, LiteRT-LM 0_19_1, and QAIRT 2_53`() {
-        assertEquals("2.53", LiteRtNpuLibraryManager.QAIRT_VERSION)
-        assertTrue(OnDeviceAotCompiler.RUNTIME_VERSION_STAMP.contains("litert_2.5.0"))
+    fun `runtime stamps align on LiteRT 2_4_2, LiteRT-LM 0_19_1, and QAIRT 2_52`() {
+        assertEquals("2.52", LiteRtNpuLibraryManager.QAIRT_VERSION)
+        assertTrue(OnDeviceAotCompiler.RUNTIME_VERSION_STAMP.contains("litert_2.4.2"))
         assertTrue(OnDeviceAotCompiler.RUNTIME_VERSION_STAMP.contains("lm_0.19.1"))
-        assertTrue(OnDeviceAotCompiler.RUNTIME_VERSION_STAMP.contains("qnn_2.53"))
+        assertTrue(OnDeviceAotCompiler.RUNTIME_VERSION_STAMP.contains("qnn_2.52"))
     }
 }

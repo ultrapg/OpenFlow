@@ -307,7 +307,7 @@ class ParakeetUltraTest {
             val nativeDir = File(tempRoot, "jniLibs").apply { mkdirs() }
             val targetDir = File(tempRoot, "isolated_qualcomm").apply { mkdirs() }
 
-            // Simulate all 4 vendor dispatch + compiler plugin libs packaged in nativeLibraryDir
+            // Simulate all 4 vendor dispatch + compiler plugin libs and ARM64 QNN libs in nativeLibraryDir
             listOf(
                 "libLiteRtDispatch_GoogleTensor.so",
                 "libLiteRtDispatch_MediaTek.so",
@@ -316,15 +316,22 @@ class ParakeetUltraTest {
                 "libLiteRtCompilerPlugin_google_tensor.so",
                 "libLiteRtCompilerPlugin_MediaTek.so",
                 "libLiteRtCompilerPlugin_Qualcomm.so",
-                "libLiteRtCompilerPlugin_Samsung.so"
+                "libLiteRtCompilerPlugin_Samsung.so",
+                "libQnnHtp.so",
+                "libQnnSystem.so",
+                "libQnnHtpV79Stub.so"
             ).forEach { File(nativeDir, it).writeBytes(ByteArray(32)) }
 
-            // Pre-populate stale conflicting vendor dispatch & compiler plugin in targetDir
+            // Pre-populate stale conflicting vendor dispatch & compiler plugin entries (including a dangling symlink)
             File(targetDir, "libLiteRtDispatch_GoogleTensor.so").writeBytes(ByteArray(16))
             File(targetDir, "libLiteRtDispatch_Samsung.so").writeBytes(ByteArray(16))
             File(targetDir, "libLiteRtCompilerPlugin_Qualcomm.so").writeBytes(ByteArray(16))
-            // QAIRT library in targetDir must remain untouched
-            File(targetDir, "libQnnHtp.so").writeBytes(ByteArray(64))
+            java.nio.file.Files.createSymbolicLink(
+                File(targetDir, "libLiteRtDispatch_MediaTek.so").toPath(),
+                File(tempRoot, "missing_mediatek.so").toPath()
+            )
+            // Linked Hexagon DSP Skel in targetDir must remain untouched
+            File(targetDir, "libQnnHtpV79Skel.so").writeBytes(ByteArray(64))
 
             val qualcommSpec = LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.QUALCOMM_HEXAGON)!!
             val okAot = LiteRtNpuLibraryManager.stageIsolatedVendorLibraries(
@@ -334,10 +341,22 @@ class ParakeetUltraTest {
                 includeCompilerPlugin = false
             )
             assertTrue(okAot)
-            assertTrue(File(targetDir, "libLiteRtDispatch_Qualcomm.so").isFile)
-            assertTrue(File(targetDir, "libQnnHtp.so").isFile)
+            listOf(
+                "libLiteRtDispatch_Qualcomm.so",
+                "libQnnHtp.so",
+                "libQnnSystem.so",
+                "libQnnHtpV79Stub.so"
+            ).forEach { libName ->
+                val link = File(targetDir, libName)
+                assertTrue("$libName must be a symbolic link", java.nio.file.Files.isSymbolicLink(link.toPath()))
+                assertEquals(
+                    File(nativeDir, libName).absolutePath,
+                    java.nio.file.Files.readSymbolicLink(link.toPath()).toString()
+                )
+            }
+            assertTrue(File(targetDir, "libQnnHtpV79Skel.so").isFile)
             assertFalse(File(targetDir, "libLiteRtDispatch_GoogleTensor.so").exists())
-            assertFalse(File(targetDir, "libLiteRtDispatch_MediaTek.so").exists())
+            assertFalse(java.nio.file.Files.isSymbolicLink(File(targetDir, "libLiteRtDispatch_MediaTek.so").toPath()))
             assertFalse(File(targetDir, "libLiteRtDispatch_Samsung.so").exists())
             assertFalse(File(targetDir, "libLiteRtCompilerPlugin_Qualcomm.so").exists())
             assertFalse(File(targetDir, "libLiteRtCompilerPlugin_google_tensor.so").exists())
@@ -350,8 +369,20 @@ class ParakeetUltraTest {
                 includeCompilerPlugin = true
             )
             assertTrue(okJit)
-            assertTrue(File(targetDir, "libLiteRtDispatch_Qualcomm.so").isFile)
-            assertTrue(File(targetDir, "libLiteRtCompilerPlugin_Qualcomm.so").isFile)
+            listOf(
+                "libLiteRtDispatch_Qualcomm.so",
+                "libLiteRtCompilerPlugin_Qualcomm.so",
+                "libQnnHtp.so",
+                "libQnnSystem.so",
+                "libQnnHtpV79Stub.so"
+            ).forEach { libName ->
+                val link = File(targetDir, libName)
+                assertTrue("$libName must be a symbolic link", java.nio.file.Files.isSymbolicLink(link.toPath()))
+                assertEquals(
+                    File(nativeDir, libName).absolutePath,
+                    java.nio.file.Files.readSymbolicLink(link.toPath()).toString()
+                )
+            }
             assertFalse(File(targetDir, "libLiteRtDispatch_GoogleTensor.so").exists())
             assertFalse(File(targetDir, "libLiteRtDispatch_Samsung.so").exists())
             assertFalse(File(targetDir, "libLiteRtCompilerPlugin_MediaTek.so").exists())

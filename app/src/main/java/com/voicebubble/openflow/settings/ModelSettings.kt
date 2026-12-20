@@ -2614,6 +2614,7 @@ data class ModelSettings(
         variant: Gemma4E2bVariant,
         aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
     ): Boolean {
+        if (aotSoc == null && variant == Gemma4E2bVariant.NPU_AOT) return false
         if (!isLocalLlmEnabled || selectedLlmModel != LlmModelChoice.GEMMA_4_E2B) return true
         return effectiveGemma4Variant(aotSoc) != variant
     }
@@ -2925,9 +2926,10 @@ data class ModelSettings(
 
             val vocabJson = prefs.getString(KEY_CUSTOM_VOCABULARY, null)
             val vocabList = parseVocabularyJson(vocabJson)
-            val accel = HardwareAccelerator.fromId(
-                prefs.getString(KEY_HARDWARE_ACCELERATOR, HardwareAccelerator.AUTO.id)
-            )
+            val accel = HardwareAccelerator.AUTO
+            if (prefs.getString(KEY_HARDWARE_ACCELERATOR, null) != HardwareAccelerator.AUTO.id) {
+                prefs.edit().putString(KEY_HARDWARE_ACCELERATOR, HardwareAccelerator.AUTO.id).apply()
+            }
             val preset = GemmaPromptPreset.fromId(
                 prefs.getString(KEY_GEMMA_PROMPT_PRESET, GemmaPromptPreset.CLEAN_AND_POLISH.id)
             )
@@ -3303,7 +3305,7 @@ data class ModelSettings(
                 .putInt(KEY_REMOTE_EAR_TIMEOUT_SECONDS, settings.remoteEarTimeoutSeconds.coerceIn(5, 120))
                 .putString(KEY_PREFERRED_LANGUAGE, validLang)
                 .putString(KEY_CUSTOM_VOCABULARY, jsonArray.toString())
-                .putString(KEY_HARDWARE_ACCELERATOR, settings.hardwareAccelerator.id)
+                .putString(KEY_HARDWARE_ACCELERATOR, HardwareAccelerator.AUTO.id)
                 .putInt(KEY_MODEL_AUTO_UNLOAD_MINUTES, validAutoUnload)
                 .putBoolean(KEY_NEMOTRON_LIVE_MODE_ENABLED, nemotronActive)
                 .putString(KEY_NEMOTRON_CHUNK_SIZE, settings.nemotronChunkSize.id)
@@ -4633,11 +4635,41 @@ object DesertAntModelStorage {
         }
     }
 
+    data class StorageBreakdown(
+        val totalUsedBytes: Long,
+        val activeBytes: Long,
+        val reclaimableBytes: Long
+    )
+
+    internal fun computeStorageBreakdown(
+        diskBytesByModel: Map<DesertAntModel, Long>,
+        unusedModels: Collection<DesertAntModel>,
+        unusedVariantBytesByModel: Map<DesertAntModel, Long>
+    ): StorageBreakdown {
+        val totalUsedBytes = DesertAntModel.entries.sumOf { (diskBytesByModel[it] ?: 0L).coerceAtLeast(0L) }
+        val unusedSet = unusedModels.toSet()
+        val unusedModelBytes = unusedSet.sumOf { (diskBytesByModel[it] ?: 0L).coerceAtLeast(0L) }
+        val unusedVariantBytes = unusedVariantBytesByModel.entries.sumOf { (model, variantBytes) ->
+            if (model in unusedSet) {
+                0L
+            } else {
+                variantBytes.coerceIn(0L, (diskBytesByModel[model] ?: 0L).coerceAtLeast(0L))
+            }
+        }
+        val reclaimableBytes = (unusedModelBytes + unusedVariantBytes).coerceIn(0L, totalUsedBytes)
+        val activeBytes = (totalUsedBytes - reclaimableBytes).coerceAtLeast(0L)
+        return StorageBreakdown(
+            totalUsedBytes = totalUsedBytes,
+            activeBytes = activeBytes,
+            reclaimableBytes = reclaimableBytes
+        )
+    }
+
     internal fun gemma4VariantOwnFiles(
         variant: Gemma4E2bVariant,
         aotSoc: Gemma4E2bAotSoc?
     ): List<String> = when (variant) {
-        Gemma4E2bVariant.NPU_AOT -> listOf(aotSoc?.fileName ?: LlmModelChoice.GEMMA_4_E2B.modelFileName)
+        Gemma4E2bVariant.NPU_AOT -> aotSoc?.let { listOf(it.fileName) } ?: emptyList()
         Gemma4E2bVariant.STANDARD -> listOf(LlmModelChoice.GEMMA_4_E2B.modelFileName)
     }
 
@@ -4984,6 +5016,16 @@ object DesertAntModelStorage {
             for (variant in cachedOrPartialWhisperVariants(context, whisperFamily)) {
                 if (settings.canDeleteWhisperVariant(whisperFamily, variant) &&
                     deleteWhisperVariantCache(context, whisperFamily, variant) > 0L
+                ) {
+                    deletedCount++
+                }
+            }
+        }
+        if (settings.isLocalLlmEnabled && settings.selectedLlmModel == LlmModelChoice.GEMMA_4_E2B) {
+            val aotSoc = Gemma4E2bAotSoc.detectCurrentDevice()
+            for (variant in cachedOrPartialGemma4Variants(context, aotSoc)) {
+                if (settings.canDeleteGemma4Variant(variant, aotSoc) &&
+                    deleteGemma4VariantCache(context, variant, aotSoc) > 0L
                 ) {
                     deletedCount++
                 }
