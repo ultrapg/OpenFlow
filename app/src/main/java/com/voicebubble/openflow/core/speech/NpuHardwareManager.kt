@@ -549,11 +549,13 @@ object NpuHardwareManager {
                     if (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport) {
                         val baseDspPath = profile.dspLibraryPath
                             ?: "/vendor/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp"
-                        val dspPath = if (isolatedDir != null) {
-                            "${isolatedDir.absolutePath};$baseDspPath"
-                        } else {
-                            baseDspPath
-                        }
+                        val existingAdsp = runCatching { Os.getenv("ADSP_LIBRARY_PATH") }.getOrNull()
+                        val existingCdsp = runCatching { Os.getenv("CDSP_LIBRARY_PATH") }.getOrNull()
+                        val dspPath = mergeDspLibraryPath(
+                            prependDir = isolatedDir?.absolutePath.orEmpty(),
+                            existingEnv = listOfNotNull(existingAdsp, existingCdsp).joinToString(";"),
+                            fallbackBase = baseDspPath
+                        )
                         Os.setenv("ADSP_LIBRARY_PATH", dspPath, true)
                         Os.setenv("CDSP_LIBRARY_PATH", dspPath, true)
                         // Use "sustained_high_performance" rather than "burst" when not in low-memory mode so
@@ -859,7 +861,13 @@ object NpuHardwareManager {
         } else if (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport) {
             val baseDspPath = profile.dspLibraryPath
                 ?: "/vendor/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp"
-            val dspPath = "${vendorDir.absolutePath};$baseDspPath"
+            val existingAdsp = runCatching { Os.getenv("ADSP_LIBRARY_PATH") }.getOrNull()
+            val existingCdsp = runCatching { Os.getenv("CDSP_LIBRARY_PATH") }.getOrNull()
+            val dspPath = mergeDspLibraryPath(
+                prependDir = vendorDir.absolutePath,
+                existingEnv = listOfNotNull(existingAdsp, existingCdsp).joinToString(";"),
+                fallbackBase = baseDspPath
+            )
             runCatching {
                 Os.setenv("ADSP_LIBRARY_PATH", dspPath, true)
                 Os.setenv("CDSP_LIBRARY_PATH", dspPath, true)
@@ -936,6 +944,38 @@ object NpuHardwareManager {
             }
         }
         return parts.distinct().joinToString(" ")
+    }
+
+    /**
+     * Merges [prependDir], all existing semicolon-separated entries from [existingEnv], and
+     * [fallbackBase] in order without duplicates so LiteRT NPU and llama.cpp Hexagon HTP never
+     * overwrite each other's `ADSP_LIBRARY_PATH` / `CDSP_LIBRARY_PATH`.
+     */
+    internal fun mergeDspLibraryPath(
+        prependDir: String,
+        existingEnv: String?,
+        fallbackBase: String
+    ): String {
+        val entries = LinkedHashSet<String>()
+        if (prependDir.isNotBlank()) {
+            prependDir.split(';').forEach { part ->
+                val trimmed = part.trim()
+                if (trimmed.isNotEmpty()) entries.add(trimmed)
+            }
+        }
+        if (!existingEnv.isNullOrBlank()) {
+            existingEnv.split(';').forEach { part ->
+                val trimmed = part.trim()
+                if (trimmed.isNotEmpty()) entries.add(trimmed)
+            }
+        }
+        if (fallbackBase.isNotBlank()) {
+            fallbackBase.split(';').forEach { part ->
+                val trimmed = part.trim()
+                if (trimmed.isNotEmpty()) entries.add(trimmed)
+            }
+        }
+        return entries.joinToString(";")
     }
 
     private fun readSystemProperty(key: String): String? {

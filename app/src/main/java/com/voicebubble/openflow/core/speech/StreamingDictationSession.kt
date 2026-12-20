@@ -72,7 +72,8 @@ class StreamingDictationSession(
     private val preDetectInFlight = AtomicBoolean(false)
     private val preDetectAttempts = AtomicInteger(0)
 
-    // Accessed strictly serially by workerJob while running, then by finish() after workerJob.join()
+    // Accessed by workerJob while running, finish() after workerJob.join(), and cancel()
+    private val preCleanedSegmentsLock = Any()
     private val preCleanedSegments = ArrayList<String>()
     private var nextUncleanedChunkIndex: Int = 0
     private var lastCleanedTail: String? = null
@@ -310,7 +311,7 @@ class StreamingDictationSession(
                 text = commitPlan.prefixTextToClean,
                 languageHint = resolvedLang,
                 precedingCleanedTail = lastCleanedTail,
-                applyLeadingCursorContinuation = preCleanedSegments.isEmpty()
+                applyLeadingCursorContinuation = synchronized(preCleanedSegmentsLock) { preCleanedSegments.isEmpty() }
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -323,7 +324,9 @@ class StreamingDictationSession(
 
         val newNextUncleanedIdx = nonBlankEntries[commitPlan.commitRelativeEndExclusive].first
         nextUncleanedChunkIndex = newNextUncleanedIdx
-        preCleanedSegments.add(cleanedPrefix)
+        synchronized(preCleanedSegmentsLock) {
+            preCleanedSegments.add(cleanedPrefix)
+        }
         lastCleanedTail = GemmaTextProcessor.extractContinuityTail(cleanedPrefix)
         DebugLogManager.logInfo(
             TAG,
@@ -439,14 +442,15 @@ class StreamingDictationSession(
 
             val effectiveGuardPreset = if (activeSettings.isLocalLlmEnabled &&
                 (activeSettings.selectedLlmModel == LlmModelChoice.S1_MINI ||
-                    activeSettings.selectedLlmModel == LlmModelChoice.CLEANUP_1)
+                    activeSettings.selectedLlmModel == LlmModelChoice.CLEANUP_1 ||
+                    activeSettings.selectedLlmModel == LlmModelChoice.CLEANUP_TAGGER_V3_1)
             ) {
                 GemmaPromptPreset.CLEAN_AND_POLISH
             } else {
                 activeSettings.gemmaPromptPreset
             }
 
-            if (preCleanedSegments.isEmpty()) {
+            if (synchronized(preCleanedSegmentsLock) { preCleanedSegments.isEmpty() }) {
                 val postProcessed = pipeline.postProcessFinalTranscript(
                     text = fullRawMerged.text,
                     languageHint = resolvedLang,
@@ -475,14 +479,20 @@ class StreamingDictationSession(
                     applyLeadingCursorContinuation = false
                 )
                 if (cleanedTail.isNotBlank()) {
-                    preCleanedSegments.add(cleanedTail)
+                    synchronized(preCleanedSegmentsLock) {
+                        preCleanedSegments.add(cleanedTail)
+                    }
                 }
             }
+            val segmentsSnapshot = synchronized(preCleanedSegmentsLock) {
+                val copy = preCleanedSegments.toList()
+                preCleanedSegments.clear()
+                copy
+            }
             val joined = joinStreamingCleanedSegments(
-                segments = preCleanedSegments,
+                segments = segmentsSnapshot,
                 preset = activeSettings.gemmaPromptPreset
             )
-            preCleanedSegments.clear()
             return reconcileWholeDictationWithRawVoz(
                 rawMergedVoz = fullRawMerged.text,
                 candidateOutput = joined,
@@ -506,7 +516,9 @@ class StreamingDictationSession(
         queue.close()
         results.clear()
         failed.clear()
-        preCleanedSegments.clear()
+        synchronized(preCleanedSegmentsLock) {
+            preCleanedSegments.clear()
+        }
         inFlightChunks.set(0)
         failedBufferedSamples.set(0L)
     }

@@ -47,8 +47,6 @@ import com.google.ai.edge.litertlm.ThinkingConfig
 import com.voicebubble.openflow.core.accessibility.TextInjectionAccessibilityService
 import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.settings.Cleanup1Tone
-import com.voicebubble.openflow.settings.Gemma4E2bAotSoc
-import com.voicebubble.openflow.settings.Gemma4E2bVariant
 import com.voicebubble.openflow.settings.GemmaPromptPreset
 import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.LlmModelChoice
@@ -136,7 +134,8 @@ internal data class SystemPromptCacheKey(
     val continuingNumberedListFrom: Int?,
     val isContinuingBulletList: Boolean,
     val disableThinking: Boolean,
-    val loraAdapterName: String? = null
+    val loraAdapterName: String? = null,
+    val thinkingEffort: LlmThinkingEffort = LlmThinkingEffort.MEDIUM
 )
 
 /**
@@ -217,8 +216,7 @@ class GemmaTextProcessor(
     private val modelDir: File,
     private val accelerator: HardwareAccelerator,
     private val memoryMode: GemmaMemoryMode = GemmaMemoryMode.HIGH_HEADROOM,
-    val llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
-    private val gemma4Variant: Gemma4E2bVariant = Gemma4E2bVariant.defaultForDevice()
+    val llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B
 ) : AutoCloseable {
 
     constructor(
@@ -226,15 +224,13 @@ class GemmaTextProcessor(
         modelDir: File,
         accelerator: HardwareAccelerator,
         lowMemoryPressure: Boolean,
-        llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
-        gemma4Variant: Gemma4E2bVariant = Gemma4E2bVariant.defaultForDevice()
+        llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B
     ) : this(
         context = context,
         modelDir = modelDir,
         accelerator = accelerator,
         memoryMode = if (lowMemoryPressure) GemmaMemoryMode.LOW_MEMORY else GemmaMemoryMode.HIGH_HEADROOM,
-        llmChoice = llmChoice,
-        gemma4Variant = gemma4Variant
+        llmChoice = llmChoice
     )
 
     companion object {
@@ -248,7 +244,8 @@ class GemmaTextProcessor(
         private const val DEFAULT_MAX_CONTEXT_TOKENS = 4_096
         private const val FALLBACK_MAX_CONTEXT_TOKENS = 2_048
         private const val LOW_MEM_MAX_CONTEXT_TOKENS = 1_536
-        private const val RUNTIME_CACHE_STAMP_VERSION = "litertlm_0.19.1_litert_2.4.2_qnn_2.52_v2"
+        private const val RUNTIME_CACHE_STAMP_VERSION = "litertlm_0.19.1_litert_2.4.2_v3"
+        private const val BACKEND_CRASH_LOCKOUT_TTL_MS = 24L * 60L * 60L * 1000L
         private const val RUNTIME_CACHE_STAMP_FILE = "_openflow_runtime_stamp.txt"
         private const val INFLIGHT_LOCK_PREFIX = "_openflow_init_inflight_"
         private const val CRASH_COUNT_PREFIX = "_openflow_init_crash_count_"
@@ -837,7 +834,8 @@ class GemmaTextProcessor(
             fieldContext: FlowFieldContext = FlowFieldContext.NONE,
             disableThinking: Boolean = false,
             llmChoice: LlmModelChoice = LlmModelChoice.GEMMA_4_E2B,
-            loraAdapterName: String? = null
+            loraAdapterName: String? = null,
+            thinkingEffort: LlmThinkingEffort = LlmThinkingEffort.MEDIUM
         ): SystemPromptCacheKey {
             if (llmChoice.promptTier == LlmPromptTier.SUPERWHISPER_S1_MINI ||
                 llmChoice.promptTier == LlmPromptTier.SPOKENLY_CLEANUP_1
@@ -885,7 +883,8 @@ class GemmaTextProcessor(
                 continuingNumberedListFrom = effectiveNumList,
                 isContinuingBulletList = effectiveBulletList,
                 disableThinking = effectiveDisableThinking,
-                loraAdapterName = loraAdapterName
+                loraAdapterName = loraAdapterName,
+                thinkingEffort = if (effectiveDisableThinking) LlmThinkingEffort.MEDIUM else thinkingEffort
             )
         }
 
@@ -2501,18 +2500,13 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
          * partitioning, so they go directly to `Backend.GPU` -> `Backend.CPU` unless a custom `*_npu.litertlm`
          * bundle is side-loaded.
          */
-        internal fun shouldAppendNonNpuFallbacks(isPrecompiledAotModelFile: Boolean): Boolean =
-            !isPrecompiledAotModelFile
-
         internal fun shouldAllowNpuBackend(
             llmChoice: LlmModelChoice,
             accelerator: HardwareAccelerator,
             hasHardwareNpu: Boolean,
             hasCustomNpuModelFile: Boolean,
-            hasCompiledAotCache: Boolean = false,
-            isPrecompiledAotModelFile: Boolean = false
+            hasCompiledAotCache: Boolean = false
         ): Boolean {
-            if (isPrecompiledAotModelFile) return true
             val modelSupportsNpu = llmChoice.supportsNpuBackend || hasCustomNpuModelFile || hasCompiledAotCache
             if (!modelSupportsNpu) return false
             return accelerator == HardwareAccelerator.NPU ||
@@ -2636,11 +2630,16 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         internal fun prepareBackendInitAttempt(
             cacheDir: File,
             backendKey: String,
-            isCpuBackend: Boolean
+            isCpuBackend: Boolean,
+            nowMs: Long = System.currentTimeMillis()
         ): BackendInitGuardPlan {
             cacheDir.mkdirs()
             val lockFile = File(cacheDir, "$INFLIGHT_LOCK_PREFIX$backendKey.lock")
             val countFile = File(cacheDir, "$CRASH_COUNT_PREFIX$backendKey.txt")
+            // Auto-expire crash lockout after 24h so transient LMKD kills never permanently disable GPU.
+            if (countFile.isFile && countFile.lastModified() > 0L && nowMs - countFile.lastModified() >= BACKEND_CRASH_LOCKOUT_TTL_MS) {
+                runCatching { countFile.delete() }
+            }
             var crashCount = if (countFile.isFile) {
                 runCatching { countFile.readText().trim().toInt() }.getOrDefault(0).coerceAtLeast(0)
             } else {
@@ -2669,7 +2668,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             }
 
             val effectiveCache = if (crashCount >= 1) ":nocache" else cacheDir.absolutePath
-            syncWriteText(lockFile, System.currentTimeMillis().toString())
+            syncWriteText(lockFile, nowMs.toString())
             return BackendInitGuardPlan(
                 skipBackend = false,
                 effectiveCacheDir = effectiveCache,
@@ -2720,41 +2719,18 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         }
 
         /**
-         * Resolves the best `.litertlm` model file in [modelDir] for [llmChoice].
-         * For [LlmModelChoice.GEMMA_4_E2B], honors [gemma4Variant] so [Gemma4E2bVariant.NPU_AOT]
-         * prefers the SoC's pre-compiled NPU `.litertlm` while [Gemma4E2bVariant.STANDARD] prefers
-         * the universal `gemma-4-E2B-it.litertlm` bundle.
+         * Resolves the best `.litertlm` model file in [modelDir] for [llmChoice], preferring a
+         * custom side-loaded `*_npu.litertlm` variant when [wantNpu] is true and present on disk,
+         * and defaulting to the universal [LlmModelChoice.modelFileName].
          */
         fun resolveBestModelFile(
             modelDir: File,
             llmChoice: LlmModelChoice,
-            wantNpu: Boolean = false,
-            gemma4Variant: Gemma4E2bVariant = Gemma4E2bVariant.defaultForDevice(),
-            gemma4AotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
+            wantNpu: Boolean = false
         ): File {
             val primary = File(modelDir, llmChoice.modelFileName)
             if (llmChoice.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) return primary
-            if (!modelDir.isDirectory) return primary
-            if (llmChoice == LlmModelChoice.GEMMA_4_E2B) {
-                val aotFile = gemma4AotSoc?.fileName?.let { File(modelDir, it) }?.takeIf { it.isFile && it.length() > 0L }
-                if (gemma4Variant == Gemma4E2bVariant.NPU_AOT && aotFile != null) {
-                    return aotFile
-                }
-                if (gemma4Variant == Gemma4E2bVariant.STANDARD && gemma4AotSoc != null && primary.isFile && primary.length() > 0L) {
-                    return primary
-                }
-                if (wantNpu) {
-                    val stem = llmChoice.modelFileName.removeSuffix(".litertlm")
-                    val customCandidates = listOf(
-                        File(modelDir, "${stem}_npu.litertlm"),
-                        File(modelDir, "${stem}_NPU_Uncompiled.litertlm"),
-                        File(modelDir, "${llmChoice.id}_npu.litertlm")
-                    )
-                    customCandidates.firstOrNull { it.isFile && it.length() > 0L }?.let { return it }
-                }
-                return if (primary.isFile && primary.length() > 0L) primary else aotFile ?: primary
-            }
-            if (!wantNpu) return primary
+            if (!modelDir.isDirectory || !wantNpu) return primary
             val stem = llmChoice.modelFileName.removeSuffix(".litertlm")
             val npuCandidates = listOf(
                 File(modelDir, "${stem}_npu.litertlm"),
@@ -2967,18 +2943,19 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
 
     private val appContext: Context = context.applicationContext
     private val engineLock = Any()
-    private val detectedGemma4AotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
     private val modelFile: File = resolveBestModelFile(
         modelDir = modelDir,
         llmChoice = llmChoice,
-        wantNpu = accelerator == HardwareAccelerator.NPU || accelerator == HardwareAccelerator.AUTO,
-        gemma4Variant = gemma4Variant,
-        gemma4AotSoc = detectedGemma4AotSoc
+        wantNpu = accelerator == HardwareAccelerator.NPU || accelerator == HardwareAccelerator.AUTO
     )
-    private val isPrecompiledAotModelFile: Boolean =
-        llmChoice == LlmModelChoice.GEMMA_4_E2B && Gemma4E2bAotSoc.isPrecompiledAotFileName(modelFile.name)
     private val optionalLoraFile: File? = resolveOptionalLoraFile(modelDir, llmChoice)
-    private val cacheDirectory: File = File(appContext.cacheDir, "litert_llm_cache/${llmChoice.id}").apply { mkdirs() }
+    private val cacheDirectory: File = File(appContext.noBackupFilesDir, "litert_llm_cache/${llmChoice.id}").apply {
+        val legacyCacheDir = File(appContext.cacheDir, "litert_llm_cache/${llmChoice.id}")
+        if (legacyCacheDir.exists()) {
+            runCatching { legacyCacheDir.deleteRecursively() }
+        }
+        mkdirs()
+    }
 
     private var engine: Engine? = null
     private var activeCandidateIndex: Int = -1
@@ -3154,8 +3131,9 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                     }
                 }
 
+                val backendCacheDir = File(cacheDirectory, backendKey).apply { mkdirs() }
                 val guardPlan = prepareBackendInitAttempt(
-                    cacheDir = cacheDirectory,
+                    cacheDir = backendCacheDir,
                     backendKey = backendKey,
                     isCpuBackend = isCpuCandidate
                 )
@@ -3177,7 +3155,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 for (maxTokens in tokenWindowCandidates) {
                     val initStartMs = SystemClock.elapsedRealtime()
                     var createdEngine: Engine? = null
-                    writeBackendInitInflightLock(cacheDirectory, backendKey)
+                    writeBackendInitInflightLock(backendCacheDir, backendKey)
                     try {
                         val preferredActivationType = preferredActivationDataType(
                             llmChoice = llmChoice,
@@ -3203,7 +3181,13 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                                 if (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport) {
                                     val baseDsp = profile.dspLibraryPath
                                         ?: "/vendor/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp"
-                                    val dspPath = "$npuDir;$baseDsp"
+                                    val existingAdsp = runCatching { Os.getenv("ADSP_LIBRARY_PATH") }.getOrNull()
+                                    val existingCdsp = runCatching { Os.getenv("CDSP_LIBRARY_PATH") }.getOrNull()
+                                    val dspPath = NpuHardwareManager.mergeDspLibraryPath(
+                                        prependDir = npuDir,
+                                        existingEnv = listOfNotNull(existingAdsp, existingCdsp).joinToString(";"),
+                                        fallbackBase = baseDsp
+                                    )
                                     runCatching {
                                         Os.setenv("ADSP_LIBRARY_PATH", dspPath, true)
                                         Os.setenv("CDSP_LIBRARY_PATH", dspPath, true)
@@ -3262,7 +3246,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                             ExperimentalFlags.enableBenchmark = false
                         }
 
-                        markBackendInitSuccess(cacheDirectory, backendKey)
+                        markBackendInitSuccess(backendCacheDir, backendKey)
                         val elapsedMs = SystemClock.elapsedRealtime() - initStartMs
                         engine = createdEngine
                         activeCandidateIndex = idx
@@ -3277,7 +3261,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                         )
                         return
                     } catch (t: Throwable) {
-                        clearBackendInitInflightLock(cacheDirectory, backendKey)
+                        clearBackendInitInflightLock(backendCacheDir, backendKey)
                         createdEngine?.let { runCatching { it.close() } }
                         lastError = t
                         Log.w(
@@ -3323,7 +3307,10 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             profile.recommendedCpuThreads
         }
         val allowMtp = metadata.supportsMtp && !isLowMem
-        val mtpSuffix = if (allowMtp) " + MTP" else ""
+        // Restrict MTP speculative decoding to Qualcomm Adreno GPU (avoids PowerVR/Mali slowdowns
+        // and LiteRT-LM issue #4641 CPU KV-cache verifier dangling keys).
+        val allowGpuMtp = allowMtp && profile.vendor == NpuVendor.QUALCOMM_HEXAGON
+        val gpuMtpSuffix = if (allowGpuMtp) " + MTP" else ""
 
         val list = mutableListOf<BackendCandidate>()
 
@@ -3333,39 +3320,32 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             accelerator = accelerator,
             hasHardwareNpu = profile.hasHardwareNpu,
             hasCustomNpuModelFile = hasCustomNpuModelFile,
-            hasCompiledAotCache = hasCompiledAotCache,
-            isPrecompiledAotModelFile = isPrecompiledAotModelFile
+            hasCompiledAotCache = hasCompiledAotCache
         )
 
-        val modelAllowsNpu = isPrecompiledAotModelFile ||
-            metadata.declaredTextBackends.isEmpty() ||
+        val modelAllowsNpu = metadata.declaredTextBackends.isEmpty() ||
             BackendType.NPU in metadata.declaredTextBackends
         if (allowNpu && modelAllowsNpu) {
             val isolatedNpuDir = LiteRtNpuLibraryManager.resolveNpuDispatchDir(
                 context = appContext,
                 vendor = profile.vendor,
-                includeCompilerPlugin = !isPrecompiledAotModelFile,
+                includeCompilerPlugin = true,
                 includePrepareLib = false
             )?.absolutePath ?: nativeLibDir
             if (profile.vendor == NpuVendor.GOOGLE_TENSOR) {
                 list.add(
                     BackendCandidate(
                         backend = Backend.GOOGLE_TENSOR(),
-                        label = if (isPrecompiledAotModelFile) {
-                            "${detectedGemma4AotSoc?.chipDisplayName ?: "Google Tensor"} (TPU AoT)"
-                        } else {
-                            "Google Tensor TPU (Artisan)"
-                        },
+                        label = "Google Tensor TPU (Artisan)",
                         isNpu = true,
                         enableMtp = false
                     )
                 )
             }
-            val npuLabel = when {
-                isPrecompiledAotModelFile ->
-                    "${detectedGemma4AotSoc?.chipDisplayName ?: profile.vendor.displayName} (NPU AoT)"
-                hasCompiledAotCache -> "${profile.vendor.displayName} (LiteRT NPU AoT)"
-                else -> "${profile.vendor.displayName} (LiteRT NPU)"
+            val npuLabel = if (hasCompiledAotCache) {
+                "${profile.vendor.displayName} (LiteRT NPU AoT)"
+            } else {
+                "${profile.vendor.displayName} (LiteRT NPU)"
             }
             list.add(
                 BackendCandidate(
@@ -3377,28 +3357,26 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             )
         }
 
-        if (shouldAppendNonNpuFallbacks(isPrecompiledAotModelFile)) {
-            val modelAllowsGpu = metadata.declaredTextBackends.isEmpty() || BackendType.GPU in metadata.declaredTextBackends
-            if (accelerator != HardwareAccelerator.CPU && modelAllowsGpu) {
-                list.add(
-                    BackendCandidate(
-                        backend = Backend.GPU(),
-                        label = "GPU OpenCL/Vulkan$mtpSuffix",
-                        isNpu = false,
-                        enableMtp = allowMtp
-                    )
-                )
-            }
-
+        val modelAllowsGpu = metadata.declaredTextBackends.isEmpty() || BackendType.GPU in metadata.declaredTextBackends
+        if (accelerator != HardwareAccelerator.CPU && modelAllowsGpu) {
             list.add(
                 BackendCandidate(
-                    backend = Backend.CPU(threadCount = cpuThreads),
-                    label = "CPU ($cpuThreads-thread XNNPACK$mtpSuffix)",
+                    backend = Backend.GPU(),
+                    label = "GPU OpenCL/Vulkan$gpuMtpSuffix",
                     isNpu = false,
-                    enableMtp = allowMtp
+                    enableMtp = allowGpuMtp
                 )
             )
         }
+
+        list.add(
+            BackendCandidate(
+                backend = Backend.CPU(threadCount = cpuThreads),
+                label = "CPU ($cpuThreads-thread XNNPACK)",
+                isNpu = false,
+                enableMtp = false
+            )
+        )
 
         return list
     }
@@ -3414,9 +3392,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 )
                 val declaredBackends = runCatching { info.supportedBackends(Modality.TEXT).toSet() }.getOrDefault(emptySet())
                 val maxCtx = runCatching { info.maxContextTokens().takeIf { it > 0 } }.getOrNull()
-                    ?: if (isPrecompiledAotModelFile) DEFAULT_MAX_CONTEXT_TOKENS else null
                 val isDynamicCtx = runCatching { info.isDynamicContext() }
-                    .getOrDefault(if (isPrecompiledAotModelFile) false else llmChoice.hasDynamicKvCache)
+                    .getOrDefault(llmChoice.hasDynamicKvCache)
                 DetectedModelMetadata(
                     supportsMtp = supportsMtp,
                     supportsThinking = supportsThinking,
@@ -3430,8 +3407,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 supportsMtp = false,
                 supportsThinking = llmChoice.supportsThinking,
                 declaredTextBackends = emptySet(),
-                fileMaxContextTokens = if (isPrecompiledAotModelFile) DEFAULT_MAX_CONTEXT_TOKENS else null,
-                isDynamicContext = if (isPrecompiledAotModelFile) false else llmChoice.hasDynamicKvCache
+                fileMaxContextTokens = null,
+                isDynamicContext = llmChoice.hasDynamicKvCache
             )
         }
     }
@@ -3545,7 +3522,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         customVocabulary: List<String>,
         disableThinking: Boolean = false,
         adaptiveThinking: Boolean = false,
-        fieldContext: FlowFieldContext = inspectActiveFieldContext()
+        fieldContext: FlowFieldContext = inspectActiveFieldContext(),
+        thinkingEffort: LlmThinkingEffort = LlmThinkingEffort.MEDIUM
     ): Boolean {
         if (llmChoice.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) {
             return false
@@ -3578,7 +3556,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 fieldContext = fieldContext,
                 disableThinking = effectiveDisableThinking,
                 llmChoice = llmChoice,
-                loraAdapterName = loraName
+                loraAdapterName = loraName,
+                thinkingEffort = thinkingEffort
             )
             if (cachedPromptKey == targetKey && cachedConversation?.isAlive == true) {
                 return true
@@ -3590,7 +3569,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
             val thinkingConfig = buildTurnThinkingConfig(
                 modelSupportsThinking = modelSupportsThinking,
                 effectiveDisableThinking = effectiveDisableThinking,
-                isNpu = isNpu
+                isNpu = isNpu,
+                thinkingEffort = thinkingEffort
             )
             val templateContext = buildTemplateExtraContext(
                 modelSupportsThinking = modelSupportsThinking,
@@ -3686,7 +3666,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         customPrompt: String = "",
         customVocabulary: List<String> = emptyList(),
         disableThinking: Boolean = false,
-        adaptiveThinking: Boolean = false
+        adaptiveThinking: Boolean = false,
+        thinkingEffort: LlmThinkingEffort = LlmThinkingEffort.MEDIUM
     ) {
         if (llmChoice.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) {
             return
@@ -3697,7 +3678,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 customPrompt = customPrompt,
                 customVocabulary = customVocabulary,
                 disableThinking = disableThinking,
-                adaptiveThinking = adaptiveThinking
+                adaptiveThinking = adaptiveThinking,
+                thinkingEffort = thinkingEffort
             )
         ) {
             return
@@ -4271,7 +4253,8 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 fieldContext = effectiveFieldContext,
                 disableThinking = segmentDisableThinking,
                 llmChoice = llmChoice,
-                loraAdapterName = loraName
+                loraAdapterName = loraName,
+                thinkingEffort = thinkingEffort
             )
         } else {
             null
@@ -4400,7 +4383,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                         continue
                     } catch (reinitError: Throwable) {
                         DebugLogManager.logError(TAG, "Fallback backend initialization failed", reinitError)
-                        return segment
+                        throw reinitError
                     }
                 } else {
                     DebugLogManager.logWarn(TAG, "${llmChoice.title} post-processing failed on final backend; preserving raw transcript", t)
@@ -4449,7 +4432,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                     s1MiniStructure = s1MiniStructure,
                     s1MiniContextMode = s1MiniContextMode
                 )
-            } catch (ise: IllegalStateException) {
+            } catch (ise: ThinkingBudgetExhaustedException) {
                 // If a thinking model's reasoning block (<|channel>thought or <think>) hits our streaming cap or
                 // maxOutputToken before emitting visible content, retry once on the warm engine with thinking disabled.
                 if (!disableThinking && effectiveSupportsThinking && callerJob?.isActive != false) {
@@ -5156,7 +5139,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 val conv = activeEngine.createConversation(
                     ConversationConfig(
                         systemInstruction = Contents.of(sysText),
-                        samplerConfig = buildModelSamplerConfig(isNpu, preset, thinkingActive = !effectiveDisableThinking),
+                        samplerConfig = buildModelSamplerConfig(isNpu, preset, thinkingActive = !noThink),
                         automaticToolCalling = false,
                         extraContext = templateCtx,
                         loraConfig = loraConfig,
@@ -5232,7 +5215,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
 
             try {
                 runUncachedAttempt(passDisableThinking)
-            } catch (ise: IllegalStateException) {
+            } catch (ise: ThinkingBudgetExhaustedException) {
                 if (!passDisableThinking && modelSupportsThinking && callerJob?.isActive != false) {
                     passDisableThinking = true
                     runUncachedAttempt(true)
@@ -5306,7 +5289,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
                 activeEngine.createConversation(
                     ConversationConfig(
                         systemInstruction = Contents.of(systemInstructionUsed),
-                        samplerConfig = buildModelSamplerConfig(isNpu, preset, thinkingActive = !effectiveDisableThinking),
+                        samplerConfig = buildModelSamplerConfig(isNpu, preset, thinkingActive = !noThink),
                         automaticToolCalling = false,
                         extraContext = templateCtx,
                         loraConfig = loraConfig,
@@ -5558,6 +5541,7 @@ check eight gigabyte ram headroom => check 8 GB RAM headroom"""
         evictCachedSystemPromptLocked()
         val current = engine
         engine = null
+        activeCandidateIndex = -1
         runBlocking {
             llamaMutex.withLock {
                 val currentLlama = llamaModel

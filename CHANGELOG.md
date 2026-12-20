@@ -2,6 +2,35 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.54.0] - 2026-12-20
+
+### Removed
+- **Removed Gemma 4 E2B NPU AoT Support & Auto-Cleaned Orphaned Bundles (`ModelSettings`, `ModelDownloadManager`, `OnDeviceAotCompiler`, `GemmaTextProcessor`, `SmartPipeline`, `SpeechRecognitionSettingsSection`):**
+  - Removed `Gemma4E2bAotSoc`, `Gemma4E2bVariant`, pre-compiled SoC bundle routing, the `NPU AoT | GPU / CPU` toggle, and `llm_gemma4_e2b` from `SUPPORTED_AOT_TARGET_KEYS`.
+  - Kept `GEMMA_4_E2B_STANDARD_ARTIFACT` pinned to verified universal commit `2d74ac41a33d7da82f39f7d5720a04c68514a103` (`2,588,147,712 B`, SHA-256 `181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c`) on GPU/CPU.
+  - Added automatic cleanup (`cleanupOrphanedGemma4AotFilesInDir`) deleting all 9 removed AoT bundle filenames (including `gemma4-e2b-qat_sm8450.litertlm`) plus legacy `llm_gemma4_e2b` caches while preserving the universal model file.
+
+### Fixed
+- **Android 15 SELinux `libQnnHtpPrepare.so` Packaging & Qualcomm DSP Env Preservation (`app/build.gradle.kts`, `LiteRtNpuLibraryManager`, `NpuHardwareManager`, `LlamaHexagonManager`, `OnDeviceAotCompiler`):**
+  - Moved `libQnnHtpPrepare.so` out of `assets/qnnlibs_prepare/` into `jniLibs/arm64-v8a/` (`nativeLibraryDir`), symlinking it on demand only when `includePrepareLib = true` and purging it otherwise.
+  - Merged `ADSP_LIBRARY_PATH` and `CDSP_LIBRARY_PATH` via `NpuHardwareManager.mergeDspLibraryPath(...)` so existing vendor DSP paths are never clobbered.
+- **Gemma 4 E2B GPU/CPU & Pipeline Stability (`GemmaTextProcessor`, `SmartPipeline`, `ParakeetV3LiteRtRecognizer`):**
+  - Disabled speculative MTP decoding on CPU and restricted GPU MTP to Qualcomm Adreno; moved LiteRT-LM shader caches to persistent `noBackupFilesDir/litert_llm_cache/<llm>/<backend>` with a 24-hour TTL auto-expiry for crash lockouts; bumped `RUNTIME_CACHE_STAMP_VERSION` to `v3`.
+  - Fixed zombie-engine reinit resets (`activeCandidateIndex = -1`, rethrow on reinit failure), narrowed `ThinkingBudgetExhaustedException` catches, included `thinkingEffort` in system prompt cache keys, and fixed `benchmarkPromptCaching` thinking flags.
+  - Dispatched `evictCachedSystemPrompt()` asynchronously off the Main thread in `onTrimMemory` / `onScreenInteractiveChanged(false)`, serialized `reloadSettings*`, guarded idle eviction while recording/streaming, surfaced active LLM load errors in `ModelLoadState.ERROR`, and fixed unreachable `AUTO` guards in `ParakeetV3LiteRtRecognizer`.
+- **Dictation, Mic-Leak & Streaming Session Races (`AudioRecordingController`, `FloatingBubbleService`, `NemotronLiveDictationSession`, `StreamingDictationSession`):**
+  - Added `onCaptureError` with RMS reset on `AudioRecord.read() < 0` to abort cleanly with a `"Microphone interrupted"` toast instead of leaving the bubble stuck recording.
+  - Guarded `startRecording()` before and after mic open with `recordingCycleId`, cleared stale progress on mic-open failure, removed the `VOZ_EAR` download-check bypass, cancelled Nemotron on screen-off, and snapshotted `recordingCycleSettings` for stop-phase labels.
+  - Awaited `cancelAndJoin()` + `NonCancellable` release in `NemotronLiveDictationSession.cancel()`; synchronized `preCleanedSegments` and added `CLEANUP_TAGGER_V3_1` to `effectiveGuardPreset` in `StreamingDictationSession`.
+- **Download Manager & Foreground Service Hardening (`ModelDownloadManager`):**
+  - Replaced `replacingSubvariantJob` with explicit `activeJob === myJob` ownership checks and `priorJob.cancelAndJoin()` before opening `.part` files; stored active `HttpURLConnection` in `AtomicReference` for immediate off-Main disconnect on cancellation.
+  - Added `HTTP 416` reset-and-retry-once, fast-fail `FatalHttpException` on `400/401/403/404/410`, `Content-Range` validation on `HTTP 206`, thread-safe `queueStatuses` under `queueLock`, `processedModels`-based queue iteration, live queue totals in progress callbacks, and `llmProvider = LlmProviderMode.LOCAL` on auto-enable.
+  - Hardened `ModelDownloadService` with `START_NOT_STICKY`, `>= 500 ms` notification throttling, and Android 15 `onTimeout()`.
+- **Storage Indicator, Settings Races & Accessibility Text Injection (`ModelSettings`, `SpeechRecognitionSettingsSection`, `MainActivity`, `TextInjectionAccessibilityService`):**
+  - Added distinct-file deduplication when `aotSoc == null` (`Parakeet Ultra`, `Parakeet V3`), included `noBackupFilesDir` / `openflow_aot_compiled` / `litert_npu_cache` in `modelCacheDirectoryBytes()` and `deleteModelCache()`, fixed nested artifact cache checks (Cohere `ONNX_W4A8`), fixed `deleteModelDirectoryTree` prefix eviction (`|`), and counted freed bytes strictly on actual file deletion.
+  - Added `hasLoadedStorage` (`"Calculating..."`), real measured disk usage in Resource Summary, orphaned-partial `"Delete"` handling, fresh `ModelSettings.load(context)` reloads in async callbacks, `withSttEngine(...)` + `cancelAllSttAutoEnables(...)` consistency, and 250 ms `customPromptDraft` debouncing.
+  - Switched `MainActivity.onResume` to `refreshStatusSnapshotAsync()`, added `onUnbind()` cleanup, extended `verifyNodeChangedAfterAction` polling (`20/45/85/120 ms`), guarded `ACTION_SET_TEXT` against wiping unreadable buffers, and prevented double-paste fallthrough on `OPAQUE_UNVERIFIED_PASTE_SENT`.
+
 ## [2.53.0] - 2026-12-20
 
 ### Fixed

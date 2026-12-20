@@ -513,8 +513,17 @@ class TextInjectionAccessibilityService : AccessibilityService() {
         }
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        cleanupServiceState()
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        cleanupServiceState()
+    }
+
+    private fun cleanupServiceState() {
         unregisterScreenReceiver()
         instance = null
         lastFocusedInputNode = null
@@ -1314,7 +1323,7 @@ class TextInjectionAccessibilityService : AccessibilityService() {
         node: AccessibilityNodeInfo,
         before: NodeTextSnapshot
     ): Boolean {
-        val pollIntervalsMs = longArrayOf(12L, 28L, 55L)
+        val pollIntervalsMs = longArrayOf(20L, 45L, 85L, 120L)
         for (waitMs in pollIntervalsMs) {
             delay(waitMs)
             try {
@@ -1381,16 +1390,24 @@ class TextInjectionAccessibilityService : AccessibilityService() {
                 DebugLogManager.logInfo(TAG, "Confirmed text injection via ACTION_PASTE (${textToInsert.length} chars)")
                 return InjectionAttemptOutcome.CONFIRMED
             }
-            if (canSetText) {
-                val latestBefore = captureNodeSnapshot(node)
-                val sanitizedBeforeText = extractSanitizedEditableText(node)
-                if (performVerifiedSetText(node, latestBefore, sanitizedBeforeText, textToInsert)) {
-                    DebugLogManager.logInfo(TAG, "Confirmed text injection via sanitized fallback ACTION_SET_TEXT (${textToInsert.length} chars)")
-                    return InjectionAttemptOutcome.CONFIRMED
-                }
-            }
             if (pasteOutcome == InjectionAttemptOutcome.OPAQUE_UNVERIFIED_PASTE_SENT) {
                 return InjectionAttemptOutcome.OPAQUE_UNVERIFIED_PASTE_SENT
+            }
+            if (canSetText) {
+                val latestBefore = captureNodeSnapshot(node)
+                val wouldRiskWipingUnreadableBuffer = !latestBefore.showingHint &&
+                    latestBefore.rawText.isNotEmpty() &&
+                    latestBefore.selStart < 0 &&
+                    latestBefore.selEnd < 0
+                if (!wouldRiskWipingUnreadableBuffer) {
+                    val sanitizedBeforeText = extractSanitizedEditableText(node)
+                    if (performVerifiedSetText(node, latestBefore, sanitizedBeforeText, textToInsert)) {
+                        DebugLogManager.logInfo(TAG, "Confirmed text injection via sanitized fallback ACTION_SET_TEXT (${textToInsert.length} chars)")
+                        return InjectionAttemptOutcome.CONFIRMED
+                    }
+                } else {
+                    DebugLogManager.logInfo(TAG, "Skipping fallback ACTION_SET_TEXT to avoid wiping existing buffer with unknown selection")
+                }
             }
             return InjectionAttemptOutcome.FAILED
         }
@@ -1470,13 +1487,11 @@ class TextInjectionAccessibilityService : AccessibilityService() {
         if (verifyNodeChangedAfterAction(node, before)) {
             return InjectionAttemptOutcome.CONFIRMED
         }
-        // If an opaque non-editable container (e.g. raw WebView / custom view with empty node.text) returned true
-        // from ACTION_PASTE, record that paste was already sent once so retry doesn't double-paste while still
-        // notifying the user that the clipboard also holds the text.
-        val isOpaqueNonEditable = !isDirectEditableNode(node, packageName) &&
-            before.rawText.isEmpty() &&
-            before.selStart < 0
-        return if (isOpaqueNonEditable) {
+        // If an opaque container (or an editable view whose accessibility node exposes empty text and no
+        // selection bounds) returned true from ACTION_PASTE, record that paste was already sent once so
+        // retries / fallbacks never double-paste while still notifying the user that the clipboard holds the text.
+        val isOpaqueUnreadablePaste = before.rawText.isEmpty() && before.selStart < 0
+        return if (isOpaqueUnreadablePaste) {
             InjectionAttemptOutcome.OPAQUE_UNVERIFIED_PASTE_SENT
         } else {
             InjectionAttemptOutcome.FAILED

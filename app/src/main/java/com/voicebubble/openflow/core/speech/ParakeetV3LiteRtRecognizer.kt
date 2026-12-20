@@ -479,7 +479,10 @@ class ParakeetV3LiteRtRecognizer(
                 Log.w(TAG, "Parakeet V3 cached GPU AoT load failed (${t.message})")
             }
         }
-        if (accelerator == HardwareAccelerator.NPU) {
+        if (variant == ParakeetV3Variant.LITERT_NPU &&
+            accelerator != HardwareAccelerator.CPU &&
+            accelerator != HardwareAccelerator.GPU
+        ) {
             try {
                 val env = NpuHardwareManager.createLiteRtNpuEnvironment(appContext, isAotBinary = false, profile = profile)
                 if (env != null) {
@@ -505,7 +508,7 @@ class ParakeetV3LiteRtRecognizer(
             }
         }
 
-        if (accelerator == HardwareAccelerator.GPU) {
+        if (accelerator != HardwareAccelerator.CPU) {
             try {
                 val gpuOpts = CompiledModel.Options(setOf(Accelerator.GPU, Accelerator.CPU)).apply {
                     gpuOptions = CompiledModel.GpuOptions(

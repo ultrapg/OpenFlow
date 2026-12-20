@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -216,7 +217,11 @@ class NemotronLiveDictationSession(
         val job = workerJob
         workerJob = null
         job?.cancel()
-        scope.launch(Dispatchers.Default) {
+        CoroutineScope(Dispatchers.Default + NonCancellable).launch {
+            try {
+                job?.cancelAndJoin()
+            } catch (_: CancellationException) {
+            }
             releaseOwnedSessionIfNeeded(0L, 0L, deferImmediateUnload = false)
         }
     }

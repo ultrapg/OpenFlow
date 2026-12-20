@@ -38,8 +38,6 @@ import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.ExynosAotSoc
-import com.voicebubble.openflow.settings.Gemma4E2bAotSoc
-import com.voicebubble.openflow.settings.Gemma4E2bVariant
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmRuntimeBackend
 import com.voicebubble.openflow.settings.ModelSettings
@@ -151,7 +149,6 @@ object OnDeviceAotCompiler {
         "stt_parakeet_ultra_litert_fp16",
         "stt_parakeet_v3_litert_npu",
         "stt_parakeet_v3_litert_int8",
-        "llm_gemma4_e2b",
         "llm_s1_mini"
     )
 
@@ -569,25 +566,7 @@ object OnDeviceAotCompiler {
         val appContext = context.applicationContext
         val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, llmChoice.desertAntModel)
         if (llmChoice == LlmModelChoice.GEMMA_4_E2B) {
-            val aotSoc = Gemma4E2bAotSoc.detectCurrentDevice()
-            if (settings.effectiveGemma4Variant(aotSoc) == Gemma4E2bVariant.NPU_AOT && aotSoc != null) {
-                val aotFile = File(modelDir, aotSoc.fileName)
-                return if (aotFile.isFile && aotFile.length() > 0L) {
-                    AotCompileTarget.LocalLlmLiteRtLm(
-                        llmChoice = llmChoice,
-                        modelFile = aotFile,
-                        precompiledSocLabel = aotSoc.chipDisplayName
-                    )
-                } else {
-                    null
-                }
-            }
-            // Universal CPU/GPU gemma-4-E2B-it.litertlm cannot be compiled to NPU AoT on-device;
-            // only expose an AoT target if a custom side-loaded *_npu.litertlm bundle exists.
-            val customNpuVariant = File(modelDir, llmChoice.modelFileName.replace(".litertlm", "_npu.litertlm"))
-            if (!customNpuVariant.isFile) {
-                return null
-            }
+            return null
         }
         val npuVariant = File(modelDir, llmChoice.modelFileName.replace(".litertlm", "_npu.litertlm"))
         val profile = NpuHardwareManager.detectHardwareProfile()
@@ -735,6 +714,7 @@ object OnDeviceAotCompiler {
         val compiledDir = compiledTargetDir(appContext, targetKey)
         if (compiledDir.exists()) {
             DesertAntModelStorage.deleteModelDirectoryTree(compiledDir)
+            DesertAntModelStorage.notifyStorageChanged()
         }
         val current = _compileState.value
         if (!current.isCompiling && current.activeTargetKey == targetKey) {
@@ -816,6 +796,7 @@ object OnDeviceAotCompiler {
                         result.errorMessage
                     } else null
                 )
+                DesertAntModelStorage.notifyStorageChanged()
                 result
             } catch (c: CancellationException) {
                 runCatching { File(compiledDir, LOCK_FILE).delete() }
@@ -1083,7 +1064,13 @@ object OnDeviceAotCompiler {
             if (profile.vendor == NpuVendor.QUALCOMM_HEXAGON || profile.hasFastRpcSupport) {
                 val baseDsp = profile.dspLibraryPath
                     ?: "/vendor/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp"
-                val dspPath = "${jitDir.absolutePath};$baseDsp"
+                val existingAdsp = runCatching { Os.getenv("ADSP_LIBRARY_PATH") }.getOrNull()
+                val existingCdsp = runCatching { Os.getenv("CDSP_LIBRARY_PATH") }.getOrNull()
+                val dspPath = NpuHardwareManager.mergeDspLibraryPath(
+                    prependDir = jitDir.absolutePath,
+                    existingEnv = listOfNotNull(existingAdsp, existingCdsp).joinToString(";"),
+                    fallbackBase = baseDsp
+                )
                 runCatching {
                     Os.setenv("ADSP_LIBRARY_PATH", dspPath, true)
                     Os.setenv("CDSP_LIBRARY_PATH", dspPath, true)
@@ -1100,7 +1087,8 @@ object OnDeviceAotCompiler {
                 cacheDir = npuDir.absolutePath,
                 activationDataType = GemmaTextProcessor.preferredActivationDataType(
                     llmChoice = target.llmChoice,
-                    isCpuBackend = false
+                    isCpuBackend = false,
+                    isNpuBackend = true
                 ),
                 speculativeDecodingConfig = SpeculativeDecodingConfig(mode = SpeculativeDecodingMode.OFF)
             )

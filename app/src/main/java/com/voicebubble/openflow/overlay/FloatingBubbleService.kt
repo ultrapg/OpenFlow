@@ -320,6 +320,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
     /** Chunk configuration captured when recording in Nemotron non-live (decode-on-Stop) mode. */
     @Volatile
     private var nemotronBatchRecordingChunkSettings: DictationChunkSettings? = null
+    @Volatile
+    private var recordingCycleSettings: ModelSettings? = null
     private val recordingCycleId = AtomicLong(0L)
 
     private val bubbleState = MutableStateFlow(OverlayBubbleState.IDLE)
@@ -583,13 +585,18 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
 
         if (bubbleState.value == OverlayBubbleState.RECORDING) {
             recordingCycleId.incrementAndGet()
+            recordingCycleSettings = null
             bubbleState.value = OverlayBubbleState.IDLE
             processingProgress.value = ""
             processingProgressState.value = ProcessingProgress.EMPTY
+            liveTranscriptText.value = ""
             smartPipeline.onRecordingStopped()
             releaseDictationWakeLock()
             streamingSession?.cancel()
             streamingSession = null
+            nemotronLiveSession?.cancel()
+            nemotronLiveSession = null
+            nemotronBatchRecordingChunkSettings = null
             serviceScope.launch {
                 try {
                     audioController.stopRecording()
@@ -1076,6 +1083,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                             showLiveTranscriptInBubbleFlow.value = showLivePreview
 
                             val cycleId = recordingCycleId.incrementAndGet()
+                            recordingCycleSettings = activeModelSettings
                             processingProgress.value = ""
                             processingProgressState.value = ProcessingProgress.EMPTY
                             liveTranscriptText.value = ""
@@ -1151,7 +1159,21 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                         }
                                         return@launch
                                     }
-                                    val started = audioController.startRecording(serviceScope)
+                                    if (recordingCycleId.get() != cycleId) return@launch
+                                    val started = audioController.startRecording(
+                                        coroutineScope = serviceScope,
+                                        onCaptureError = {
+                                            handleMicrophoneInterrupted(
+                                                cycleId = cycleId,
+                                                expectedNemotron = nemotronSession,
+                                                expectedStreaming = null
+                                            )
+                                        }
+                                    )
+                                    if (started && recordingCycleId.get() != cycleId) {
+                                        audioController.stopRecording()
+                                        return@launch
+                                    }
                                     if (!started) {
                                         if (recordingCycleId.get() == cycleId) {
                                             smartPipeline.onRecordingStopped()
@@ -1201,9 +1223,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                     null
                                 }
                                 serviceScope.launch {
-                                    if (activeModelSettings.activeSttEngine != SttEngine.VOZ_EAR &&
-                                        activeModelSettings.activeSttEngine != SttEngine.NEMOTRON_3_5_LIVE
-                                    ) {
+                                    if (activeModelSettings.activeSttEngine != SttEngine.NEMOTRON_3_5_LIVE) {
                                         val (isDownloaded, promptMsg) = withContext(Dispatchers.IO) {
                                             checkActiveSttDownloaded(activeModelSettings)
                                         }
@@ -1229,12 +1249,28 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                             return@launch
                                         }
                                     }
-                                    val started = audioController.startRecording(serviceScope)
+                                    if (recordingCycleId.get() != cycleId) return@launch
+                                    val started = audioController.startRecording(
+                                        coroutineScope = serviceScope,
+                                        onCaptureError = {
+                                            handleMicrophoneInterrupted(
+                                                cycleId = cycleId,
+                                                expectedNemotron = null,
+                                                expectedStreaming = session
+                                            )
+                                        }
+                                    )
+                                    if (started && recordingCycleId.get() != cycleId) {
+                                        audioController.stopRecording()
+                                        return@launch
+                                    }
                                     if (!started) {
                                         if (recordingCycleId.get() == cycleId) {
                                             smartPipeline.onRecordingStopped()
                                             session?.cancel()
                                             if (streamingSession === session) streamingSession = null
+                                            processingProgress.value = ""
+                                            processingProgressState.value = ProcessingProgress.EMPTY
                                             bubbleState.value = OverlayBubbleState.IDLE
                                             releaseDictationWakeLock()
                                             syncBubbleVisibility()
@@ -1259,6 +1295,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                             smartPipeline.onRecordingStopped()
                             acquireDictationWakeLock()
 
+                            val cycleSettings = recordingCycleSettings
+                            recordingCycleSettings = null
                             val activeNemotron = nemotronLiveSession
                             nemotronLiveSession = null
                             val batchChunkSettings = nemotronBatchRecordingChunkSettings
@@ -1310,7 +1348,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                     processNemotronBatchAudio(samples, batchChunkSettings, cycleId)
                                 }
                             } else {
-                                val activeSnap = smartPipeline.currentSettings()
+                                val activeSnap = cycleSettings ?: smartPipeline.currentSettings()
                                 if (smartPipeline.isActiveBatchSttReady) {
                                     processingProgress.value = "Transcribing"
                                     processingProgressState.value = ProcessingProgress(
@@ -1961,6 +1999,44 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         }
     }
 
+    private fun handleMicrophoneInterrupted(
+        cycleId: Long,
+        expectedNemotron: NemotronLiveDictationSession?,
+        expectedStreaming: StreamingDictationSession?
+    ) {
+        serviceScope.launch(Dispatchers.Main) {
+            if (recordingCycleId.get() != cycleId) return@launch
+            recordingCycleId.incrementAndGet()
+            recordingCycleSettings = null
+            expectedStreaming?.cancel()
+            if (expectedStreaming != null && streamingSession === expectedStreaming) {
+                streamingSession = null
+            }
+            expectedNemotron?.cancel()
+            if (expectedNemotron != null && nemotronLiveSession === expectedNemotron) {
+                nemotronLiveSession = null
+            }
+            nemotronBatchRecordingChunkSettings = null
+            liveTranscriptText.value = ""
+            processingProgress.value = ""
+            processingProgressState.value = ProcessingProgress.EMPTY
+            bubbleState.value = OverlayBubbleState.IDLE
+            smartPipeline.onRecordingStopped()
+            releaseDictationWakeLock()
+            syncBubbleVisibility()
+            syncScreenKeepAwakeState()
+            try {
+                audioController.stopRecording()
+            } catch (_: Throwable) {
+            }
+            android.widget.Toast.makeText(
+                this@FloatingBubbleService,
+                "Microphone interrupted",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     override fun onDestroy() {
         DebugLogManager.logInfo(
             "FloatingBubbleService",
@@ -1968,6 +2044,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
             includeMemory = true
         )
         _isRunning.value = false
+        recordingCycleSettings = null
         streamingSession?.cancel()
         streamingSession = null
         nemotronLiveSession?.cancel()

@@ -208,7 +208,10 @@ class AudioRecordingController {
     }
 
     @SuppressLint("MissingPermission")
-    suspend fun startRecording(coroutineScope: CoroutineScope): Boolean = withContext(Dispatchers.IO) {
+    suspend fun startRecording(
+        coroutineScope: CoroutineScope,
+        onCaptureError: ((String) -> Unit)? = null
+    ): Boolean = withContext(Dispatchers.IO) {
         controllerMutex.withLock {
             isRecording = false
             try {
@@ -326,10 +329,13 @@ class AudioRecordingController {
                         // longer usable (e.g. mic taken over by another app). Bail out instead of busy-spinning
                         // a CPU core on a permanently failing read().
                         isRecording = false
-                        DebugLogManager.logWarning(
-                            "AudioRecordingController",
-                            "AudioRecord.read() failed with code $readCount; ending capture loop"
-                        )
+                        _rmsLevel.value = 0f
+                        val errorMsg = "AudioRecord.read() failed with code $readCount; ending capture loop"
+                        DebugLogManager.logWarning("AudioRecordingController", errorMsg)
+                        try {
+                            onCaptureError?.invoke(errorMsg)
+                        } catch (_: Throwable) {
+                        }
                         break
                     }
                     if (readCount > 0) {

@@ -139,8 +139,16 @@ object LlamaHexagonManager {
             val dspDir = stageHexagonDspRuntime(appContext)
             if (dspDir != null) {
                 val existingAdsp = runCatching { Os.getenv("ADSP_LIBRARY_PATH") }.getOrNull()
-                adspPath = buildAdspLibraryPath(dspDir.absolutePath, existingAdsp)
-                runCatching { Os.setenv("ADSP_LIBRARY_PATH", adspPath, true) }
+                val existingCdsp = runCatching { Os.getenv("CDSP_LIBRARY_PATH") }.getOrNull()
+                adspPath = NpuHardwareManager.mergeDspLibraryPath(
+                    prependDir = dspDir.absolutePath,
+                    existingEnv = listOfNotNull(existingAdsp, existingCdsp).joinToString(";"),
+                    fallbackBase = STANDARD_ADSP_DIRS.joinToString(";")
+                )
+                runCatching {
+                    Os.setenv("ADSP_LIBRARY_PATH", adspPath, true)
+                    Os.setenv("CDSP_LIBRARY_PATH", adspPath, true)
+                }
             }
         }
         val devices = OpenFlowLlamaJni.initBackends(

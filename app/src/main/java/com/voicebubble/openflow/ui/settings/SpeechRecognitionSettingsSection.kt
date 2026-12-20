@@ -139,8 +139,6 @@ import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.DownloadSessionState
 import com.voicebubble.openflow.settings.FluidSpeechMode
 import com.voicebubble.openflow.settings.FluidSpeechProVariant
-import com.voicebubble.openflow.settings.Gemma4E2bAotSoc
-import com.voicebubble.openflow.settings.Gemma4E2bVariant
 import com.voicebubble.openflow.settings.GemmaPromptPreset
 import com.voicebubble.openflow.settings.LlmBenchmarkSample
 import com.voicebubble.openflow.settings.LlmModelChoice
@@ -212,6 +210,16 @@ fun SpeechRecognitionSettingsSection(
             customPromptDraft = settings.gemmaCustomPrompt
         }
     }
+    LaunchedEffect(customPromptDraft) {
+        if (customPromptDraft == settings.gemmaCustomPrompt) return@LaunchedEffect
+        delay(250L)
+        val latest = ModelSettings.load(context)
+        if (latest.gemmaCustomPrompt != customPromptDraft) {
+            ModelSettings.save(context, latest.copy(gemmaCustomPrompt = customPromptDraft))
+            onSettingsChanged(latest.copy(gemmaCustomPrompt = customPromptDraft))
+            smartPipeline.reloadSettingsAsync(latest.copy(gemmaCustomPrompt = customPromptDraft))
+        }
+    }
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             OnDeviceAotCompiler.purgeUnsupportedLegacyCaches(context)
@@ -235,9 +243,11 @@ fun SpeechRecognitionSettingsSection(
     var fluidSpeechVariantBytesMap by remember { mutableStateOf<Map<FluidSpeechProVariant, Long>>(emptyMap()) }
     var cachedWhisperVariants by remember { mutableStateOf<Map<WhisperModelFamily, Set<WhisperVariant>>>(emptyMap()) }
     var whisperVariantBytesMap by remember { mutableStateOf<Map<Pair<WhisperModelFamily, WhisperVariant>, Long>>(emptyMap()) }
-    var cachedGemma4Variants by remember { mutableStateOf<Set<Gemma4E2bVariant>>(emptySet()) }
-    var gemma4VariantBytesMap by remember { mutableStateOf<Map<Gemma4E2bVariant, Long>>(emptyMap()) }
-    val activeGemma4AotSoc = remember { Gemma4E2bAotSoc.detectCurrentDevice() }
+    var unusedParakeetDiskBytes by remember { mutableStateOf(0L) }
+    var unusedParakeetV3DiskBytes by remember { mutableStateOf(0L) }
+    var hasLoadedStorage by remember { mutableStateOf(false) }
+    val activeParakeetAotSoc = remember { ParakeetUltraAotSoc.detectCurrentDevice() }
+    val activeParakeetV3AotSoc = remember { ParakeetV3AotSoc.detectCurrentDevice() }
     var isDeletingStorage by remember { mutableStateOf(false) }
     var storageActionFeedback by remember { mutableStateOf<String?>(null) }
     val downloadProgressBucket = downloadState.modelDownloadedBytes / (5L * 1024L * 1024L)
@@ -260,8 +270,7 @@ fun SpeechRecognitionSettingsSection(
         downloadState.activeCohereVariant,
         downloadState.activeParakeetV3Variant,
         downloadState.activeFluidSpeechVariant,
-        downloadState.activeWhisperVariants,
-        downloadState.activeGemma4Variant
+        downloadState.activeWhisperVariants
     ) {
         val bundle = withContext(Dispatchers.IO) {
             val loaded = ModelSettings.load(context)
@@ -284,8 +293,6 @@ fun SpeechRecognitionSettingsSection(
                         val wf = WhisperModelFamily.fromDesertAntModel(model)!!
                         DesertAntModelStorage.isWhisperVariantDownloaded(context, wf, loaded.activeWhisperVariant(wf))
                     }
-                    DesertAntModel.GEMMA_4_E2B ->
-                        DesertAntModelStorage.isGemma4VariantDownloaded(context, loaded.effectiveGemma4Variant(activeGemma4AotSoc), activeGemma4AotSoc)
                     else ->
                         DesertAntModelStorage.isModelDownloaded(context, model)
                 }
@@ -326,15 +333,42 @@ fun SpeechRecognitionSettingsSection(
                     }
                 }
             }
-            val gemma4Variants = DesertAntModelStorage.downloadedGemma4Variants(context, activeGemma4AotSoc)
-            val gemma4Candidates = if (activeGemma4AotSoc != null) {
-                Gemma4E2bVariant.entries
+            val unusedParakeetVariantsForDisk = if (loaded.canDeleteModel(DesertAntModel.PARAKEET_ULTRA)) {
+                emptyList()
             } else {
-                listOf(Gemma4E2bVariant.STANDARD)
+                ParakeetUltraVariant.entries.filter { v ->
+                    (parakeetVariantBytes[v] ?: 0L) > 0L && loaded.canDeleteParakeetVariant(v, activeParakeetAotSoc)
+                }
             }
-            val gemma4VariantBytes = gemma4Candidates.associateWith { v ->
-                DesertAntModelStorage.gemma4VariantDiskBytes(context, v, activeGemma4AotSoc)
+            val keptParakeetVariantsForDisk = ParakeetUltraVariant.entries.filter { v ->
+                (parakeetVariantBytes[v] ?: 0L) > 0L && !loaded.canDeleteParakeetVariant(v, activeParakeetAotSoc)
             }
+            val measuredUnusedParakeetBytes = DesertAntModelStorage.unusedParakeetVariantFilesDiskBytes(
+                context = context,
+                unusedVariants = unusedParakeetVariantsForDisk,
+                keptVariants = keptParakeetVariantsForDisk,
+                aotSoc = activeParakeetAotSoc
+            ) + if (unusedParakeetVariantsForDisk.isNotEmpty() && keptParakeetVariantsForDisk.isEmpty()) {
+                parakeetSharedBytes
+            } else {
+                0L
+            }
+            val unusedParakeetV3VariantsForDisk = if (loaded.canDeleteModel(DesertAntModel.PARAKEET_V3)) {
+                emptyList()
+            } else {
+                ParakeetV3Variant.entries.filter { v ->
+                    (parakeetV3VariantBytes[v] ?: 0L) > 0L && loaded.canDeleteParakeetV3Variant(v, activeParakeetV3AotSoc)
+                }
+            }
+            val keptParakeetV3VariantsForDisk = ParakeetV3Variant.entries.filter { v ->
+                (parakeetV3VariantBytes[v] ?: 0L) > 0L && !loaded.canDeleteParakeetV3Variant(v, activeParakeetV3AotSoc)
+            }
+            val measuredUnusedParakeetV3Bytes = DesertAntModelStorage.unusedParakeetV3VariantFilesDiskBytes(
+                context = context,
+                unusedVariants = unusedParakeetV3VariantsForDisk,
+                keptVariants = keptParakeetV3VariantsForDisk,
+                aotSoc = activeParakeetV3AotSoc
+            )
             SnapshotRefreshBundle(
                 settings = loaded,
                 downloaded = diskStatus,
@@ -354,8 +388,8 @@ fun SpeechRecognitionSettingsSection(
                 fluidSpeechVariantBytes = fluidVariantBytes,
                 whisperVariants = whisperVariants,
                 whisperVariantBytes = whisperVariantBytes,
-                gemma4Variants = gemma4Variants,
-                gemma4VariantBytes = gemma4VariantBytes
+                unusedParakeetBytes = measuredUnusedParakeetBytes,
+                unusedParakeetV3Bytes = measuredUnusedParakeetV3Bytes
             )
         }
         if (bundle.settings != settings) {
@@ -380,11 +414,14 @@ fun SpeechRecognitionSettingsSection(
         fluidSpeechVariantBytesMap = bundle.fluidSpeechVariantBytes
         cachedWhisperVariants = bundle.whisperVariants
         whisperVariantBytesMap = bundle.whisperVariantBytes
-        cachedGemma4Variants = bundle.gemma4Variants
-        gemma4VariantBytesMap = bundle.gemma4VariantBytes
+        unusedParakeetDiskBytes = bundle.unusedParakeetBytes
+        unusedParakeetV3DiskBytes = bundle.unusedParakeetV3Bytes
+        hasLoadedStorage = true
         smartPipeline.refreshStatusSnapshotAsync()
     }
     val downloadedCount = downloadedStatusMap.values.count { it }
+    val summaryTotalUsedBytes = DesertAntModel.entries.sumOf { (diskBytesMap[it] ?: 0L).coerceAtLeast(0L) }
+    val summaryOnDiskCount = DesertAntModel.entries.count { downloadedStatusMap[it] == true || (diskBytesMap[it] ?: 0L) > 0L }
 
     val persistAndReload: (ModelSettings) -> Unit = { updated ->
         ModelSettings.save(context, updated)
@@ -442,15 +479,16 @@ fun SpeechRecognitionSettingsSection(
                     }
                     val activeEngineDeleted = settings.activeSttEngine != SttEngine.VOZ_EAR &&
                         settings.activeSttEngine.desertAntModel in deletedModels
-                    var nextSettings = settings.copy(
-                        earEnabled = nextEar,
-                        punctEnabled = nextPunct,
-                        gemmaEnabled = nextGemma
+                    val latest = ModelSettings.load(context)
+                    var nextSettings = latest.copy(
+                        earEnabled = if (DesertAntModel.EAR in deletedModels) false else latest.earEnabled,
+                        punctEnabled = if (latest.selectedPunctModel.desertAntModel in deletedModels) false else latest.punctEnabled,
+                        gemmaEnabled = if (latest.selectedLlmModel.desertAntModel in deletedModels) false else latest.gemmaEnabled
                     )
                     if (activeEngineDeleted) {
                         nextSettings = nextSettings.withSttEngine(SttEngine.VOZ_EAR)
                     }
-                    if (nextSettings != settings) {
+                    if (nextSettings != latest) {
                         persistAndReload(nextSettings)
                     } else {
                         smartPipeline.refreshStatusSnapshotAsync()
@@ -514,8 +552,9 @@ fun SpeechRecognitionSettingsSection(
                     val remainingChunks = withContext(Dispatchers.IO) {
                         DesertAntModelStorage.cachedOrPartialNemotronChunks(context)
                     }
-                    if (remainingChunks.isEmpty() && settings.nemotronLiveModeEnabled) {
-                        persistAndReload(settings.copy(nemotronLiveModeEnabled = false))
+                    val latest = ModelSettings.load(context)
+                    if (remainingChunks.isEmpty() && latest.nemotronLiveModeEnabled) {
+                        persistAndReload(latest.copy(nemotronLiveModeEnabled = false))
                     } else {
                         smartPipeline.refreshStatusSnapshotAsync()
                     }
@@ -579,8 +618,9 @@ fun SpeechRecognitionSettingsSection(
                     val remainingVariants = withContext(Dispatchers.IO) {
                         DesertAntModelStorage.cachedOrPartialParakeetVariants(context)
                     }
-                    if (remainingVariants.isEmpty() && settings.parakeetUltraModeEnabled) {
-                        persistAndReload(settings.copy(parakeetUltraModeEnabled = false))
+                    val latest = ModelSettings.load(context)
+                    if (remainingVariants.isEmpty() && latest.parakeetUltraModeEnabled) {
+                        persistAndReload(latest.copy(parakeetUltraModeEnabled = false))
                     } else {
                         smartPipeline.refreshStatusSnapshotAsync()
                     }
@@ -644,8 +684,9 @@ fun SpeechRecognitionSettingsSection(
                     val remainingVariants = withContext(Dispatchers.IO) {
                         DesertAntModelStorage.cachedOrPartialCohereVariants(context)
                     }
-                    if (remainingVariants.isEmpty() && settings.cohereTranscribeModeEnabled) {
-                        persistAndReload(settings.copy(cohereTranscribeModeEnabled = false))
+                    val latest = ModelSettings.load(context)
+                    if (remainingVariants.isEmpty() && latest.cohereTranscribeModeEnabled) {
+                        persistAndReload(latest.copy(cohereTranscribeModeEnabled = false))
                     } else {
                         smartPipeline.refreshStatusSnapshotAsync()
                     }
@@ -705,8 +746,9 @@ fun SpeechRecognitionSettingsSection(
                     val remaining = withContext(Dispatchers.IO) {
                         DesertAntModelStorage.cachedOrPartialParakeetV3Variants(context)
                     }
-                    if (remaining.isEmpty() && settings.activeSttEngine == SttEngine.PARAKEET_V3) {
-                        persistAndReload(settings.withSttEngine(SttEngine.VOZ_EAR))
+                    val latest = ModelSettings.load(context)
+                    if (remaining.isEmpty() && latest.activeSttEngine == SttEngine.PARAKEET_V3) {
+                        persistAndReload(latest.withSttEngine(SttEngine.VOZ_EAR))
                     } else {
                         smartPipeline.refreshStatusSnapshotAsync()
                     }
@@ -756,8 +798,9 @@ fun SpeechRecognitionSettingsSection(
                     val remaining = withContext(Dispatchers.IO) {
                         DesertAntModelStorage.cachedOrPartialFluidSpeechProVariants(context)
                     }
-                    if (remaining.isEmpty() && settings.activeSttEngine == SttEngine.FLUID_SPEECH_PRO) {
-                        persistAndReload(settings.withSttEngine(SttEngine.VOZ_EAR))
+                    val latest = ModelSettings.load(context)
+                    if (remaining.isEmpty() && latest.activeSttEngine == SttEngine.FLUID_SPEECH_PRO) {
+                        persistAndReload(latest.withSttEngine(SttEngine.VOZ_EAR))
                     } else {
                         smartPipeline.refreshStatusSnapshotAsync()
                     }
@@ -808,61 +851,9 @@ fun SpeechRecognitionSettingsSection(
                     val remaining = withContext(Dispatchers.IO) {
                         DesertAntModelStorage.cachedOrPartialWhisperVariants(context, wf)
                     }
-                    if (remaining.isEmpty() && settings.activeSttEngine.whisperFamily == wf) {
-                        persistAndReload(settings.withSttEngine(SttEngine.VOZ_EAR))
-                    } else {
-                        smartPipeline.refreshStatusSnapshotAsync()
-                    }
-                    storageRefreshTick++
-                    storageActionFeedback = when {
-                        deleted.isNotEmpty() -> "Deleted ${deleted.size} variant(s) (${formatStorageBytesLabel(freedBytes)})"
-                        blocked -> "Stop dictation first."
-                        else -> "Delete failed."
-                    }
-                } finally {
-                    isDeletingStorage = false
-                }
-            }
-        }
-    }
-
-    val deleteGemma4VariantsSafely: (List<Gemma4E2bVariant>) -> Unit = { requestedVariants ->
-        if (!isDeletingStorage && requestedVariants.isNotEmpty()) {
-            scope.launch {
-                isDeletingStorage = true
-                storageActionFeedback = null
-                try {
-                    val deleted = mutableListOf<Gemma4E2bVariant>()
-                    var freedBytes = 0L
-                    var blocked = false
-                    requestedVariants.forEach { variant ->
-                        if (downloadState.activeModel == DesertAntModel.GEMMA_4_E2B &&
-                            (downloadState.activeGemma4Variant == null || downloadState.activeGemma4Variant == variant)
-                        ) {
-                            ModelDownloadManager.cancelModelDownloadAndWait(DesertAntModel.GEMMA_4_E2B)
-                        }
-                    }
-                    withContext(Dispatchers.IO) {
-                        requestedVariants.forEach { variant ->
-                            if (!smartPipeline.unloadGemma4VariantForDeletion(variant)) {
-                                blocked = true
-                            } else {
-                                val f = DesertAntModelStorage.deleteGemma4VariantCache(context, variant, activeGemma4AotSoc)
-                                if (f > 0L) {
-                                    if (variant == Gemma4E2bVariant.STANDARD) {
-                                        OnDeviceAotCompiler.clearCompiledCache(context, "llm_${LlmModelChoice.GEMMA_4_E2B.id}")
-                                    }
-                                    deleted.add(variant)
-                                    freedBytes += f
-                                }
-                            }
-                        }
-                    }
-                    val remaining = withContext(Dispatchers.IO) {
-                        DesertAntModelStorage.cachedOrPartialGemma4Variants(context, activeGemma4AotSoc)
-                    }
-                    if (remaining.isEmpty() && settings.isLocalLlmEnabled && settings.selectedLlmModel == LlmModelChoice.GEMMA_4_E2B) {
-                        persistAndReload(settings.copy(gemmaEnabled = false))
+                    val latest = ModelSettings.load(context)
+                    if (remaining.isEmpty() && latest.activeSttEngine.whisperFamily == wf) {
+                        persistAndReload(latest.withSttEngine(SttEngine.VOZ_EAR))
                     } else {
                         smartPipeline.refreshStatusSnapshotAsync()
                     }
@@ -886,9 +877,8 @@ fun SpeechRecognitionSettingsSection(
         List<CohereTranscribeVariant>,
         List<ParakeetV3Variant>,
         List<FluidSpeechProVariant>,
-        List<Pair<WhisperModelFamily, WhisperVariant>>,
-        List<Gemma4E2bVariant>
-    ) -> Unit = { targetModels, targetChunks, targetParakeetVariants, targetCohereVariants, targetParakeetV3Variants, targetFluidVariants, targetWhisperVariants, targetGemma4Variants ->
+        List<Pair<WhisperModelFamily, WhisperVariant>>
+    ) -> Unit = { targetModels, targetChunks, targetParakeetVariants, targetCohereVariants, targetParakeetV3Variants, targetFluidVariants, targetWhisperVariants ->
         if (!isDeletingStorage &&
             (targetModels.isNotEmpty() ||
                 targetChunks.isNotEmpty() ||
@@ -896,8 +886,7 @@ fun SpeechRecognitionSettingsSection(
                 targetCohereVariants.isNotEmpty() ||
                 targetParakeetV3Variants.isNotEmpty() ||
                 targetFluidVariants.isNotEmpty() ||
-                targetWhisperVariants.isNotEmpty() ||
-                targetGemma4Variants.isNotEmpty())
+                targetWhisperVariants.isNotEmpty())
         ) {
             scope.launch {
                 isDeletingStorage = true
@@ -947,12 +936,6 @@ fun SpeechRecognitionSettingsSection(
                         if (wm !in targetModels && downloadState.activeModel == wm) {
                             ModelDownloadManager.cancelModelDownloadAndWait(wm)
                         }
-                    }
-                    if (targetGemma4Variants.isNotEmpty() &&
-                        DesertAntModel.GEMMA_4_E2B !in targetModels &&
-                        downloadState.activeModel == DesertAntModel.GEMMA_4_E2B
-                    ) {
-                        ModelDownloadManager.cancelModelDownloadAndWait(DesertAntModel.GEMMA_4_E2B)
                     }
 
                     var freedBytes = 0L
@@ -1046,20 +1029,6 @@ fun SpeechRecognitionSettingsSection(
                                 val freed = DesertAntModelStorage.deleteWhisperVariantCache(context, wf, variant)
                                 if (freed > 0L) {
                                     OnDeviceAotCompiler.clearCompiledCache(context, "stt_${wf.id}_${variant.id}")
-                                    freedBytes += freed
-                                    removedCount++
-                                }
-                            }
-                        }
-                        targetGemma4Variants.forEach { variant ->
-                            if (!smartPipeline.unloadGemma4VariantForDeletion(variant)) {
-                                blockedByActiveDictation = true
-                            } else {
-                                val freed = DesertAntModelStorage.deleteGemma4VariantCache(context, variant, activeGemma4AotSoc)
-                                if (freed > 0L) {
-                                    if (variant == Gemma4E2bVariant.STANDARD) {
-                                        OnDeviceAotCompiler.clearCompiledCache(context, "llm_${LlmModelChoice.GEMMA_4_E2B.id}")
-                                    }
                                     freedBytes += freed
                                     removedCount++
                                 }
@@ -1211,36 +1180,23 @@ fun SpeechRecognitionSettingsSection(
             )
         } else if (model == DesertAntModel.EAR && settings.remoteEarEnabled) {
             persistAndReload(settings.copy(earEnabled = true))
-        } else if (model == DesertAntModel.GEMMA_4_E2B) {
-            val targetVariant = settings.effectiveGemma4Variant(activeGemma4AotSoc)
-            ModelDownloadManager.cancelAllLlmAutoEnables(keepModel = DesertAntModel.GEMMA_4_E2B)
-            ModelDownloadManager.startGemma4VariantQueue(
-                context = context,
-                variant = targetVariant,
-                autoEnableOnComplete = true,
-                onAllCompleted = {
-                    storageRefreshTick++
-                    val latest = ModelSettings.load(context)
-                    onSettingsChanged(latest)
-                    smartPipeline.reloadSettingsAsync(latest)
-                }
-            )
         } else {
             scope.launch {
                 val alreadyDownloaded = withContext(Dispatchers.IO) {
                     DesertAntModelStorage.isModelDownloaded(context, model)
                 }
+                val latest = ModelSettings.load(context)
                 if (alreadyDownloaded) {
                     if (model.isLlmModel) {
                         ModelDownloadManager.cancelAllLlmAutoEnables()
-                        val llmChoice = LlmModelChoice.fromDesertAntModel(model) ?: settings.selectedLlmModel
-                        val nextDisableThinking = if (llmChoice != settings.selectedLlmModel) {
+                        val llmChoice = LlmModelChoice.fromDesertAntModel(model) ?: latest.selectedLlmModel
+                        val nextDisableThinking = if (llmChoice != latest.selectedLlmModel) {
                             llmChoice.defaultDisableThinking
                         } else {
-                            settings.gemmaDisableThinking
+                            latest.gemmaDisableThinking
                         }
                         persistAndReload(
-                            settings.copy(
+                            latest.copy(
                                 gemmaEnabled = true,
                                 llmProvider = LlmProviderMode.LOCAL,
                                 selectedLlmModel = llmChoice,
@@ -1249,74 +1205,44 @@ fun SpeechRecognitionSettingsSection(
                         )
                     } else if (model.isPunctuationModel) {
                         ModelDownloadManager.cancelAllPunctAutoEnables()
-                        val punctChoice = PunctuationModelChoice.fromDesertAntModel(model) ?: settings.selectedPunctModel
+                        val punctChoice = PunctuationModelChoice.fromDesertAntModel(model) ?: latest.selectedPunctModel
                         persistAndReload(
-                            settings.copy(
+                            latest.copy(
                                 punctEnabled = true,
                                 selectedPunctModel = punctChoice
                             )
                         )
                     } else {
                         val updated = when (model) {
-                            DesertAntModel.EAR -> settings.copy(earEnabled = true)
-                            DesertAntModel.NEMOTRON_3_5_INT8 -> settings.copy(
-                                nemotronLiveModeEnabled = true,
-                                parakeetUltraModeEnabled = false,
-                                cohereTranscribeModeEnabled = false,
-                                parakeetReduxModeEnabled = false
-                            )
-                            DesertAntModel.PARAKEET_ULTRA -> settings.copy(
-                                parakeetUltraModeEnabled = true,
-                                nemotronLiveModeEnabled = false,
-                                cohereTranscribeModeEnabled = false,
-                                parakeetReduxModeEnabled = false
-                            )
-                            DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> settings.copy(
-                                cohereTranscribeModeEnabled = true,
-                                nemotronLiveModeEnabled = false,
-                                parakeetUltraModeEnabled = false,
-                                parakeetReduxModeEnabled = false
-                            )
-                            DesertAntModel.PARAKEET_REDUX -> settings.copy(
-                                parakeetReduxModeEnabled = true,
-                                nemotronLiveModeEnabled = false,
-                                parakeetUltraModeEnabled = false,
-                                cohereTranscribeModeEnabled = false
-                            )
-                            else -> settings
+                            DesertAntModel.EAR -> latest.copy(earEnabled = true)
+                            DesertAntModel.NEMOTRON_3_5_INT8 -> latest.withSttEngine(SttEngine.NEMOTRON_3_5_LIVE)
+                            DesertAntModel.PARAKEET_ULTRA -> latest.withSttEngine(SttEngine.PARAKEET_ULTRA)
+                            DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> latest.withSttEngine(SttEngine.COHERE_TRANSCRIBE_2_NANO)
+                            DesertAntModel.PARAKEET_REDUX -> latest.withSttEngine(SttEngine.PARAKEET_REDUX)
+                            else -> latest
+                        }
+                        if (updated.activeSttEngine != latest.activeSttEngine) {
+                            ModelDownloadManager.cancelAllSttAutoEnables(keepModel = model)
                         }
                         persistAndReload(updated)
                     }
                 } else {
                     if (model == DesertAntModel.PARAKEET_REDUX) {
-                        ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
-                        ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
-                        ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
-                        if (!settings.parakeetReduxModeEnabled ||
-                            settings.nemotronLiveModeEnabled ||
-                            settings.parakeetUltraModeEnabled ||
-                            settings.cohereTranscribeModeEnabled
-                        ) {
-                            persistAndReload(
-                                settings.copy(
-                                    parakeetReduxModeEnabled = true,
-                                    nemotronLiveModeEnabled = false,
-                                    parakeetUltraModeEnabled = false,
-                                    cohereTranscribeModeEnabled = false
-                                )
-                            )
+                        ModelDownloadManager.cancelAllSttAutoEnables(keepModel = DesertAntModel.PARAKEET_REDUX)
+                        if (latest.activeSttEngine != SttEngine.PARAKEET_REDUX) {
+                            persistAndReload(latest.withSttEngine(SttEngine.PARAKEET_REDUX))
                         }
                     } else if (model.isLlmModel) {
-                        val llmChoice = LlmModelChoice.fromDesertAntModel(model) ?: settings.selectedLlmModel
-                        val nextDisableThinking = if (llmChoice != settings.selectedLlmModel) {
+                        val llmChoice = LlmModelChoice.fromDesertAntModel(model) ?: latest.selectedLlmModel
+                        val nextDisableThinking = if (llmChoice != latest.selectedLlmModel) {
                             llmChoice.defaultDisableThinking
                         } else {
-                            settings.gemmaDisableThinking
+                            latest.gemmaDisableThinking
                         }
                         ModelDownloadManager.cancelAllLlmAutoEnables(keepModel = model)
                         // Immediately unload any previously active LLM while downloading the newly chosen model
                         persistAndReload(
-                            settings.copy(
+                            latest.copy(
                                 gemmaEnabled = false,
                                 llmProvider = LlmProviderMode.LOCAL,
                                 selectedLlmModel = llmChoice,
@@ -1732,23 +1658,13 @@ fun SpeechRecognitionSettingsSection(
                             cachedVariants = cachedParakeetVariants,
                             downloadState = downloadState,
                             onSelectVariant = { targetVariant ->
-                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
-                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
-                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
-                                if (!settings.parakeetUltraModeEnabled ||
-                                    settings.parakeetUltraVariant != targetVariant ||
-                                    settings.nemotronLiveModeEnabled ||
-                                    settings.cohereTranscribeModeEnabled ||
-                                    settings.parakeetReduxModeEnabled
+                                ModelDownloadManager.cancelAllSttAutoEnables(keepModel = DesertAntModel.PARAKEET_ULTRA)
+                                if (settings.activeSttEngine != SttEngine.PARAKEET_ULTRA ||
+                                    settings.parakeetUltraVariant != targetVariant
                                 ) {
                                     persistAndReload(
-                                        settings.copy(
-                                            parakeetUltraModeEnabled = true,
-                                            parakeetUltraVariant = targetVariant,
-                                            nemotronLiveModeEnabled = false,
-                                            cohereTranscribeModeEnabled = false,
-                                            parakeetReduxModeEnabled = false
-                                        )
+                                        settings.withSttEngine(SttEngine.PARAKEET_ULTRA)
+                                            .copy(parakeetUltraVariant = targetVariant)
                                     )
                                 }
                             }
@@ -1896,23 +1812,13 @@ fun SpeechRecognitionSettingsSection(
                             selectedVariant = settings.cohereTranscribeVariant,
                             cachedVariants = cachedCohereVariants,
                             onSelectVariant = { targetVariant ->
-                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
-                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
-                                ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
-                                if (!settings.cohereTranscribeModeEnabled ||
-                                    settings.cohereTranscribeVariant != targetVariant ||
-                                    settings.nemotronLiveModeEnabled ||
-                                    settings.parakeetUltraModeEnabled ||
-                                    settings.parakeetReduxModeEnabled
+                                ModelDownloadManager.cancelAllSttAutoEnables(keepModel = DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
+                                if (settings.activeSttEngine != SttEngine.COHERE_TRANSCRIBE_2_NANO ||
+                                    settings.cohereTranscribeVariant != targetVariant
                                 ) {
                                     persistAndReload(
-                                        settings.copy(
-                                            cohereTranscribeModeEnabled = true,
-                                            cohereTranscribeVariant = targetVariant,
-                                            nemotronLiveModeEnabled = false,
-                                            parakeetUltraModeEnabled = false,
-                                            parakeetReduxModeEnabled = false
-                                        )
+                                        settings.withSttEngine(SttEngine.COHERE_TRANSCRIBE_2_NANO)
+                                            .copy(cohereTranscribeVariant = targetVariant)
                                     )
                                 }
                             }
@@ -3045,7 +2951,11 @@ fun SpeechRecognitionSettingsSection(
                 HorizontalDivider(color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.15f))
 
                 var idleTimerExpanded by rememberSaveable { mutableStateOf(false) }
-                val activeDiskGb = String.format(Locale.US, "%.2f GB", settings.activeDiskFootprintMb / 1024.0)
+                val activeDiskText = if (hasLoadedStorage) {
+                    "Disk: ${formatStorageBytesLabel(summaryTotalUsedBytes)} ($summaryOnDiskCount cached)"
+                } else {
+                    "Disk: Calculating..."
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -3060,7 +2970,7 @@ fun SpeechRecognitionSettingsSection(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Disk: $activeDiskGb ($downloadedCount cached)",
+                            text = activeDiskText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
@@ -3338,11 +3248,7 @@ fun SpeechRecognitionSettingsSection(
         var llmModelSheetExpanded by remember { mutableStateOf(false) }
         var styleDropdownExpanded by remember { mutableStateOf(false) }
         var advancedOptionsExpanded by rememberSaveable { mutableStateOf(false) }
-        val isSelectedLlmDownloaded = if (selectedLlm == LlmModelChoice.GEMMA_4_E2B) {
-            settings.effectiveGemma4Variant(activeGemma4AotSoc) in cachedGemma4Variants
-        } else {
-            downloadedStatusMap[selectedDesertModel] == true
-        }
+        val isSelectedLlmDownloaded = downloadedStatusMap[selectedDesertModel] == true
         val localDownloadActive = downloadState.activeModel == selectedDesertModel &&
             (downloadState.isRunning || downloadState.isPaused)
 
@@ -3490,15 +3396,7 @@ fun SpeechRecognitionSettingsSection(
                                 // Local AI Model picker sheet (CleanupTagger V3.1 [Default] | S1-mini | Cleanup 1 | Gemma 4 E2B) — selection never auto-downloads
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     val activeGemmaBackend = pipelineStatus.activeGemmaBackendLabel
-                                    val effectiveGemma4Var = settings.effectiveGemma4Variant(activeGemma4AotSoc)
-                                    val isGemma4NpuAotActive = selectedLlm == LlmModelChoice.GEMMA_4_E2B &&
-                                        activeGemma4AotSoc != null &&
-                                        effectiveGemma4Var == Gemma4E2bVariant.NPU_AOT
-                                    val activeLlmSizeLabel = if (isGemma4NpuAotActive) {
-                                        activeGemma4AotSoc!!.sizeGbLabel
-                                    } else {
-                                        selectedLlm.displaySizeLabel
-                                    }
+                                    val activeLlmSizeLabel = selectedLlm.displaySizeLabel
                                     val selectedLlmTitle = when (selectedLlm) {
                                         LlmModelChoice.CLEANUP_1 -> "Spokenly Cleanup 1"
                                         else -> selectedLlm.title
@@ -3509,13 +3407,7 @@ fun SpeechRecognitionSettingsSection(
                                             LlmModelChoice.CLEANUP_TAGGER_V3_1 -> append(" · by Anomaly")
                                             LlmModelChoice.S1_MINI -> append(" · by Superwhisper")
                                             LlmModelChoice.CLEANUP_1 -> append(" · by Spokenly")
-                                            LlmModelChoice.GEMMA_4_E2B -> {
-                                                if (isGemma4NpuAotActive) {
-                                                    append(" · ${activeGemma4AotSoc!!.loadSpeedNote}")
-                                                } else {
-                                                    append(" · Multilingual")
-                                                }
-                                            }
+                                            LlmModelChoice.GEMMA_4_E2B -> append(" · Multilingual")
                                         }
                                         if (!activeGemmaBackend.isNullOrBlank()) {
                                             append(" · $activeGemmaBackend")
@@ -3553,7 +3445,7 @@ fun SpeechRecognitionSettingsSection(
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                     CapabilityBadge(
-                                                        text = if (isGemma4NpuAotActive) "NPU AoT" else selectedLlm.badgeLabel,
+                                                        text = selectedLlm.badgeLabel,
                                                         emphasized = true
                                                     )
                                                 }
@@ -3590,8 +3482,6 @@ fun SpeechRecognitionSettingsSection(
                                         LocalAiModelPickerSheet(
                                             selectedLlm = selectedLlm,
                                             downloadedStatusMap = downloadedStatusMap,
-                                            activeGemma4AotSoc = activeGemma4AotSoc,
-                                            gemma4E2bVariant = settings.effectiveGemma4Variant(activeGemma4AotSoc),
                                             onSelectLlm = { choice ->
                                                 llmModelSheetExpanded = false
                                                 ModelDownloadManager.cancelAllLlmAutoEnables()
@@ -3619,86 +3509,6 @@ fun SpeechRecognitionSettingsSection(
                                     }
                                 }
 
-                                if (selectedLlm == LlmModelChoice.GEMMA_4_E2B && activeGemma4AotSoc != null) {
-                                    val activeVar = settings.effectiveGemma4Variant(activeGemma4AotSoc)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        listOf(Gemma4E2bVariant.NPU_AOT, Gemma4E2bVariant.STANDARD).forEach { variant ->
-                                            val isSelected = activeVar == variant
-                                            val isDownloaded = variant in cachedGemma4Variants
-                                            val sizeLabel = if (variant == Gemma4E2bVariant.NPU_AOT) {
-                                                activeGemma4AotSoc.sizeGbLabel
-                                            } else {
-                                                LlmModelChoice.GEMMA_4_E2B.displaySizeLabel
-                                            }
-                                            val subtitleText = if (variant == Gemma4E2bVariant.NPU_AOT) {
-                                                "${activeGemma4AotSoc.loadSpeedNote} · $sizeLabel"
-                                            } else {
-                                                "Universal · $sizeLabel"
-                                            }
-                                            Surface(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable {
-                                                        if (settings.gemma4E2bVariant != variant) {
-                                                            persistAndReload(settings.copy(gemma4E2bVariant = variant))
-                                                        }
-                                                    },
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = if (isSelected) {
-                                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                                } else {
-                                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
-                                                },
-                                                border = BorderStroke(
-                                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                                    color = if (isSelected) {
-                                                        MaterialTheme.colorScheme.primary
-                                                    } else {
-                                                        MaterialTheme.colorScheme.outlineVariant
-                                                    }
-                                                )
-                                            ) {
-                                                Column(
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                    ) {
-                                                        if (isDownloaded) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.CheckCircle,
-                                                                contentDescription = "Downloaded",
-                                                                tint = statusGreenText(),
-                                                                modifier = Modifier.size(13.dp)
-                                                            )
-                                                        }
-                                                        Text(
-                                                            text = variant.shortLabel,
-                                                            style = MaterialTheme.typography.labelLarge,
-                                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                    Text(
-                                                        text = subtitleText,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
                                 if (localDownloadActive) {
                                     ModelDownloadProgressSection(
                                         activeDownloadState = downloadState,
@@ -3706,14 +3516,7 @@ fun SpeechRecognitionSettingsSection(
                                         onResume = { handleOptionalToggle(selectedDesertModel, true) }
                                     )
                                 } else if (!isSelectedLlmDownloaded) {
-                                    val isGemma4NpuSelected = selectedLlm == LlmModelChoice.GEMMA_4_E2B &&
-                                        activeGemma4AotSoc != null &&
-                                        settings.effectiveGemma4Variant(activeGemma4AotSoc) == Gemma4E2bVariant.NPU_AOT
-                                    val downloadLabel = if (isGemma4NpuSelected) {
-                                        "Download Gemma 4 E2B · NPU AoT (${activeGemma4AotSoc!!.sizeGbLabel})"
-                                    } else {
-                                        "Download ${selectedLlm.title} (${selectedLlm.displaySizeLabel})"
-                                    }
+                                    val downloadLabel = "Download ${selectedLlm.title} (${selectedLlm.displaySizeLabel})"
                                     OutlinedButton(
                                         onClick = { handleOptionalToggle(selectedDesertModel, true) },
                                         modifier = Modifier.fillMaxWidth()
@@ -3793,7 +3596,6 @@ fun SpeechRecognitionSettingsSection(
 
                                 val localAiAotTarget = remember(
                                     selectedLlm,
-                                    settings.gemma4E2bVariant,
                                     isSelectedLlmDownloaded,
                                     storageRefreshTick,
                                     storageVersion,
@@ -4054,7 +3856,6 @@ fun SpeechRecognitionSettingsSection(
                                         value = customPromptDraft,
                                         onValueChange = { updatedText ->
                                             customPromptDraft = updatedText
-                                            persistAndReload(settings.copy(gemmaCustomPrompt = updatedText))
                                         },
                                         label = { Text("Custom Prompt") },
                                         placeholder = {
@@ -4616,14 +4417,52 @@ fun SpeechRecognitionSettingsSection(
         val cachedOrPartialChunks = NemotronChunkSize.entries.filter { chunk ->
             (nemotronChunkBytesMap[chunk] ?: 0L) > 0L
         }
-        val cachedOrPartialParakeetVariants = ParakeetUltraVariant.entries.filter { variant ->
+        val rawCachedOrPartialParakeetVariants = ParakeetUltraVariant.entries.filter { variant ->
             (parakeetVariantBytesMap[variant] ?: 0L) > 0L
+        }
+        val cachedOrPartialParakeetVariants = if (activeParakeetAotSoc == null) {
+            val keepAlias = if (settings.parakeetUltraModeEnabled && settings.parakeetUltraVariant == ParakeetUltraVariant.LITERT_NPU) {
+                ParakeetUltraVariant.LITERT_NPU
+            } else {
+                ParakeetUltraVariant.LITERT_FP16
+            }
+            val dropAlias = if (keepAlias == ParakeetUltraVariant.LITERT_NPU) {
+                ParakeetUltraVariant.LITERT_FP16
+            } else {
+                ParakeetUltraVariant.LITERT_NPU
+            }
+            if (keepAlias in rawCachedOrPartialParakeetVariants && dropAlias in rawCachedOrPartialParakeetVariants) {
+                rawCachedOrPartialParakeetVariants.filter { it != dropAlias }
+            } else {
+                rawCachedOrPartialParakeetVariants
+            }
+        } else {
+            rawCachedOrPartialParakeetVariants
         }
         val cachedOrPartialCohereVariants = CohereTranscribeVariant.entries.filter { variant ->
             (cohereVariantBytesMap[variant] ?: 0L) > 0L
         }
-        val cachedOrPartialParakeetV3Variants = ParakeetV3Variant.entries.filter { variant ->
+        val rawCachedOrPartialParakeetV3Variants = ParakeetV3Variant.entries.filter { variant ->
             (parakeetV3VariantBytesMap[variant] ?: 0L) > 0L
+        }
+        val cachedOrPartialParakeetV3Variants = if (activeParakeetV3AotSoc == null) {
+            val keepAlias = if (isParakeetV3Selected && settings.parakeetV3Variant == ParakeetV3Variant.LITERT_NPU) {
+                ParakeetV3Variant.LITERT_NPU
+            } else {
+                ParakeetV3Variant.LITERT_INT8
+            }
+            val dropAlias = if (keepAlias == ParakeetV3Variant.LITERT_NPU) {
+                ParakeetV3Variant.LITERT_INT8
+            } else {
+                ParakeetV3Variant.LITERT_NPU
+            }
+            if (keepAlias in rawCachedOrPartialParakeetV3Variants && dropAlias in rawCachedOrPartialParakeetV3Variants) {
+                rawCachedOrPartialParakeetV3Variants.filter { it != dropAlias }
+            } else {
+                rawCachedOrPartialParakeetV3Variants
+            }
+        } else {
+            rawCachedOrPartialParakeetV3Variants
         }
         val cachedOrPartialFluidVariants = FluidSpeechProVariant.entries.filter { variant ->
             (fluidSpeechVariantBytesMap[variant] ?: 0L) > 0L
@@ -4633,38 +4472,46 @@ fun SpeechRecognitionSettingsSection(
                 (whisperVariantBytesMap[wf to variant] ?: 0L) > 0L
             }
         }
-        val cachedOrPartialGemma4Variants = Gemma4E2bVariant.entries.filter { variant ->
-            (gemma4VariantBytesMap[variant] ?: 0L) > 0L
-        }
         val onDiskModels = storageModels.filter { model ->
             downloadedStatusMap[model] == true || (diskBytesMap[model] ?: 0L) > 0L
         }
         val notOnDiskModels = storageModels.filter { it !in onDiskModels }
+        val orphanedPartialModels = onDiskModels.filter { model ->
+            val hasBytes = (diskBytesMap[model] ?: 0L) > 0L
+            val wf = WhisperModelFamily.entries.firstOrNull { it.desertAntModel == model }
+            hasBytes && when {
+                model == DesertAntModel.NEMOTRON_3_5_INT8 -> cachedOrPartialChunks.isEmpty()
+                model == DesertAntModel.PARAKEET_ULTRA -> cachedOrPartialParakeetVariants.isEmpty()
+                model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> cachedOrPartialCohereVariants.isEmpty()
+                model == DesertAntModel.PARAKEET_V3 -> cachedOrPartialParakeetV3Variants.isEmpty()
+                model == DesertAntModel.FLUID_SPEECH_PRO -> cachedOrPartialFluidVariants.isEmpty()
+                wf != null -> cachedOrPartialWhisperByFamily[wf].orEmpty().isEmpty()
+                else -> false
+            }
+        }.toSet()
         val unusedModelsOnDisk = DesertAntModel.entries.filter { model ->
             val onDisk = downloadedStatusMap[model] == true || (diskBytesMap[model] ?: 0L) > 0L
-            settings.canDeleteModel(model) && onDisk
+            onDisk && (settings.canDeleteModel(model) || model in orphanedPartialModels)
         }
         val unusedNemotronChunksOnDisk = if (DesertAntModel.NEMOTRON_3_5_INT8 in unusedModelsOnDisk) {
             emptyList()
         } else {
             cachedOrPartialChunks.filter { settings.canDeleteNemotronChunk(it) }
         }
-        val activeAotSoc = remember { ParakeetUltraAotSoc.detectCurrentDevice() }
         val unusedParakeetVariantsOnDisk = if (DesertAntModel.PARAKEET_ULTRA in unusedModelsOnDisk) {
             emptyList()
         } else {
-            cachedOrPartialParakeetVariants.filter { settings.canDeleteParakeetVariant(it, activeAotSoc) }
+            cachedOrPartialParakeetVariants.filter { settings.canDeleteParakeetVariant(it, activeParakeetAotSoc) }
         }
         val unusedCohereVariantsOnDisk = if (DesertAntModel.COHERE_TRANSCRIBE_2_NANO in unusedModelsOnDisk) {
             emptyList()
         } else {
             cachedOrPartialCohereVariants.filter { settings.canDeleteCohereVariant(it) }
         }
-        val activeV3AotSoc = remember { ParakeetV3AotSoc.detectCurrentDevice() }
         val unusedParakeetV3VariantsOnDisk = if (DesertAntModel.PARAKEET_V3 in unusedModelsOnDisk) {
             emptyList()
         } else {
-            cachedOrPartialParakeetV3Variants.filter { settings.canDeleteParakeetV3Variant(it, activeV3AotSoc) }
+            cachedOrPartialParakeetV3Variants.filter { settings.canDeleteParakeetV3Variant(it, activeParakeetV3AotSoc) }
         }
         val unusedFluidVariantsOnDisk = if (DesertAntModel.FLUID_SPEECH_PRO in unusedModelsOnDisk) {
             emptyList()
@@ -4680,11 +4527,6 @@ fun SpeechRecognitionSettingsSection(
                     .map { wf to it }
             }
         }
-        val unusedGemma4VariantsOnDisk = if (DesertAntModel.GEMMA_4_E2B in unusedModelsOnDisk) {
-            emptyList()
-        } else {
-            cachedOrPartialGemma4Variants.filter { settings.canDeleteGemma4Variant(it, activeGemma4AotSoc) }
-        }
         val unusedVariantBytesByModel = buildMap<DesertAntModel, Long> {
             put(
                 DesertAntModel.NEMOTRON_3_5_INT8,
@@ -4692,7 +4534,7 @@ fun SpeechRecognitionSettingsSection(
             )
             put(
                 DesertAntModel.PARAKEET_ULTRA,
-                unusedParakeetVariantsOnDisk.sumOf { parakeetVariantBytesMap[it] ?: 0L }
+                unusedParakeetDiskBytes
             )
             put(
                 DesertAntModel.COHERE_TRANSCRIBE_2_NANO,
@@ -4700,7 +4542,7 @@ fun SpeechRecognitionSettingsSection(
             )
             put(
                 DesertAntModel.PARAKEET_V3,
-                unusedParakeetV3VariantsOnDisk.sumOf { parakeetV3VariantBytesMap[it] ?: 0L }
+                unusedParakeetV3DiskBytes
             )
             put(
                 DesertAntModel.FLUID_SPEECH_PRO,
@@ -4712,10 +4554,6 @@ fun SpeechRecognitionSettingsSection(
                     .sumOf { whisperVariantBytesMap[it] ?: 0L }
                 put(wf.desertAntModel, wfUnusedBytes)
             }
-            put(
-                DesertAntModel.GEMMA_4_E2B,
-                unusedGemma4VariantsOnDisk.sumOf { gemma4VariantBytesMap[it] ?: 0L }
-            )
         }
         val storageBreakdown = DesertAntModelStorage.computeStorageBreakdown(
             diskBytesByModel = diskBytesMap,
@@ -4725,7 +4563,6 @@ fun SpeechRecognitionSettingsSection(
         val totalUsedBytes = storageBreakdown.totalUsedBytes
         val reclaimableBytes = storageBreakdown.reclaimableBytes
         val activeBytes = storageBreakdown.activeBytes
-        val isGemma4Active = settings.isLocalLlmEnabled && settings.selectedLlmModel == LlmModelChoice.GEMMA_4_E2B
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -4753,7 +4590,7 @@ fun SpeechRecognitionSettingsSection(
                         color = MaterialTheme.colorScheme.secondaryContainer
                     ) {
                         Text(
-                            text = "${formatStorageBytesLabel(totalUsedBytes)} used",
+                            text = if (!hasLoadedStorage) "Calculating..." else "${formatStorageBytesLabel(totalUsedBytes)} used",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -4839,8 +4676,7 @@ fun SpeechRecognitionSettingsSection(
                                     unusedCohereVariantsOnDisk,
                                     unusedParakeetV3VariantsOnDisk,
                                     unusedFluidVariantsOnDisk,
-                                    unusedWhisperVariantsOnDisk,
-                                    unusedGemma4VariantsOnDisk
+                                    unusedWhisperVariantsOnDisk
                                 )
                             },
                             enabled = !isDeletingStorage,
@@ -4872,7 +4708,7 @@ fun SpeechRecognitionSettingsSection(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "No local models (0 MB)",
+                            text = if (!hasLoadedStorage) "Calculating storage..." else "No local models (0 MB)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(12.dp)
@@ -4914,6 +4750,11 @@ fun SpeechRecognitionSettingsSection(
                             statusAmberBg(),
                             statusAmberText()
                         )
+                        model in orphanedPartialModels -> Triple(
+                            "Partial",
+                            MaterialTheme.colorScheme.errorContainer,
+                            MaterialTheme.colorScheme.onErrorContainer
+                        )
                         isEnabled && (
                             isDownloaded ||
                                 (model == DesertAntModel.NEMOTRON_3_5_INT8 && cachedOrPartialChunks.isNotEmpty()) ||
@@ -4921,7 +4762,6 @@ fun SpeechRecognitionSettingsSection(
                                 (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO && cachedOrPartialCohereVariants.isNotEmpty()) ||
                                 (model == DesertAntModel.PARAKEET_V3 && cachedOrPartialParakeetV3Variants.isNotEmpty()) ||
                                 (model == DesertAntModel.FLUID_SPEECH_PRO && cachedOrPartialFluidVariants.isNotEmpty()) ||
-                                (model == DesertAntModel.GEMMA_4_E2B && cachedOrPartialGemma4Variants.isNotEmpty()) ||
                                 (whisperFamilyForModel != null && wfVariantsOnDisk.isNotEmpty())
                             ) -> Triple(
                             "Active",
@@ -4934,7 +4774,6 @@ fun SpeechRecognitionSettingsSection(
                             model != DesertAntModel.COHERE_TRANSCRIBE_2_NANO &&
                             model != DesertAntModel.PARAKEET_V3 &&
                             model != DesertAntModel.FLUID_SPEECH_PRO &&
-                            model != DesertAntModel.GEMMA_4_E2B &&
                             whisperFamilyForModel == null -> Triple(
                             "Partial",
                             MaterialTheme.colorScheme.errorContainer,
@@ -4947,6 +4786,8 @@ fun SpeechRecognitionSettingsSection(
                         )
                     }
                     val detailText: String? = when {
+                        model in orphanedPartialModels ->
+                            "Incomplete"
                         model == DesertAntModel.NEMOTRON_3_5_INT8 -> {
                             val windowWord = if (cachedOrPartialChunks.size == 1) "window" else "windows"
                             "${cachedOrPartialChunks.size} $windowWord"
@@ -4967,10 +4808,6 @@ fun SpeechRecognitionSettingsSection(
                             val variantWord = if (cachedOrPartialFluidVariants.size == 1) "variant" else "variants"
                             "${cachedOrPartialFluidVariants.size} $variantWord"
                         }
-                        model == DesertAntModel.GEMMA_4_E2B -> {
-                            val variantWord = if (cachedOrPartialGemma4Variants.size == 1) "variant" else "variants"
-                            "${cachedOrPartialGemma4Variants.size} $variantWord"
-                        }
                         whisperFamilyForModel != null -> {
                             val variantWord = if (wfVariantsOnDisk.size == 1) "variant" else "variants"
                             "${wfVariantsOnDisk.size} $variantWord"
@@ -4986,7 +4823,7 @@ fun SpeechRecognitionSettingsSection(
                         else ->
                             null
                     }
-                    val hasActionButton = !isLocallyRequired && !(
+                    val hasActionButton = model in orphanedPartialModels || (!isLocallyRequired && !(
                         (model == DesertAntModel.NEMOTRON_3_5_INT8 &&
                             settings.nemotronLiveModeEnabled &&
                             unusedNemotronChunksOnDisk.isEmpty()) ||
@@ -5002,13 +4839,10 @@ fun SpeechRecognitionSettingsSection(
                             (model == DesertAntModel.FLUID_SPEECH_PRO &&
                                 isFluidSpeechSelected &&
                                 unusedFluidVariantsOnDisk.isEmpty()) ||
-                            (model == DesertAntModel.GEMMA_4_E2B &&
-                                isGemma4Active &&
-                                unusedGemma4VariantsOnDisk.isEmpty()) ||
                             (whisperFamilyForModel != null &&
                                 activeWhisperFamily == whisperFamilyForModel &&
                                 wfUnusedVariantsOnDisk.isEmpty())
-                        )
+                        ))
 
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -5216,10 +5050,30 @@ fun SpeechRecognitionSettingsSection(
                                                 )
                                             }
                                         }
+                                        model in orphanedPartialModels -> {
+                                            OutlinedButton(
+                                                enabled = !isDeletingStorage,
+                                                onClick = { deleteLocalModelsSafely(listOf(model)) },
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Delete",
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                         model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> Unit
                                         (model == DesertAntModel.PARAKEET_V3 && !isParakeetV3Selected) ||
                                             (model == DesertAntModel.FLUID_SPEECH_PRO && !isFluidSpeechSelected) ||
-                                            (model == DesertAntModel.GEMMA_4_E2B && !isGemma4Active) ||
                                             (whisperFamilyForModel != null && activeWhisperFamily != whisperFamilyForModel) -> {
                                             OutlinedButton(
                                                 enabled = !isDeletingStorage,
@@ -5243,7 +5097,6 @@ fun SpeechRecognitionSettingsSection(
                                         }
                                         (model == DesertAntModel.PARAKEET_V3 && unusedParakeetV3VariantsOnDisk.isNotEmpty()) ||
                                             (model == DesertAntModel.FLUID_SPEECH_PRO && unusedFluidVariantsOnDisk.isNotEmpty()) ||
-                                            (model == DesertAntModel.GEMMA_4_E2B && unusedGemma4VariantsOnDisk.isNotEmpty()) ||
                                             (whisperFamilyForModel != null && wfUnusedVariantsOnDisk.isNotEmpty()) -> {
                                             OutlinedButton(
                                                 enabled = !isDeletingStorage,
@@ -5253,8 +5106,6 @@ fun SpeechRecognitionSettingsSection(
                                                             deleteParakeetV3VariantsSafely(unusedParakeetV3VariantsOnDisk)
                                                         model == DesertAntModel.FLUID_SPEECH_PRO ->
                                                             deleteFluidSpeechVariantsSafely(unusedFluidVariantsOnDisk)
-                                                        model == DesertAntModel.GEMMA_4_E2B ->
-                                                            deleteGemma4VariantsSafely(unusedGemma4VariantsOnDisk)
                                                         whisperFamilyForModel != null ->
                                                             deleteWhisperVariantsSafely(whisperFamilyForModel, wfUnusedVariantsOnDisk)
                                                     }
@@ -5278,7 +5129,6 @@ fun SpeechRecognitionSettingsSection(
                                         }
                                         model == DesertAntModel.PARAKEET_V3 ||
                                             model == DesertAntModel.FLUID_SPEECH_PRO ||
-                                            model == DesertAntModel.GEMMA_4_E2B ||
                                             whisperFamilyForModel != null -> Unit
                                         canDelete -> {
                                             OutlinedButton(
@@ -5460,7 +5310,7 @@ fun SpeechRecognitionSettingsSection(
                                         val isVariantComplete = variant in cachedParakeetVariants
                                         val isActiveVariant = settings.parakeetUltraModeEnabled &&
                                             settings.parakeetUltraVariant == variant
-                                        val canDeleteVariant = settings.canDeleteParakeetVariant(variant, activeAotSoc)
+                                        val canDeleteVariant = settings.canDeleteParakeetVariant(variant, activeParakeetAotSoc)
                                         val variantStateLabel = when {
                                             isActiveVariant -> "Active"
                                             !canDeleteVariant -> "Shared Core"
@@ -5715,37 +5565,6 @@ fun SpeechRecognitionSettingsSection(
                                 }
                             }
 
-                            if (model == DesertAntModel.GEMMA_4_E2B && cachedOrPartialGemma4Variants.isNotEmpty()) {
-                                val isGemma4EngineActive = settings.isLocalLlmEnabled &&
-                                    settings.selectedLlmModel == LlmModelChoice.GEMMA_4_E2B
-                                StorageVariantListBlock(
-                                    variants = cachedOrPartialGemma4Variants,
-                                    isEngineActive = isGemma4EngineActive,
-                                    isDeletingStorage = isDeletingStorage,
-                                    labelOf = { it.shortLabel },
-                                    bytesOf = { gemma4VariantBytesMap[it] ?: 0L },
-                                    isCompleteOf = { it in cachedGemma4Variants },
-                                    isActiveOf = {
-                                        isGemma4EngineActive &&
-                                            settings.effectiveGemma4Variant(activeGemma4AotSoc) == it
-                                    },
-                                    canDeleteOf = { settings.canDeleteGemma4Variant(it, activeGemma4AotSoc) },
-                                    onUse = { variant ->
-                                        persistAndReload(
-                                            settings.copy(
-                                                gemmaEnabled = true,
-                                                llmProvider = LlmProviderMode.LOCAL,
-                                                selectedLlmModel = LlmModelChoice.GEMMA_4_E2B,
-                                                gemma4E2bVariant = variant
-                                            )
-                                        )
-                                    },
-                                    onDelete = { variant ->
-                                        deleteGemma4VariantsSafely(listOf(variant))
-                                    }
-                                )
-                            }
-
                             if (model == DesertAntModel.PARAKEET_V3 && cachedOrPartialParakeetV3Variants.isNotEmpty()) {
                                 StorageVariantListBlock(
                                     variants = cachedOrPartialParakeetV3Variants,
@@ -5755,7 +5574,7 @@ fun SpeechRecognitionSettingsSection(
                                     bytesOf = { parakeetV3VariantBytesMap[it] ?: 0L },
                                     isCompleteOf = { it in cachedParakeetV3Variants },
                                     isActiveOf = { isParakeetV3Selected && settings.parakeetV3Variant == it },
-                                    canDeleteOf = { settings.canDeleteParakeetV3Variant(it, activeV3AotSoc) },
+                                    canDeleteOf = { settings.canDeleteParakeetV3Variant(it, activeParakeetV3AotSoc) },
                                     onUse = { variant ->
                                         persistAndReload(settings.copy(parakeetV3Variant = variant))
                                     },
@@ -6644,8 +6463,8 @@ private data class SnapshotRefreshBundle(
     val fluidSpeechVariantBytes: Map<FluidSpeechProVariant, Long>,
     val whisperVariants: Map<WhisperModelFamily, Set<WhisperVariant>>,
     val whisperVariantBytes: Map<Pair<WhisperModelFamily, WhisperVariant>, Long>,
-    val gemma4Variants: Set<Gemma4E2bVariant>,
-    val gemma4VariantBytes: Map<Gemma4E2bVariant, Long>
+    val unusedParakeetBytes: Long,
+    val unusedParakeetV3Bytes: Long
 )
 
 internal fun triggerNemotronChunkSelection(
@@ -7712,8 +7531,6 @@ private fun SttEnginePickerSheet(
 private fun LocalAiModelPickerSheet(
     selectedLlm: LlmModelChoice,
     downloadedStatusMap: Map<DesertAntModel, Boolean>,
-    activeGemma4AotSoc: Gemma4E2bAotSoc?,
-    gemma4E2bVariant: Gemma4E2bVariant,
     onSelectLlm: (LlmModelChoice) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -7737,25 +7554,11 @@ private fun LocalAiModelPickerSheet(
             )
 
             LlmModelChoice.entries.forEach { choice ->
-                val isGemma4NpuAot = choice == LlmModelChoice.GEMMA_4_E2B &&
-                    activeGemma4AotSoc != null &&
-                    gemma4E2bVariant == Gemma4E2bVariant.NPU_AOT
-                val badge = if (isGemma4NpuAot) "NPU AoT" else choice.badgeLabel
-                val subtitle = if (isGemma4NpuAot) {
-                    "${activeGemma4AotSoc!!.chipDisplayName} · ${activeGemma4AotSoc.loadSpeedNote}"
-                } else {
-                    choice.description
-                }
-                val sizeMb = if (isGemma4NpuAot) {
-                    activeGemma4AotSoc!!.sizeMb
-                } else {
-                    choice.desertAntModel.sizeMb
-                }
                 ModelPickerOptionCard(
                     title = choice.title,
-                    badgeText = badge,
-                    subtitle = subtitle,
-                    sizeMbLabel = ModelSettings.formatModelSizeMb(sizeMb),
+                    badgeText = choice.badgeLabel,
+                    subtitle = choice.description,
+                    sizeMbLabel = ModelSettings.formatModelSizeMb(choice.desertAntModel.sizeMb),
                     isSelected = selectedLlm == choice,
                     isDownloaded = downloadedStatusMap[choice.desertAntModel] == true,
                     onClick = { onSelectLlm(choice) }

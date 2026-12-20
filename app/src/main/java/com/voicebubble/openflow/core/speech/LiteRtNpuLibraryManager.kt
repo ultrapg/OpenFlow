@@ -98,16 +98,8 @@ object LiteRtNpuLibraryManager {
             return false
         }
         return when (vendor) {
-            NpuVendor.QUALCOMM_HEXAGON -> {
-                val stagedPrepare = File(
-                    File(appContext.noBackupFilesDir, QAIRT_PREPARE_STORE_DIR_NAME),
-                    QAIRT_PREPARE_LIB_NAME
-                ).isFile
-                val assetPrepare = runCatching {
-                    appContext.assets.list(QAIRT_PREPARE_ASSET_DIR)?.contains(QAIRT_PREPARE_LIB_NAME) == true
-                }.getOrDefault(false)
-                stagedPrepare || assetPrepare
-            }
+            NpuVendor.QUALCOMM_HEXAGON ->
+                File(nativeLibDir, QAIRT_PREPARE_LIB_NAME).isFile
             NpuVendor.SAMSUNG_EXYNOS -> {
                 hasSamsungEnnSystemRuntime() &&
                     File(nativeLibDir, "libgraph_wrapper.so").isFile &&
@@ -156,7 +148,8 @@ object LiteRtNpuLibraryManager {
         nativeLibDir: File,
         targetDir: File,
         spec: VendorDispatchSpec,
-        includeCompilerPlugin: Boolean
+        includeCompilerPlugin: Boolean,
+        includePrepareLib: Boolean = false
     ): Boolean {
         if (!targetDir.exists()) {
             targetDir.mkdirs()
@@ -171,7 +164,8 @@ object LiteRtNpuLibraryManager {
             val isConflictingDispatch = name.startsWith("libLiteRtDispatch_") && name != spec.dispatchLibName
             val isUnwantedPlugin = name.startsWith("libLiteRtCompilerPlugin_") &&
                 (!includeCompilerPlugin || name != spec.compilerPluginLibName)
-            if (isConflictingDispatch || isUnwantedPlugin) {
+            val isUnwantedPrepare = !includePrepareLib && name == QAIRT_PREPARE_LIB_NAME
+            if (isConflictingDispatch || isUnwantedPlugin || isUnwantedPrepare) {
                 runCatching { entry.delete() }
             }
         }
@@ -185,7 +179,8 @@ object LiteRtNpuLibraryManager {
             val isConflictingDispatch = name.startsWith("libLiteRtDispatch_") && name != spec.dispatchLibName
             val isUnwantedPlugin = name.startsWith("libLiteRtCompilerPlugin_") &&
                 (!includeCompilerPlugin || name != spec.compilerPluginLibName)
-            if (isConflictingDispatch || isUnwantedPlugin) continue
+            val isUnwantedPrepare = !includePrepareLib && name == QAIRT_PREPARE_LIB_NAME
+            if (isConflictingDispatch || isUnwantedPlugin || isUnwantedPrepare) continue
 
             val link = File(targetDir, name)
             if (!ensureSymlink(source, link)) {
@@ -212,6 +207,7 @@ object LiteRtNpuLibraryManager {
                 "litert_npu_qnn_250_jit",
                 "litert_npu_qnn_252",
                 "litert_npu_qnn_252_jit",
+                "litert_npu_qnn_252_prepare",
                 "litert_npu_qnn_253",
                 "litert_npu_qnn_253_jit",
                 "litert_npu_qnn_253_prepare"
@@ -326,7 +322,8 @@ object LiteRtNpuLibraryManager {
                     nativeLibDir = nativeLibDir,
                     targetDir = targetDir,
                     spec = spec,
-                    includeCompilerPlugin = includeCompilerPlugin
+                    includeCompilerPlugin = includeCompilerPlugin,
+                    includePrepareLib = includePrepareLib
                 )
                 if (vendor == NpuVendor.QUALCOMM_HEXAGON) {
                     val skelDir = stageQairtRuntime(appContext)
@@ -338,11 +335,8 @@ object LiteRtNpuLibraryManager {
                             "QAIRT $QAIRT_VERSION Hexagon Skels missing from assets/$QAIRT_ASSET_DIR; Qualcomm NPU may fail"
                         )
                     }
-                    if (includePrepareLib) {
-                        val prepareFile = stageQairtPrepareLibrary(appContext)
-                        if (prepareFile != null && prepareFile.isFile) {
-                            ensureSymlink(prepareFile, File(targetDir, prepareFile.name))
-                        }
+                    if (!includePrepareLib) {
+                        runCatching { File(targetDir, QAIRT_PREPARE_LIB_NAME).delete() }
                     }
                 }
                 if (ready) targetDir else null

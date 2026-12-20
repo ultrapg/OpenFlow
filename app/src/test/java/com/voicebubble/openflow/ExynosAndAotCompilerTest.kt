@@ -28,8 +28,6 @@ import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.ExynosAotSoc
 import com.voicebubble.openflow.settings.FluidSpeechProVariant
-import com.voicebubble.openflow.settings.Gemma4E2bAotSoc
-import com.voicebubble.openflow.settings.Gemma4E2bVariant
 import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.ModelDownloadManager
@@ -254,6 +252,7 @@ class ExynosAndAotCompilerTest {
             val legacyDirs = listOf(
                 "llm_cleanup_tagger_v3_1",
                 "llm_cleanup_1",
+                "llm_gemma4_e2b",
                 "stt_fluid_speech_pro_int8_clean",
                 "stt_whisper_small_onnx_int8",
                 "stt_parakeet_ultra_onnx_int8"
@@ -261,7 +260,7 @@ class ExynosAndAotCompilerTest {
             val keptDirs = listOf(
                 "stt_parakeet_ultra_litert_fp16",
                 "stt_parakeet_v3_litert_int8",
-                "llm_gemma4_e2b"
+                "llm_s1_mini"
             )
             legacyDirs.forEach { name ->
                 File(tempRoot, name).apply { mkdirs() }.let { dir ->
@@ -286,24 +285,24 @@ class ExynosAndAotCompilerTest {
             }
 
             // Fresh UNSUPPORTED persists UNSUPPORTED; mismatched stamp/build/source resets to NOT_COMPILED
-            val gemmaDir = File(tempRoot, "llm_gemma4_e2b")
-            val sourceFp = "gemma-4-E2B-it.litertlm:2588147712:1700000000000"
+            val s1Dir = File(tempRoot, "llm_s1_mini")
+            val sourceFp = "s1-mini.litertlm:656000000:1700000000000"
             val buildFp = "samsung/e3qxxx/15/AP3A"
             OnDeviceAotCompiler.writeCompiledMetadata(
-                compiledDir = gemmaDir,
+                compiledDir = s1Dir,
                 status = AotCompileState.UNSUPPORTED.name,
                 artifactKind = null,
                 sourceFingerprint = sourceFp,
                 buildFingerprint = buildFp,
                 backendLabel = null,
                 compileDurationMs = 0L,
-                errorMessage = "Gemma 4 E2B does not support NPU AoT."
+                errorMessage = "Model does not support NPU AoT."
             )
 
             assertEquals(
                 AotCompileState.UNSUPPORTED,
                 OnDeviceAotCompiler.inspectCompiledDirectory(
-                    compiledDir = gemmaDir,
+                    compiledDir = s1Dir,
                     expectedSourceFingerprint = sourceFp,
                     buildFingerprint = buildFp
                 ).state
@@ -311,7 +310,7 @@ class ExynosAndAotCompilerTest {
             assertEquals(
                 AotCompileState.NOT_COMPILED,
                 OnDeviceAotCompiler.inspectCompiledDirectory(
-                    compiledDir = gemmaDir,
+                    compiledDir = s1Dir,
                     expectedSourceFingerprint = sourceFp,
                     buildFingerprint = buildFp,
                     runtimeVersion = "older_runtime_stamp"
@@ -319,7 +318,7 @@ class ExynosAndAotCompilerTest {
             )
 
             OnDeviceAotCompiler.writeCompiledMetadata(
-                compiledDir = gemmaDir,
+                compiledDir = s1Dir,
                 status = AotCompileState.FAILED.name,
                 artifactKind = null,
                 sourceFingerprint = sourceFp,
@@ -331,7 +330,7 @@ class ExynosAndAotCompilerTest {
             assertEquals(
                 AotCompileState.NOT_COMPILED,
                 OnDeviceAotCompiler.inspectCompiledDirectory(
-                    compiledDir = gemmaDir,
+                    compiledDir = s1Dir,
                     expectedSourceFingerprint = sourceFp,
                     buildFingerprint = "samsung/e3qxxx/16/BP2A"
                 ).state
@@ -434,9 +433,9 @@ class ExynosAndAotCompilerTest {
     }
 
     @Test
-    fun `OnDeviceAotCompiler restricts Local AI Compile AoT to NPU-partitionable LiteRT-LM models on plugin-capable hardware`() {
-        // Gemma 4 E2B: NPU-partitionable -> requires on-device NPU compiler plugin
-        assertTrue(
+    fun `OnDeviceAotCompiler excludes Gemma 4 E2B from AoT targets unless custom npu bundle is present`() {
+        assertFalse("llm_gemma4_e2b" in OnDeviceAotCompiler.SUPPORTED_AOT_TARGET_KEYS)
+        assertFalse(
             OnDeviceAotCompiler.supportsLocalAiAotCompilation(
                 llmChoice = LlmModelChoice.GEMMA_4_E2B,
                 hasCustomNpuModelFile = false,
@@ -448,6 +447,13 @@ class ExynosAndAotCompilerTest {
                 llmChoice = LlmModelChoice.GEMMA_4_E2B,
                 hasCustomNpuModelFile = false,
                 hasOnDeviceNpuCompilerPlugin = false
+            )
+        )
+        assertTrue(
+            OnDeviceAotCompiler.supportsLocalAiAotCompilation(
+                llmChoice = LlmModelChoice.GEMMA_4_E2B,
+                hasCustomNpuModelFile = true,
+                hasOnDeviceNpuCompilerPlugin = true
             )
         )
 
@@ -494,127 +500,110 @@ class ExynosAndAotCompilerTest {
     }
 
     @Test
-    fun `Gemma4E2bAotSoc detects all 9 supported SoCs and excludes incompatible chips`() {
-        val positiveCases = listOf(
-            "Qualcomm SM8850 Snapdragon 8 Elite Gen 5" to 36 to Gemma4E2bAotSoc.QUALCOMM_SM8850,
-            "Qualcomm SM8750 sun 8 Elite" to 35 to Gemma4E2bAotSoc.QUALCOMM_SM8750,
-            "Qualcomm SM8650 pineapple 8 Gen 3" to 35 to Gemma4E2bAotSoc.QUALCOMM_SM8650,
-            "Qualcomm SM8550 kalama 8 Gen 2" to 34 to Gemma4E2bAotSoc.QUALCOMM_SM8550,
-            "Qualcomm SM8450 taro 8 Gen 1" to 34 to Gemma4E2bAotSoc.QUALCOMM_SM8450,
-            "Qualcomm QCS8275" to 34 to Gemma4E2bAotSoc.QUALCOMM_QCS8275,
-            "MediaTek MT6989 Dimensity 9300" to 34 to Gemma4E2bAotSoc.MEDIATEK_MT6989,
-            "Google Tensor G5 laguna" to 37 to Gemma4E2bAotSoc.GOOGLE_TENSOR_G5,
-            "Google Tensor G6 malibu" to 36 to Gemma4E2bAotSoc.GOOGLE_TENSOR_G6
-        )
-        for ((sigAndSdk, expected) in positiveCases) {
-            val (sig, sdk) = sigAndSdk
-            assertEquals("Expected $expected for '$sig' (sdk=$sdk)", expected, Gemma4E2bAotSoc.detect(sig, sdk))
-        }
-
-        // Negative guards: Tensor G5 < SDK 37, Gen 6 Snapdragon, SM8475 (8+ Gen 1), Exynos
-        assertNull(Gemma4E2bAotSoc.detect("Google Tensor G5 laguna", 36))
-        assertNull(Gemma4E2bAotSoc.detect("Qualcomm SM8950 Snapdragon 8 Elite Gen 6", 37))
-        assertNull(Gemma4E2bAotSoc.detect("Qualcomm SM8975 Snapdragon 8 Elite Extreme Gen 6", 37))
-        assertNull(Gemma4E2bAotSoc.detect("Qualcomm SM8475 Snapdragon 8+ Gen 1", 34))
-        assertNull(Gemma4E2bAotSoc.detect("Samsung S5E9965 Exynos 2600", 36))
-    }
-
-    @Test
-    fun `Gemma4E2bAotSoc and standard artifact use valid SHA-256 sizes and pinned HuggingFace commits`() {
-        val sha256Regex = Regex("^[0-9a-f]{64}$")
-        val pinnedUrlRegex = Regex("^https://huggingface\\.co/.+/resolve/[0-9a-f]{40}/.+\\.litertlm$")
-
-        for (soc in Gemma4E2bAotSoc.entries) {
-            assertTrue("Bad size for ${soc.name}", soc.modelSizeBytes > 2_000_000_000L)
-            assertTrue("Bad SHA-256 for ${soc.name}", sha256Regex.matches(soc.modelSha256))
-            assertTrue("Unpinned URL for ${soc.name}: ${soc.downloadUrl}", pinnedUrlRegex.matches(soc.downloadUrl))
-            assertTrue("Missing fileName match for ${soc.name}", soc.downloadUrl.endsWith("/${soc.fileName}"))
-            assertTrue(Gemma4E2bAotSoc.isPrecompiledAotFileName(soc.fileName))
-        }
-        assertFalse(Gemma4E2bAotSoc.isPrecompiledAotFileName(LlmModelChoice.GEMMA_4_E2B.modelFileName))
-
+    fun `GEMMA_4_E2B_STANDARD_ARTIFACT stays pinned to verified universal HuggingFace commit`() {
         val std = ModelDownloadManager.GEMMA_4_E2B_STANDARD_ARTIFACT
-        assertTrue(std.sizeBytes > 2_000_000_000L)
-        assertTrue(sha256Regex.matches(std.sha256))
+        assertEquals(2_588_147_712L, std.sizeBytes)
+        assertEquals(
+            "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
+            std.sha256
+        )
         val stdUrl = std.downloadUrl
         assertNotNull(stdUrl)
-        assertTrue(pinnedUrlRegex.matches(stdUrl!!))
+        assertTrue(stdUrl!!.contains("/resolve/2d74ac41a33d7da82f39f7d5720a04c68514a103/"))
         assertTrue(stdUrl.endsWith("/gemma-4-E2B-it.litertlm"))
     }
 
     @Test
-    fun `Gemma4E2bVariant defaults, artifacts, and delete guards behave accurately`() {
-        assertEquals(Gemma4E2bVariant.NPU_AOT, Gemma4E2bVariant.defaultForDevice(Gemma4E2bAotSoc.QUALCOMM_SM8750))
-        assertEquals(Gemma4E2bVariant.STANDARD, Gemma4E2bVariant.defaultForDevice(null))
-        assertEquals(Gemma4E2bVariant.STANDARD, Gemma4E2bVariant.effectiveVariant(Gemma4E2bVariant.NPU_AOT, null))
-        assertEquals(Gemma4E2bVariant.NPU_AOT, Gemma4E2bVariant.effectiveVariant(Gemma4E2bVariant.NPU_AOT, Gemma4E2bAotSoc.QUALCOMM_SM8650))
-
-        val aotArtifacts = ModelDownloadManager.artifactsForGemma4E2b(Gemma4E2bVariant.NPU_AOT, Gemma4E2bAotSoc.QUALCOMM_SM8750)
-        assertEquals(listOf(Gemma4E2bAotSoc.QUALCOMM_SM8750.fileName), aotArtifacts.map { it.relativePath })
-
-        val stdArtifacts = ModelDownloadManager.artifactsForGemma4E2b(Gemma4E2bVariant.NPU_AOT, null)
-        assertEquals(listOf("gemma-4-E2B-it.litertlm"), stdArtifacts.map { it.relativePath })
-
-        val activeGemmaAot = ModelSettings(
-            gemmaEnabled = true,
-            selectedLlmModel = LlmModelChoice.GEMMA_4_E2B,
-            gemma4E2bVariant = Gemma4E2bVariant.NPU_AOT
-        )
-        assertFalse(activeGemmaAot.canDeleteGemma4Variant(Gemma4E2bVariant.NPU_AOT, Gemma4E2bAotSoc.QUALCOMM_SM8750))
-        assertTrue(activeGemmaAot.canDeleteGemma4Variant(Gemma4E2bVariant.STANDARD, Gemma4E2bAotSoc.QUALCOMM_SM8750))
-        assertFalse(activeGemmaAot.canDeleteGemma4Variant(Gemma4E2bVariant.STANDARD, null))
-
-        val disabledGemma = activeGemmaAot.copy(gemmaEnabled = false)
-        assertTrue(disabledGemma.canDeleteGemma4Variant(Gemma4E2bVariant.NPU_AOT, Gemma4E2bAotSoc.QUALCOMM_SM8750))
+    fun `cleanupOrphanedGemma4AotFilesInDir deletes all 9 removed AoT bundles and preserves universal model`() {
+        val tempRoot = Files.createTempDirectory("gemma4_orphan_cleanup_test").toFile()
+        try {
+            val revisionDir = File(tempRoot, DesertAntModelStorage.modelRevision(DesertAntModel.GEMMA_4_E2B)).apply {
+                mkdirs()
+            }
+            val universalFile = File(revisionDir, LlmModelChoice.GEMMA_4_E2B.modelFileName).apply {
+                writeBytes(ByteArray(32))
+            }
+            assertEquals(9, DesertAntModelStorage.REMOVED_GEMMA4_AOT_FILE_NAMES.size)
+            assertTrue("gemma4-e2b-qat_sm8450.litertlm" in DesertAntModelStorage.REMOVED_GEMMA4_AOT_FILE_NAMES)
+            DesertAntModelStorage.REMOVED_GEMMA4_AOT_FILE_NAMES.forEach { fileName ->
+                File(revisionDir, fileName).writeBytes(ByteArray(16))
+            }
+            val removed = DesertAntModelStorage.cleanupOrphanedGemma4AotFilesInDir(tempRoot)
+            assertEquals(9, removed)
+            assertTrue("Universal Gemma 4 model must be preserved", universalFile.isFile)
+            DesertAntModelStorage.REMOVED_GEMMA4_AOT_FILE_NAMES.forEach { fileName ->
+                assertFalse("Orphaned AoT file $fileName must be removed", File(revisionDir, fileName).exists())
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 
     @Test
-    fun `GemmaTextProcessor resolves pre-compiled AOT bundle and forces NPU without FP16 activation override`() {
-        val tempDir = Files.createTempDirectory("gemma4_aot_resolve_test").toFile()
+    fun `NpuHardwareManager mergeDspLibraryPath prepends without clobbering existing paths`() {
+        assertEquals(
+            "/app/dsp;/vendor/dsp;/system/lib/rfsa;/fallback/dsp",
+            NpuHardwareManager.mergeDspLibraryPath(
+                prependDir = "/app/dsp",
+                existingEnv = "/vendor/dsp;/system/lib/rfsa",
+                fallbackBase = "/fallback/dsp"
+            )
+        )
+        assertEquals(
+            "/app/dsp;/fallback/dsp",
+            NpuHardwareManager.mergeDspLibraryPath(
+                prependDir = "/app/dsp",
+                existingEnv = null,
+                fallbackBase = "/fallback/dsp"
+            )
+        )
+        assertEquals(
+            "/app/dsp;/vendor/dsp;/fallback/dsp",
+            NpuHardwareManager.mergeDspLibraryPath(
+                prependDir = "/app/dsp",
+                existingEnv = "/app/dsp;/vendor/dsp",
+                fallbackBase = "/fallback/dsp"
+            )
+        )
+    }
+
+    @Test
+    fun `unusedParakeetVariantFilesDiskBytesInDir deduplicates shared fallback file when aotSoc is null`() {
+        val tempRoot = Files.createTempDirectory("parakeet_dedup_test").toFile()
         try {
-            val soc = Gemma4E2bAotSoc.QUALCOMM_SM8750
-            val stdFile = File(tempDir, "gemma-4-E2B-it.litertlm").apply { writeBytes(ByteArray(16)) }
-            val aotFile = File(tempDir, soc.fileName).apply { writeBytes(ByteArray(16)) }
-
+            File(tempRoot, "parakeet_ultra_encoder_30s_f16.tflite").writeBytes(ByteArray(1000))
+            File(tempRoot, "parakeet_ultra_encoder_30s_i8.tflite").writeBytes(ByteArray(400))
             assertEquals(
-                aotFile.absolutePath,
-                GemmaTextProcessor.resolveBestModelFile(
-                    modelDir = tempDir,
-                    llmChoice = LlmModelChoice.GEMMA_4_E2B,
-                    wantNpu = true,
-                    gemma4Variant = Gemma4E2bVariant.NPU_AOT,
-                    gemma4AotSoc = soc
-                ).absolutePath
-            )
-            assertEquals(
-                stdFile.absolutePath,
-                GemmaTextProcessor.resolveBestModelFile(
-                    modelDir = tempDir,
-                    llmChoice = LlmModelChoice.GEMMA_4_E2B,
-                    wantNpu = true,
-                    gemma4Variant = Gemma4E2bVariant.STANDARD,
-                    gemma4AotSoc = soc
-                ).absolutePath
-            )
-
-            assertNull(
-                GemmaTextProcessor.preferredActivationDataType(
-                    llmChoice = LlmModelChoice.GEMMA_4_E2B,
-                    isCpuBackend = false,
-                    isNpuBackend = true
+                0L,
+                DesertAntModelStorage.unusedParakeetVariantFilesDiskBytesInDir(
+                    revisionDir = tempRoot,
+                    unusedVariants = listOf(ParakeetUltraVariant.LITERT_NPU),
+                    keptVariants = listOf(ParakeetUltraVariant.LITERT_FP16),
+                    aotSoc = null
                 )
             )
-            assertTrue(
-                GemmaTextProcessor.shouldAllowNpuBackend(
-                    llmChoice = LlmModelChoice.GEMMA_4_E2B,
-                    accelerator = HardwareAccelerator.CPU,
-                    hasHardwareNpu = false,
-                    hasCustomNpuModelFile = false,
-                    isPrecompiledAotModelFile = true
+            assertEquals(
+                1000L,
+                DesertAntModelStorage.unusedParakeetVariantFilesDiskBytesInDir(
+                    revisionDir = tempRoot,
+                    unusedVariants = listOf(ParakeetUltraVariant.LITERT_NPU, ParakeetUltraVariant.LITERT_FP16),
+                    keptVariants = listOf(ParakeetUltraVariant.LITERT_INT8),
+                    aotSoc = null
+                )
+            )
+
+            File(tempRoot, "parakeet_tdt_0.6b_v3_5s_i8_stateful.tflite").writeBytes(ByteArray(700))
+            assertEquals(
+                0L,
+                DesertAntModelStorage.unusedParakeetV3VariantFilesDiskBytesInDir(
+                    revisionDir = tempRoot,
+                    unusedVariants = listOf(ParakeetV3Variant.LITERT_NPU),
+                    keptVariants = listOf(ParakeetV3Variant.LITERT_INT8),
+                    aotSoc = null
                 )
             )
         } finally {
-            tempDir.deleteRecursively()
+            tempRoot.deleteRecursively()
         }
     }
 
@@ -661,35 +650,6 @@ class ExynosAndAotCompilerTest {
         assertEquals(expectedReclaimable, breakdown.reclaimableBytes)
         assertEquals(activeGemmaBytes, breakdown.activeBytes)
         assertEquals(breakdown.totalUsedBytes, breakdown.activeBytes + breakdown.reclaimableBytes)
-    }
-
-    @Test
-    fun `gemma4VariantOwnFiles and canDeleteGemma4Variant protect standard Gemma 4 when aotSoc is null`() {
-        assertTrue(DesertAntModelStorage.gemma4VariantOwnFiles(Gemma4E2bVariant.NPU_AOT, null).isEmpty())
-        assertEquals(
-            listOf(LlmModelChoice.GEMMA_4_E2B.modelFileName),
-            DesertAntModelStorage.gemma4VariantOwnFiles(Gemma4E2bVariant.STANDARD, null)
-        )
-        assertEquals(
-            listOf(Gemma4E2bAotSoc.QUALCOMM_SM8750.fileName),
-            DesertAntModelStorage.gemma4VariantOwnFiles(Gemma4E2bVariant.NPU_AOT, Gemma4E2bAotSoc.QUALCOMM_SM8750)
-        )
-
-        val gemmaStandard = ModelSettings(
-            gemmaEnabled = true,
-            selectedLlmModel = LlmModelChoice.GEMMA_4_E2B,
-            gemma4E2bVariant = Gemma4E2bVariant.NPU_AOT
-        )
-        assertFalse(gemmaStandard.canDeleteGemma4Variant(Gemma4E2bVariant.NPU_AOT, null))
-        assertFalse(gemmaStandard.canDeleteGemma4Variant(Gemma4E2bVariant.STANDARD, null))
-        assertTrue(gemmaStandard.copy(gemmaEnabled = false).canDeleteGemma4Variant(Gemma4E2bVariant.STANDARD, null))
-        assertFalse(gemmaStandard.copy(gemmaEnabled = false).canDeleteGemma4Variant(Gemma4E2bVariant.NPU_AOT, null))
-    }
-
-    @Test
-    fun `precompiled Gemma 4 NPU AoT disables GPU and CPU fallback candidates`() {
-        assertFalse(GemmaTextProcessor.shouldAppendNonNpuFallbacks(isPrecompiledAotModelFile = true))
-        assertTrue(GemmaTextProcessor.shouldAppendNonNpuFallbacks(isPrecompiledAotModelFile = false))
     }
 
     @Test

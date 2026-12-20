@@ -393,6 +393,57 @@ class ParakeetUltraTest {
     }
 
     @Test
+    fun `LiteRtNpuLibraryManager gates libQnnHtpPrepare symlink via includePrepareLib`() {
+        val tempRoot = Files.createTempDirectory("qnn_prepare_gate_test").toFile()
+        try {
+            val nativeDir = File(tempRoot, "jniLibs").apply { mkdirs() }
+            val targetDir = File(tempRoot, "isolated_qualcomm").apply { mkdirs() }
+            listOf(
+                "libLiteRtDispatch_Qualcomm.so",
+                "libLiteRtCompilerPlugin_Qualcomm.so",
+                "libQnnHtp.so",
+                "libQnnSystem.so",
+                "libQnnHtpV79Stub.so",
+                "libQnnHtpPrepare.so"
+            ).forEach { File(nativeDir, it).writeBytes(ByteArray(32)) }
+
+            val qualcommSpec = LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.QUALCOMM_HEXAGON)!!
+
+            // includePrepareLib = true symlinks libQnnHtpPrepare.so from nativeLibDir
+            assertTrue(
+                LiteRtNpuLibraryManager.stageIsolatedVendorLibraries(
+                    nativeLibDir = nativeDir,
+                    targetDir = targetDir,
+                    spec = qualcommSpec,
+                    includeCompilerPlugin = true,
+                    includePrepareLib = true
+                )
+            )
+            val prepareLink = File(targetDir, "libQnnHtpPrepare.so")
+            assertTrue(java.nio.file.Files.isSymbolicLink(prepareLink.toPath()))
+            assertEquals(
+                File(nativeDir, "libQnnHtpPrepare.so").absolutePath,
+                java.nio.file.Files.readSymbolicLink(prepareLink.toPath()).toString()
+            )
+
+            // includePrepareLib = false purges libQnnHtpPrepare.so
+            assertTrue(
+                LiteRtNpuLibraryManager.stageIsolatedVendorLibraries(
+                    nativeLibDir = nativeDir,
+                    targetDir = targetDir,
+                    spec = qualcommSpec,
+                    includeCompilerPlugin = false,
+                    includePrepareLib = false
+                )
+            )
+            assertFalse(prepareLink.exists())
+            assertFalse(java.nio.file.Files.isSymbolicLink(prepareLink.toPath()))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `NpuHardwareManager classifies QTI Snapdragon and Malibu Tensor G6 variants`() {
         val (qtiVendor, _) = NpuHardwareManager.classifySocAndVendor(socSignature = "SM8750-AC QTI")
         assertEquals(NpuVendor.QUALCOMM_HEXAGON, qtiVendor)

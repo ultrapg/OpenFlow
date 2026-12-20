@@ -57,6 +57,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipInputStream
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
@@ -108,9 +109,7 @@ data class DownloadSessionState(
     val activeFluidSpeechVariant: FluidSpeechProVariant? = null,
     val pendingFluidSpeechVariant: FluidSpeechProVariant? = null,
     val activeWhisperVariants: Map<WhisperModelFamily, WhisperVariant> = emptyMap(),
-    val pendingWhisperVariants: Map<WhisperModelFamily, WhisperVariant> = emptyMap(),
-    val activeGemma4Variant: Gemma4E2bVariant? = null,
-    val pendingGemma4Variant: Gemma4E2bVariant? = null
+    val pendingWhisperVariants: Map<WhisperModelFamily, WhisperVariant> = emptyMap()
 ) {
     val modelProgress: Float
         get() = if (modelTotalBytes > 0L) {
@@ -1024,6 +1023,7 @@ object ModelDownloadManager {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var activeJob: Job? = null
+    private var lastLaunchedJob: Job? = null
 
     private val _sessionState = MutableStateFlow(DownloadSessionState())
     val sessionState: StateFlow<DownloadSessionState> = _sessionState.asStateFlow()
@@ -1036,22 +1036,6 @@ object ModelDownloadManager {
         return resolveArtifacts(context, model)?.second?.sumOf { it.sizeBytes } ?: model.expectedBytes
     }
 
-    fun artifactsForGemma4E2b(
-        variant: Gemma4E2bVariant,
-        aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
-    ): List<ModelFileArtifact> {
-        return if (variant == Gemma4E2bVariant.NPU_AOT && aotSoc != null) {
-            listOf(aotSoc.toArtifact())
-        } else {
-            listOf(GEMMA_4_E2B_STANDARD_ARTIFACT)
-        }
-    }
-
-    fun gemma4E2bTotalBytes(
-        variant: Gemma4E2bVariant,
-        aotSoc: Gemma4E2bAotSoc? = Gemma4E2bAotSoc.detectCurrentDevice()
-    ): Long = artifactsForGemma4E2b(variant, aotSoc).sumOf { it.sizeBytes }
-
     private fun resolveArtifacts(
         context: Context,
         model: DesertAntModel,
@@ -1060,8 +1044,7 @@ object ModelDownloadManager {
         cohereVariantOverride: CohereTranscribeVariant? = null,
         parakeetV3VariantOverride: ParakeetV3Variant? = null,
         fluidSpeechVariantOverride: FluidSpeechProVariant? = null,
-        whisperVariantOverride: WhisperVariant? = null,
-        gemma4VariantOverride: Gemma4E2bVariant? = null
+        whisperVariantOverride: WhisperVariant? = null
     ): Pair<String, List<ModelFileArtifact>>? {
         if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
             val chunkSize = nemotronChunkOverride
@@ -1092,12 +1075,6 @@ object ModelDownloadManager {
                 ?: synchronized(queueLock) { targetFluidSpeechVariant }
                 ?: ModelSettings.load(context).fluidSpeechProVariant
             return DesertAntModelStorage.modelRevision(model) to artifactsForFluidSpeechPro(variant)
-        }
-        if (model == DesertAntModel.GEMMA_4_E2B) {
-            val variant = gemma4VariantOverride
-                ?: synchronized(queueLock) { targetGemma4Variant }
-                ?: ModelSettings.load(context).effectiveGemma4Variant()
-            return DesertAntModelStorage.modelRevision(model) to artifactsForGemma4E2b(variant)
         }
         WhisperModelFamily.fromDesertAntModel(model)?.let { family ->
             val variant = whisperVariantOverride
@@ -1134,11 +1111,6 @@ object ModelDownloadManager {
                 val variant = synchronized(queueLock) { targetFluidSpeechVariant }
                     ?: ModelSettings.load(context).fluidSpeechProVariant
                 DesertAntModelStorage.isFluidSpeechProVariantVerified(context, variant)
-            }
-            DesertAntModel.GEMMA_4_E2B -> {
-                val variant = synchronized(queueLock) { targetGemma4Variant }
-                    ?: ModelSettings.load(context).effectiveGemma4Variant()
-                DesertAntModelStorage.isGemma4VariantVerified(context, variant)
             }
             else -> {
                 val family = WhisperModelFamily.fromDesertAntModel(model)
@@ -1179,11 +1151,6 @@ object ModelDownloadManager {
                 val variant = synchronized(queueLock) { targetFluidSpeechVariant }
                     ?: ModelSettings.load(context).fluidSpeechProVariant
                 DesertAntModelStorage.isFluidSpeechProVariantDownloaded(context, variant)
-            }
-            DesertAntModel.GEMMA_4_E2B -> {
-                val variant = synchronized(queueLock) { targetGemma4Variant }
-                    ?: ModelSettings.load(context).effectiveGemma4Variant()
-                DesertAntModelStorage.isGemma4VariantDownloaded(context, variant)
             }
             else -> {
                 val family = WhisperModelFamily.fromDesertAntModel(model)
@@ -1226,6 +1193,7 @@ object ModelDownloadManager {
 
     private val queueLock = Any()
     private val activeQueue = mutableListOf<DesertAntModel>()
+    private val queueStatuses = mutableMapOf<DesertAntModel, ModelQueueStatus>()
     private val pendingAutoEnable = mutableSetOf<DesertAntModel>()
     private val completionCallbacks = mutableListOf<() -> Unit>()
     private var targetNemotronChunkSize: NemotronChunkSize? = null
@@ -1233,10 +1201,7 @@ object ModelDownloadManager {
     private var targetCohereVariant: CohereTranscribeVariant? = null
     private var targetParakeetV3Variant: ParakeetV3Variant? = null
     private var targetFluidSpeechVariant: FluidSpeechProVariant? = null
-    private var targetGemma4Variant: Gemma4E2bVariant? = null
     private val targetWhisperVariants = mutableMapOf<WhisperModelFamily, WhisperVariant>()
-    @Volatile
-    private var replacingSubvariantJob: Boolean = false
 
     /**
      * Cancels a pending auto-enable request for [model] if the user turns the toggle back off
@@ -1251,7 +1216,6 @@ object ModelDownloadManager {
                 DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> targetCohereVariant = null
                 DesertAntModel.PARAKEET_V3 -> targetParakeetV3Variant = null
                 DesertAntModel.FLUID_SPEECH_PRO -> targetFluidSpeechVariant = null
-                DesertAntModel.GEMMA_4_E2B -> targetGemma4Variant = null
                 else -> WhisperModelFamily.fromDesertAntModel(model)?.let { targetWhisperVariants.remove(it) }
             }
             pendingAutoEnable.toSet()
@@ -1265,7 +1229,6 @@ object ModelDownloadManager {
                 pendingCohereVariant = if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) null else pendingCohereVariant,
                 pendingParakeetV3Variant = if (model == DesertAntModel.PARAKEET_V3) null else pendingParakeetV3Variant,
                 pendingFluidSpeechVariant = if (model == DesertAntModel.FLUID_SPEECH_PRO) null else pendingFluidSpeechVariant,
-                pendingGemma4Variant = if (model == DesertAntModel.GEMMA_4_E2B) null else pendingGemma4Variant,
                 pendingWhisperVariants = if (whisperFamily != null) pendingWhisperVariants - whisperFamily else pendingWhisperVariants
             )
         }
@@ -1308,13 +1271,11 @@ object ModelDownloadManager {
     fun cancelAllLlmAutoEnables(keepModel: DesertAntModel? = null) {
         val snapshotPending = synchronized(queueLock) {
             pendingAutoEnable.removeAll { it.isLlmModel && it != keepModel }
-            if (keepModel != DesertAntModel.GEMMA_4_E2B) targetGemma4Variant = null
             pendingAutoEnable.toSet()
         }
         updateState {
             copy(
-                pendingAutoEnableModels = snapshotPending,
-                pendingGemma4Variant = if (keepModel == DesertAntModel.GEMMA_4_E2B) pendingGemma4Variant else null
+                pendingAutoEnableModels = snapshotPending
             )
         }
     }
@@ -1352,11 +1313,6 @@ object ModelDownloadManager {
         }
         val fluidVariant = if (model == DesertAntModel.FLUID_SPEECH_PRO) {
             synchronized(queueLock) { targetFluidSpeechVariant }
-        } else {
-            null
-        }
-        val gemma4Variant = if (model == DesertAntModel.GEMMA_4_E2B) {
-            synchronized(queueLock) { targetGemma4Variant }
         } else {
             null
         }
@@ -1409,13 +1365,9 @@ object ModelDownloadManager {
                     }
                     current.copy(
                         gemmaEnabled = true,
+                        llmProvider = LlmProviderMode.LOCAL,
                         selectedLlmModel = llmChoice,
-                        gemmaDisableThinking = nextDisableThinking,
-                        gemma4E2bVariant = if (llmChoice == LlmModelChoice.GEMMA_4_E2B) {
-                            gemma4Variant ?: current.gemma4E2bVariant
-                        } else {
-                            current.gemma4E2bVariant
-                        }
+                        gemmaDisableThinking = nextDisableThinking
                     )
                 }
                 else -> current
@@ -1431,7 +1383,6 @@ object ModelDownloadManager {
                 DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> targetCohereVariant = null
                 DesertAntModel.PARAKEET_V3 -> targetParakeetV3Variant = null
                 DesertAntModel.FLUID_SPEECH_PRO -> targetFluidSpeechVariant = null
-                DesertAntModel.GEMMA_4_E2B -> targetGemma4Variant = null
                 else -> whisperFamily?.let { targetWhisperVariants.remove(it) }
             }
             Triple(
@@ -1449,9 +1400,6 @@ object ModelDownloadManager {
         val remainingFluidVariant = synchronized(queueLock) {
             if (DesertAntModel.FLUID_SPEECH_PRO in pendingAutoEnable) targetFluidSpeechVariant else null
         }
-        val remainingGemma4Variant = synchronized(queueLock) {
-            if (DesertAntModel.GEMMA_4_E2B in pendingAutoEnable) targetGemma4Variant else null
-        }
         val remainingWhisperVariants = synchronized(queueLock) {
             targetWhisperVariants.filterKeys { it.desertAntModel in pendingAutoEnable }
         }
@@ -1463,7 +1411,6 @@ object ModelDownloadManager {
                 pendingCohereVariant = remainingCohereVariant,
                 pendingParakeetV3Variant = remainingParakeetV3Variant,
                 pendingFluidSpeechVariant = remainingFluidVariant,
-                pendingGemma4Variant = remainingGemma4Variant,
                 pendingWhisperVariants = remainingWhisperVariants
             )
         }
@@ -1487,7 +1434,6 @@ object ModelDownloadManager {
             previousChunk != chunkSize
         var jobToCancel: Job? = null
         if (isSwitchingActiveChunk) {
-            replacingSubvariantJob = true
             jobToCancel = activeJob
             activeJob = null
         }
@@ -1522,7 +1468,6 @@ object ModelDownloadManager {
             previousVariant != variant
         var jobToCancel: Job? = null
         if (isSwitchingActiveVariant) {
-            replacingSubvariantJob = true
             jobToCancel = activeJob
             activeJob = null
         }
@@ -1557,7 +1502,6 @@ object ModelDownloadManager {
             previousVariant != variant
         var jobToCancel: Job? = null
         if (isSwitchingActiveVariant) {
-            replacingSubvariantJob = true
             jobToCancel = activeJob
             activeJob = null
         }
@@ -1571,41 +1515,6 @@ object ModelDownloadManager {
             onAllCompleted = onAllCompleted,
             replacedJob = jobToCancel,
             forcedCohereVariant = variant
-        )
-    }
-
-    /**
-     * Starts or resumes downloading a specific runtime [variant] of Gemma 4 E2B (`NPU AoT` or `GPU / CPU`).
-     */
-    @Synchronized
-    fun startGemma4VariantQueue(
-        context: Context,
-        variant: Gemma4E2bVariant,
-        autoEnableOnComplete: Boolean = true,
-        onAllCompleted: (() -> Unit)? = null
-    ) {
-        val effective = Gemma4E2bVariant.effectiveVariant(variant)
-        val previousVariant = synchronized(queueLock) { targetGemma4Variant }
-        val isSwitchingActiveVariant = (_sessionState.value.isRunning || _sessionState.value.isPaused) &&
-            _sessionState.value.activeModel == DesertAntModel.GEMMA_4_E2B &&
-            previousVariant != null &&
-            previousVariant != effective
-        var jobToCancel: Job? = null
-        if (isSwitchingActiveVariant) {
-            replacingSubvariantJob = true
-            jobToCancel = activeJob
-            activeJob = null
-        }
-        synchronized(queueLock) {
-            targetGemma4Variant = effective
-        }
-        startQueueInternal(
-            context = context,
-            models = listOf(DesertAntModel.GEMMA_4_E2B),
-            autoEnableOnComplete = autoEnableOnComplete,
-            onAllCompleted = onAllCompleted,
-            replacedJob = jobToCancel,
-            forcedGemma4Variant = effective
         )
     }
 
@@ -1626,7 +1535,6 @@ object ModelDownloadManager {
             previousVariant != variant
         var jobToCancel: Job? = null
         if (isSwitchingActiveVariant) {
-            replacingSubvariantJob = true
             jobToCancel = activeJob
             activeJob = null
         }
@@ -1660,7 +1568,6 @@ object ModelDownloadManager {
             previousVariant != variant
         var jobToCancel: Job? = null
         if (isSwitchingActiveVariant) {
-            replacingSubvariantJob = true
             jobToCancel = activeJob
             activeJob = null
         }
@@ -1695,7 +1602,6 @@ object ModelDownloadManager {
             previousVariant != variant
         var jobToCancel: Job? = null
         if (isSwitchingActiveVariant) {
-            replacingSubvariantJob = true
             jobToCancel = activeJob
             activeJob = null
         }
@@ -1747,8 +1653,7 @@ object ModelDownloadManager {
         forcedParakeetV3Variant: ParakeetV3Variant? = null,
         forcedFluidSpeechVariant: FluidSpeechProVariant? = null,
         forcedWhisperFamily: WhisperModelFamily? = null,
-        forcedWhisperVariant: WhisperVariant? = null,
-        forcedGemma4Variant: Gemma4E2bVariant? = null
+        forcedWhisperVariant: WhisperVariant? = null
     ) {
         val appContext = context.applicationContext
         val requested = models.distinct()
@@ -1781,11 +1686,6 @@ object ModelDownloadManager {
             } else if (DesertAntModel.FLUID_SPEECH_PRO in requested && targetFluidSpeechVariant == null) {
                 targetFluidSpeechVariant = loadedSettings.fluidSpeechProVariant
             }
-            if (forcedGemma4Variant != null) {
-                targetGemma4Variant = forcedGemma4Variant
-            } else if (DesertAntModel.GEMMA_4_E2B in requested && targetGemma4Variant == null) {
-                targetGemma4Variant = loadedSettings.effectiveGemma4Variant()
-            }
             if (forcedWhisperFamily != null && forcedWhisperVariant != null) {
                 targetWhisperVariants[forcedWhisperFamily] = forcedWhisperVariant
             } else {
@@ -1811,11 +1711,10 @@ object ModelDownloadManager {
             }
 
             if (replacedJob == null && _sessionState.value.isRunning && activeJob?.isActive == true) {
-                val currentStatuses = _sessionState.value.modelStatuses.toMutableMap()
                 for (m in requested) {
                     if (m !in activeQueue) {
                         activeQueue.add(m)
-                        currentStatuses[m] = if (isModelVerifiedForQueue(appContext, m)) {
+                        queueStatuses[m] = if (isModelVerifiedForQueue(appContext, m)) {
                             ModelQueueStatus.DONE
                         } else {
                             ModelQueueStatus.QUEUED
@@ -1823,6 +1722,7 @@ object ModelDownloadManager {
                     }
                 }
                 val snapshotQueue = activeQueue.toList()
+                val snapshotStatuses = queueStatuses.toMap()
                 val snapshotPending = pendingAutoEnable.toSet()
                 val newTotalBytes = snapshotQueue.sumOf { modelTotalBytes(appContext, it) }.coerceAtLeast(1L)
                 val newDoneBytes = computeQueueDownloadedBytes(appContext, snapshotQueue)
@@ -1831,14 +1731,13 @@ object ModelDownloadManager {
                 val activeCohereSnap = targetCohereVariant
                 val activeParakeetV3Snap = targetParakeetV3Variant
                 val activeFluidSnap = targetFluidSpeechVariant
-                val activeGemma4Snap = targetGemma4Variant
                 val activeWhisperSnap = targetWhisperVariants.toMap()
                 updateState {
                     copy(
                         totalModelsInQueue = snapshotQueue.size,
                         overallDownloadedBytes = newDoneBytes,
                         overallTotalBytes = newTotalBytes,
-                        modelStatuses = currentStatuses.toMap(),
+                        modelStatuses = snapshotStatuses,
                         pendingAutoEnableModels = snapshotPending,
                         activeNemotronChunkSize = if (DesertAntModel.NEMOTRON_3_5_INT8 in snapshotQueue) activeChunkSnap else activeNemotronChunkSize,
                         pendingNemotronChunkSize = if (DesertAntModel.NEMOTRON_3_5_INT8 in snapshotPending) activeChunkSnap else pendingNemotronChunkSize,
@@ -1850,8 +1749,6 @@ object ModelDownloadManager {
                         pendingParakeetV3Variant = if (DesertAntModel.PARAKEET_V3 in snapshotPending) activeParakeetV3Snap else pendingParakeetV3Variant,
                         activeFluidSpeechVariant = if (DesertAntModel.FLUID_SPEECH_PRO in snapshotQueue) activeFluidSnap else activeFluidSpeechVariant,
                         pendingFluidSpeechVariant = if (DesertAntModel.FLUID_SPEECH_PRO in snapshotPending) activeFluidSnap else pendingFluidSpeechVariant,
-                        activeGemma4Variant = if (DesertAntModel.GEMMA_4_E2B in snapshotQueue) activeGemma4Snap else activeGemma4Variant,
-                        pendingGemma4Variant = if (DesertAntModel.GEMMA_4_E2B in snapshotPending) activeGemma4Snap else pendingGemma4Variant,
                         activeWhisperVariants = activeWhisperSnap.filterKeys { it.desertAntModel in snapshotQueue },
                         pendingWhisperVariants = activeWhisperSnap.filterKeys { it.desertAntModel in snapshotPending }
                     )
@@ -1874,15 +1771,18 @@ object ModelDownloadManager {
         val activeCohereSnapshot = synchronized(queueLock) { targetCohereVariant }
         val activeParakeetV3Snapshot = synchronized(queueLock) { targetParakeetV3Variant }
         val activeFluidSnapshot = synchronized(queueLock) { targetFluidSpeechVariant }
-        val activeGemma4Snapshot = synchronized(queueLock) { targetGemma4Variant }
         val activeWhisperSnapshot = synchronized(queueLock) { targetWhisperVariants.toMap() }
-        val initialStatuses = initialQueueSnapshot.associateWith { model ->
-            if (isModelVerifiedForQueue(appContext, model)) {
-                ModelQueueStatus.DONE
-            } else {
-                ModelQueueStatus.QUEUED
+        val initialStatusesSnapshot = synchronized(queueLock) {
+            queueStatuses.clear()
+            initialQueueSnapshot.forEach { model ->
+                queueStatuses[model] = if (isModelVerifiedForQueue(appContext, model)) {
+                    ModelQueueStatus.DONE
+                } else {
+                    ModelQueueStatus.QUEUED
+                }
             }
-        }.toMutableMap()
+            queueStatuses.toMap()
+        }
 
         val totalBytesAll = initialQueueSnapshot.sumOf { modelTotalBytes(appContext, it) }.coerceAtLeast(1L)
         val initialDoneBytes = initialQueueSnapshot.sumOf { getCachedOrPartialBytes(appContext, it) }
@@ -1891,12 +1791,12 @@ object ModelDownloadManager {
             isRunning = true,
             isPaused = false,
             isCompleted = false,
-            activeModel = initialQueueSnapshot.firstOrNull { initialStatuses[it] != ModelQueueStatus.DONE },
+            activeModel = initialQueueSnapshot.firstOrNull { initialStatusesSnapshot[it] != ModelQueueStatus.DONE },
             currentModelIndex = 1,
             totalModelsInQueue = initialQueueSnapshot.size,
             overallDownloadedBytes = initialDoneBytes,
             overallTotalBytes = totalBytesAll,
-            modelStatuses = initialStatuses.toMap(),
+            modelStatuses = initialStatusesSnapshot,
             pendingAutoEnableModels = initialPendingSnapshot,
             activeNemotronChunkSize = activeChunkSnapshot.takeIf { DesertAntModel.NEMOTRON_3_5_INT8 in initialQueueSnapshot },
             pendingNemotronChunkSize = activeChunkSnapshot.takeIf { DesertAntModel.NEMOTRON_3_5_INT8 in initialPendingSnapshot },
@@ -1908,53 +1808,58 @@ object ModelDownloadManager {
             pendingParakeetV3Variant = activeParakeetV3Snapshot.takeIf { DesertAntModel.PARAKEET_V3 in initialPendingSnapshot },
             activeFluidSpeechVariant = activeFluidSnapshot.takeIf { DesertAntModel.FLUID_SPEECH_PRO in initialQueueSnapshot },
             pendingFluidSpeechVariant = activeFluidSnapshot.takeIf { DesertAntModel.FLUID_SPEECH_PRO in initialPendingSnapshot },
-            activeGemma4Variant = activeGemma4Snapshot.takeIf { DesertAntModel.GEMMA_4_E2B in initialQueueSnapshot },
-            pendingGemma4Variant = activeGemma4Snapshot.takeIf { DesertAntModel.GEMMA_4_E2B in initialPendingSnapshot },
             activeWhisperVariants = activeWhisperSnapshot.filterKeys { it.desertAntModel in initialQueueSnapshot },
             pendingWhisperVariants = activeWhisperSnapshot.filterKeys { it.desertAntModel in initialPendingSnapshot }
         )
 
         ModelDownloadService.start(appContext)
 
-        activeJob = scope.launch {
-            if (replacedJob != null) {
-                runCatching { replacedJob.cancelAndJoin() }
-                replacingSubvariantJob = false
+        val priorJob = replacedJob ?: activeJob ?: lastLaunchedJob
+        val launched = scope.launch {
+            val myJob = coroutineContext[Job]
+            if (priorJob != null && priorJob !== myJob) {
+                runCatching { priorJob.cancelAndJoin() }
             }
             val speedTracker = RollingSpeedTracker()
             try {
-                var idx = 0
+                val processedModels = mutableSetOf<DesertAntModel>()
                 while (true) {
                     ensureActive()
                     val currentQueue = synchronized(queueLock) { activeQueue.toList() }
-                    if (idx >= currentQueue.size) break
-                    val model = currentQueue[idx]
+                    val model = currentQueue.firstOrNull { it !in processedModels } ?: break
+                    val modelDisplayIndex = (currentQueue.indexOf(model) + 1).coerceAtLeast(1)
                     val mTotal = modelTotalBytes(appContext, model)
 
                     if (isModelVerifiedForQueue(appContext, model)) {
-                        initialStatuses[model] = ModelQueueStatus.DONE
+                        val statusSnap = synchronized(queueLock) {
+                            queueStatuses[model] = ModelQueueStatus.DONE
+                            queueStatuses.toMap()
+                        }
                         autoEnableModelIfRequested(appContext, model)
+                        processedModels.add(model)
                         updateState {
                             copy(
                                 activeModel = model,
-                                currentModelIndex = idx + 1,
+                                currentModelIndex = modelDisplayIndex,
                                 totalModelsInQueue = currentQueue.size,
                                 modelDownloadedBytes = mTotal,
                                 modelTotalBytes = mTotal,
                                 overallDownloadedBytes = computeQueueDownloadedBytes(appContext, currentQueue),
                                 overallTotalBytes = currentQueue.sumOf { modelTotalBytes(appContext, it) }.coerceAtLeast(1L),
-                                modelStatuses = initialStatuses.toMap()
+                                modelStatuses = statusSnap
                             )
                         }
-                        idx++
                         continue
                     }
 
-                    initialStatuses[model] = ModelQueueStatus.DOWNLOADING
+                    val downloadingSnap = synchronized(queueLock) {
+                        queueStatuses[model] = ModelQueueStatus.DOWNLOADING
+                        queueStatuses.toMap()
+                    }
                     updateState {
                         copy(
                             activeModel = model,
-                            currentModelIndex = idx + 1,
+                            currentModelIndex = modelDisplayIndex,
                             totalModelsInQueue = currentQueue.size,
                             modelDownloadedBytes = getCachedOrPartialBytes(appContext, model),
                             modelTotalBytes = mTotal,
@@ -1962,21 +1867,23 @@ object ModelDownloadManager {
                             overallTotalBytes = currentQueue.sumOf { modelTotalBytes(appContext, it) }.coerceAtLeast(1L),
                             statusNote = null,
                             errorMessage = null,
-                            modelStatuses = initialStatuses.toMap()
+                            modelStatuses = downloadingSnap
                         )
                     }
 
                     downloadSingleModelResumable(
                         context = appContext,
                         model = model,
-                        modelIndex = idx + 1,
-                        statuses = initialStatuses,
+                        modelIndex = modelDisplayIndex,
                         speedTracker = speedTracker
                     )
 
                     autoEnableModelIfRequested(appContext, model)
-                    val updatedQueue = synchronized(queueLock) { activeQueue.toList() }
-                    initialStatuses[model] = ModelQueueStatus.DONE
+                    processedModels.add(model)
+                    val (updatedQueue, doneSnap) = synchronized(queueLock) {
+                        queueStatuses[model] = ModelQueueStatus.DONE
+                        activeQueue.toList() to queueStatuses.toMap()
+                    }
                     updateState {
                         copy(
                             totalModelsInQueue = updatedQueue.size,
@@ -1985,10 +1892,9 @@ object ModelDownloadManager {
                             overallDownloadedBytes = computeQueueDownloadedBytes(appContext, updatedQueue),
                             overallTotalBytes = updatedQueue.sumOf { modelTotalBytes(appContext, it) }.coerceAtLeast(1L),
                             statusNote = null,
-                            modelStatuses = initialStatuses.toMap()
+                            modelStatuses = doneSnap
                         )
                     }
-                    idx++
                 }
 
                 // All models in queue downloaded & verified!
@@ -1996,14 +1902,17 @@ object ModelDownloadManager {
                 ModelSettings.setOnboardingCompleted(appContext, true)
                 SmartPipeline.getInstance(appContext).reloadSettings(latestSettings)
 
-                synchronized(queueLock) {
+                val isOwner = synchronized(this@ModelDownloadManager) { activeJob === myJob }
+                if (!isOwner) return@launch
+
+                val (completedStatuses, remainingPending) = synchronized(queueLock) {
                     targetNemotronChunkSize = null
                     targetParakeetVariant = null
                     targetCohereVariant = null
                     targetParakeetV3Variant = null
                     targetFluidSpeechVariant = null
-                    targetGemma4Variant = null
                     targetWhisperVariants.clear()
+                    queueStatuses.toMap() to pendingAutoEnable.toSet()
                 }
                 updateState {
                     copy(
@@ -2014,8 +1923,8 @@ object ModelDownloadManager {
                         etaSeconds = 0L,
                         statusNote = "All selected models downloaded, verified, and loaded.",
                         errorMessage = null,
-                        modelStatuses = initialStatuses.toMap(),
-                        pendingAutoEnableModels = synchronized(queueLock) { pendingAutoEnable.toSet() },
+                        modelStatuses = completedStatuses,
+                        pendingAutoEnableModels = remainingPending,
                         activeNemotronChunkSize = null,
                         pendingNemotronChunkSize = null,
                         activeParakeetVariant = null,
@@ -2026,8 +1935,6 @@ object ModelDownloadManager {
                         pendingParakeetV3Variant = null,
                         activeFluidSpeechVariant = null,
                         pendingFluidSpeechVariant = null,
-                        activeGemma4Variant = null,
-                        pendingGemma4Variant = null,
                         activeWhisperVariants = emptyMap(),
                         pendingWhisperVariants = emptyMap()
                     )
@@ -2046,14 +1953,20 @@ object ModelDownloadManager {
                     }
                 }
             } catch (ce: CancellationException) {
-                val cancelledForDeletion = cancellingForDeletionModel
-                cancellingForDeletionModel = null
-                if (replacingSubvariantJob) {
-                    // Replaced by another subvariant/chunk selection; the new job owns sessionState.
+                val isOwnerOrIdle = synchronized(this@ModelDownloadManager) {
+                    activeJob === myJob || activeJob == null
+                }
+                if (!isOwnerOrIdle) {
+                    // Replaced by another queue/variant job; the newer job owns sessionState.
                     throw ce
                 }
+                val cancelledForDeletion = cancellingForDeletionModel
+                cancellingForDeletionModel = null
                 if (cancelledForDeletion != null) {
-                    val cleanedStatuses = initialStatuses.toMutableMap().apply { remove(cancelledForDeletion) }
+                    val cleanedStatuses = synchronized(queueLock) {
+                        queueStatuses.remove(cancelledForDeletion)
+                        queueStatuses.toMap()
+                    }
                     updateState {
                         copy(
                             isRunning = false,
@@ -2074,19 +1987,20 @@ object ModelDownloadManager {
                             pendingParakeetV3Variant = null,
                             activeFluidSpeechVariant = null,
                             pendingFluidSpeechVariant = null,
-                            activeGemma4Variant = null,
-                            pendingGemma4Variant = null,
                             activeWhisperVariants = emptyMap(),
                             pendingWhisperVariants = emptyMap()
                         )
                     }
                 } else {
-                    val pausedStatuses = initialStatuses.mapValues { (_, st) ->
-                        if (st == ModelQueueStatus.DOWNLOADING || st == ModelQueueStatus.VERIFYING) {
-                            ModelQueueStatus.PAUSED
-                        } else {
-                            st
+                    val pausedStatuses = synchronized(queueLock) {
+                        queueStatuses.replaceAll { _, st ->
+                            if (st == ModelQueueStatus.DOWNLOADING || st == ModelQueueStatus.VERIFYING) {
+                                ModelQueueStatus.PAUSED
+                            } else {
+                                st
+                            }
                         }
+                        queueStatuses.toMap()
                     }
                     updateState {
                         copy(
@@ -2101,9 +2015,19 @@ object ModelDownloadManager {
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "Model download failed: ${t.message}", t)
+                val isOwner = synchronized(this@ModelDownloadManager) { activeJob === myJob }
+                if (!isOwner) return@launch
                 val active = _sessionState.value.activeModel
-                if (active != null) {
-                    initialStatuses[active] = ModelQueueStatus.ERROR
+                val errorStatuses = synchronized(queueLock) {
+                    if (active != null) {
+                        queueStatuses[active] = ModelQueueStatus.ERROR
+                    }
+                    queueStatuses.toMap()
+                }
+                val message = if (t is FatalHttpException) {
+                    "Download failed (${t.message}). Please try again later or pick a different variant."
+                } else {
+                    "Connection interrupted (${t.message ?: "Network error"}). Progress is saved — tap Resume to continue from ${DownloadSessionState.formatBytesMb(_sessionState.value.overallDownloadedBytes)}."
                 }
                 updateState {
                     copy(
@@ -2112,16 +2036,26 @@ object ModelDownloadManager {
                         speedBytesPerSec = 0L,
                         etaSeconds = null,
                         statusNote = null,
-                        errorMessage = "Connection interrupted (${t.message ?: "Network error"}). Progress is saved — tap Resume to continue from ${DownloadSessionState.formatBytesMb(overallDownloadedBytes)}.",
-                        modelStatuses = initialStatuses.toMap()
+                        errorMessage = message,
+                        modelStatuses = errorStatuses
                     )
                 }
             } finally {
-                if (!replacingSubvariantJob) {
+                val shouldStopService = synchronized(this@ModelDownloadManager) {
+                    if (activeJob === myJob) {
+                        activeJob = null
+                        true
+                    } else {
+                        activeJob == null
+                    }
+                }
+                if (shouldStopService) {
                     ModelDownloadService.stop(appContext)
                 }
             }
         }
+        activeJob = launched
+        lastLaunchedJob = launched
     }
 
     @Synchronized
@@ -2144,16 +2078,16 @@ object ModelDownloadManager {
         val updatedQueue = synchronized(queueLock) {
             pendingAutoEnable.remove(model)
             activeQueue.remove(model)
+            queueStatuses.remove(model)
             when (model) {
                 DesertAntModel.NEMOTRON_3_5_INT8 -> targetNemotronChunkSize = null
                 DesertAntModel.PARAKEET_ULTRA -> targetParakeetVariant = null
                 DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> targetCohereVariant = null
                 DesertAntModel.PARAKEET_V3 -> targetParakeetV3Variant = null
                 DesertAntModel.FLUID_SPEECH_PRO -> targetFluidSpeechVariant = null
-                DesertAntModel.GEMMA_4_E2B -> targetGemma4Variant = null
                 else -> whisperFamily?.let { targetWhisperVariants.remove(it) }
             }
-            pendingAutoEnable.toSet() to activeQueue.size
+            Triple(pendingAutoEnable.toSet(), activeQueue.size, queueStatuses.toMap())
         }
         val cancelledJob = if (isActiveModel) {
             cancellingForDeletionModel = model
@@ -2165,7 +2099,6 @@ object ModelDownloadManager {
             null
         }
         updateState {
-            val cleanedStatuses = modelStatuses.toMutableMap().apply { remove(model) }
             copy(
                 isRunning = if (isActiveModel) false else isRunning,
                 isPaused = if (isActiveModel) false else isPaused,
@@ -2182,11 +2115,9 @@ object ModelDownloadManager {
                 pendingParakeetV3Variant = if (model == DesertAntModel.PARAKEET_V3) null else pendingParakeetV3Variant,
                 activeFluidSpeechVariant = if (model == DesertAntModel.FLUID_SPEECH_PRO) null else activeFluidSpeechVariant,
                 pendingFluidSpeechVariant = if (model == DesertAntModel.FLUID_SPEECH_PRO) null else pendingFluidSpeechVariant,
-                activeGemma4Variant = if (model == DesertAntModel.GEMMA_4_E2B) null else activeGemma4Variant,
-                pendingGemma4Variant = if (model == DesertAntModel.GEMMA_4_E2B) null else pendingGemma4Variant,
                 activeWhisperVariants = if (whisperFamily != null) activeWhisperVariants - whisperFamily else activeWhisperVariants,
                 pendingWhisperVariants = if (whisperFamily != null) pendingWhisperVariants - whisperFamily else pendingWhisperVariants,
-                modelStatuses = cleanedStatuses
+                modelStatuses = updatedQueue.third
             )
         }
         return cancelledJob
@@ -2279,7 +2210,6 @@ object ModelDownloadManager {
         context: Context,
         model: DesertAntModel,
         modelIndex: Int,
-        statuses: MutableMap<DesertAntModel, ModelQueueStatus>,
         speedTracker: RollingSpeedTracker
     ) {
         val (revision, artifacts) = resolveArtifacts(context, model)
@@ -2341,11 +2271,10 @@ object ModelDownloadManager {
                 ?: "https://huggingface.co/desert-ant-labs/${model.id}/resolve/$revision/${artifact.relativePath}"
             val completedBeforeThisFile = completedBytesInModel
 
-            val currentQueueSnapshot = synchronized(queueLock) { activeQueue.toList() }
-            val otherModelsCachedBytes = currentQueueSnapshot
-                .filter { it != model }
-                .sumOf { getCachedOrPartialBytes(context, it) }
-            val overallTotalSnapshot = currentQueueSnapshot.sumOf { modelTotalBytes(context, it) }.coerceAtLeast(1L)
+            var lastQueueSize = -1
+            var cachedQueueCount = 1
+            var cachedOtherModelsBytes = 0L
+            var cachedOverallTotal = mTotalBytes.coerceAtLeast(1L)
 
             // Streams file AND verifies SHA-256 on-the-fly in memory (0ms post-download delay)
             downloadFileWithAutoResume(
@@ -2354,10 +2283,20 @@ object ModelDownloadManager {
                 expectedSize = artifact.sizeBytes,
                 expectedSha256 = artifact.sha256,
                 onProgress = { fileCurrentBytes, statusHint ->
+                    val currentQueueCount = synchronized(queueLock) { activeQueue.size }
+                    if (currentQueueCount != lastQueueSize) {
+                        val snap = synchronized(queueLock) { activeQueue.toList() }
+                        lastQueueSize = snap.size
+                        cachedQueueCount = snap.size.coerceAtLeast(1)
+                        cachedOtherModelsBytes = snap
+                            .filter { it != model }
+                            .sumOf { getCachedOrPartialBytes(context, it) }
+                        cachedOverallTotal = snap.sumOf { modelTotalBytes(context, it) }.coerceAtLeast(1L)
+                    }
                     val modelNow = (completedBeforeThisFile + fileCurrentBytes).coerceAtMost(mTotalBytes)
-                    val overallNow = (otherModelsCachedBytes + modelNow).coerceAtMost(overallTotalSnapshot)
+                    val overallNow = (cachedOtherModelsBytes + modelNow).coerceAtMost(cachedOverallTotal)
                     val speed = speedTracker.currentSpeedBytesPerSec()
-                    val remainingBytes = max(0L, overallTotalSnapshot - overallNow)
+                    val remainingBytes = max(0L, cachedOverallTotal - overallNow)
                     val eta = if (speed > 0L) remainingBytes / speed else null
 
                     updateState {
@@ -2365,11 +2304,11 @@ object ModelDownloadManager {
                             activeModel = model,
                             currentFileName = artifact.relativePath,
                             currentModelIndex = modelIndex,
-                            totalModelsInQueue = currentQueueSnapshot.size,
+                            totalModelsInQueue = cachedQueueCount,
                             modelDownloadedBytes = modelNow,
                             modelTotalBytes = mTotalBytes,
                             overallDownloadedBytes = overallNow,
-                            overallTotalBytes = overallTotalSnapshot,
+                            overallTotalBytes = cachedOverallTotal,
                             speedBytesPerSec = speed,
                             etaSeconds = eta,
                             statusNote = statusHint
@@ -2391,7 +2330,9 @@ object ModelDownloadManager {
             }
             DesertAntModelStorage.markArtifactVerified(targetDir, artifact)
             completedBytesInModel += artifact.sizeBytes
-            statuses[model] = ModelQueueStatus.DOWNLOADING
+            synchronized(queueLock) {
+                queueStatuses[model] = ModelQueueStatus.DOWNLOADING
+            }
         }
 
         if (model == DesertAntModel.CLEANUP_TAGGER_V3_1) {
@@ -2498,6 +2439,10 @@ object ModelDownloadManager {
 
     private class IntegrityMismatchException(message: String) : IOException(message)
 
+    private class FatalHttpException(val code: Int, message: String) : IOException(message)
+
+    private val FATAL_HTTP_STATUS_CODES = setOf(400, 401, 403, 404, 410)
+
     private val LEGACY_WHISPER_FP16_FILES = listOf(
         "encoder_model_q4f16.onnx",
         "decoder_model_merged_q4f16.onnx",
@@ -2567,6 +2512,7 @@ object ModelDownloadManager {
     ) = withContext(Dispatchers.IO) {
         var stallAttempt = 0
         var integrityAttempt = 0
+        var rangeResetAttempt = 0
         var lastEmitMs = 0L
         val digest = MessageDigest.getInstance("SHA-256")
         var hashedOffset = 0L
@@ -2621,7 +2567,12 @@ object ModelDownloadManager {
                 }
             }
 
-            var connection: HttpURLConnection? = null
+            val connRef = AtomicReference<HttpURLConnection?>(null)
+            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion {
+                connRef.getAndSet(null)?.let { c ->
+                    Thread { runCatching { c.disconnect() } }.start()
+                }
+            }
             var bytesReadThisConnection = 0L
 
             try {
@@ -2632,17 +2583,41 @@ object ModelDownloadManager {
                     )
                 }
 
-                connection = openConnectionFollowingRedirects(
+                val connection = openConnectionFollowingRedirects(
                     urlStr = urlStr,
                     resumeOffset = resumeOffset
                 )
+                connRef.set(connection)
 
                 val responseCode = connection.responseCode
+                if (responseCode == 416) {
+                    partFile.delete()
+                    digest.reset()
+                    hashedOffset = 0L
+                    rangeResetAttempt++
+                    if (resumeOffset == 0L || rangeResetAttempt > 1) {
+                        throw FatalHttpException(416, "HTTP 416 Range Not Satisfiable for ${partFile.name}")
+                    }
+                    Log.w(TAG, "HTTP 416 for ${partFile.name} at offset $resumeOffset; resetting .part and retrying from 0")
+                    continue
+                }
+                if (responseCode in FATAL_HTTP_STATUS_CODES) {
+                    throw FatalHttpException(responseCode, "HTTP $responseCode from server")
+                }
                 val isPartial = responseCode == HttpURLConnection.HTTP_PARTIAL
                 val isOk = responseCode == HttpURLConnection.HTTP_OK
 
                 if (!isPartial && !isOk) {
                     throw IOException("HTTP $responseCode from server")
+                }
+                if (isPartial && resumeOffset > 0L) {
+                    val contentRange = connection.getHeaderField("Content-Range")?.trim()
+                    if (contentRange == null || !contentRange.startsWith("bytes $resumeOffset-")) {
+                        partFile.delete()
+                        digest.reset()
+                        hashedOffset = 0L
+                        throw IOException("Unexpected Content-Range header '$contentRange' for offset $resumeOffset")
+                    }
                 }
 
                 val startOffset = if (isPartial) resumeOffset else 0L
@@ -2719,7 +2694,10 @@ object ModelDownloadManager {
                 throw ce
             } catch (ie: IntegrityMismatchException) {
                 throw ie
+            } catch (fe: FatalHttpException) {
+                throw fe
             } catch (e: Exception) {
+                coroutineContext.ensureActive()
                 stallAttempt++
                 if (stallAttempt > MAX_STALL_RETRIES) {
                     throw e
@@ -2736,7 +2714,8 @@ object ModelDownloadManager {
                 )
                 delay(backoffMs)
             } finally {
-                connection?.disconnect()
+                cancelHandle?.dispose()
+                connRef.getAndSet(null)?.disconnect()
             }
         }
     }
@@ -2887,6 +2866,10 @@ class ModelDownloadService : Service() {
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var wakeLock: PowerManager.WakeLock? = null
+    private var lastNotifyElapsedMs: Long = 0L
+    private var lastNotifiedModel: DesertAntModel? = null
+    private var lastNotifiedNote: String? = null
+    private var lastNotifiedRunning: Boolean? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -2899,10 +2882,21 @@ class ModelDownloadService : Service() {
         serviceScope.launch {
             ModelDownloadManager.sessionState.collect { state ->
                 if (!state.isRunning) {
+                    lastNotifiedRunning = false
                     stopSelf()
                 } else {
-                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    nm.notify(NOTIFICATION_ID, buildNotification(state))
+                    val now = SystemClock.elapsedRealtime()
+                    val importantChange = state.activeModel != lastNotifiedModel ||
+                        state.statusNote != lastNotifiedNote ||
+                        state.isRunning != lastNotifiedRunning
+                    if (importantChange || now - lastNotifyElapsedMs >= 500L) {
+                        lastNotifyElapsedMs = now
+                        lastNotifiedModel = state.activeModel
+                        lastNotifiedNote = state.statusNote
+                        lastNotifiedRunning = state.isRunning
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        nm.notify(NOTIFICATION_ID, buildNotification(state))
+                    }
                 }
             }
         }
@@ -2910,7 +2904,13 @@ class ModelDownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundCompat(buildNotification(ModelDownloadManager.sessionState.value))
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        ModelDownloadManager.pauseDownloads()
+        stopSelf(startId)
+        super.onTimeout(startId, fgsType)
     }
 
     override fun onDestroy() {

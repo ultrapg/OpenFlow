@@ -39,8 +39,8 @@ android {
         applicationId = "com.voicebubble.openflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 95
-        versionName = "2.53.0"
+        versionCode = 96
+        versionName = "2.54.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -84,7 +84,6 @@ android {
                 assets.srcDirs("src/main/assets", bundledCacheDir.absolutePath)
             }
             assets.srcDir(layout.buildDirectory.dir("generated/qnnlibs_litert_assets"))
-            assets.srcDir(layout.buildDirectory.dir("generated/qnnlibs_prepare_assets"))
             assets.srcDir(layout.buildDirectory.dir("generated/llama_hexagon/assets"))
             jniLibs.srcDir(layout.buildDirectory.dir("generated/qnnlibs_litert_jni"))
             jniLibs.srcDir(layout.buildDirectory.dir("generated/llama_hexagon/jniLibs"))
@@ -230,12 +229,12 @@ dependencies {
 }
 
 // QAIRT 2.52.0 runtime for LiteRT 2.4.2 Qualcomm Hexagon NPU dispatch:
-// - ARM64 host libraries (`libQnnHtp.so`, `libQnnSystem.so`, `libQnnHtpV*Stub.so`) all have 16 KB
-//   (`0x4000`) ELF LOAD alignment and are packaged in `jniLibs/arm64-v8a/` so Android 15 SELinux
-//   allows `dlopen()` directly from `nativeLibraryDir` (symlinked into the per-vendor dispatch dir).
+// - All ARM64 host libraries (`libQnnHtp.so`, `libQnnSystem.so`, `libQnnHtpPrepare.so`,
+//   `libQnnHtpV*Stub.so`) have 16 KB (`0x4000`) ELF LOAD alignment and are packaged in
+//   `jniLibs/arm64-v8a/` so Android 15 SELinux allows `dlopen()` directly from `nativeLibraryDir`
+//   (symlinked into the per-vendor dispatch dir).
 // - Hexagon DSP Skels (`ELF machine 164`) are streamed via FastRPC (`ADSP_LIBRARY_PATH`), so they
 //   stay compressed in `assets/qnnlibs_litert/`.
-// - `libQnnHtpPrepare.so` is staged separately in `assets/qnnlibs_prepare/` for on-demand AoT compilation.
 val litertQnnRuntime by configurations.creating {
     isTransitive = false
 }
@@ -249,6 +248,7 @@ val extractLitertQnnArm64Libs = tasks.register<Sync>("extractLitertQnnArm64Libs"
         include(
             "jni/arm64-v8a/libQnnSystem.so",
             "jni/arm64-v8a/libQnnHtp.so",
+            "jni/arm64-v8a/libQnnHtpPrepare.so",
             "jni/arm64-v8a/libQnnHtpV69Stub.so",
             "jni/arm64-v8a/libQnnHtpV73Stub.so",
             "jni/arm64-v8a/libQnnHtpV75Stub.so",
@@ -280,17 +280,6 @@ val extractLitertQnnLibs = tasks.register<Sync>("extractLitertQnnLibs") {
         includeEmptyDirs = false
     }
     into(layout.buildDirectory.dir("generated/qnnlibs_litert_assets/qnnlibs_litert"))
-}
-
-val extractLitertQnnPrepare = tasks.register<Sync>("extractLitertQnnPrepare") {
-    from({ zipTree(litertQnnRuntime.singleFile) }) {
-        include("jni/arm64-v8a/libQnnHtpPrepare.so")
-        eachFile {
-            path = name
-        }
-        includeEmptyDirs = false
-    }
-    into(layout.buildDirectory.dir("generated/qnnlibs_prepare_assets/qnnlibs_prepare"))
 }
 
 val prepareLlamaHexagonNative = tasks.register("prepareLlamaHexagonNative") {
@@ -424,13 +413,11 @@ tasks.configureEach {
     ) {
         dependsOn(extractLitertQnnArm64Libs)
         dependsOn(extractLitertQnnLibs)
-        dependsOn(extractLitertQnnPrepare)
         dependsOn(prepareLlamaHexagonNative)
     }
     if (name == "preBuild") {
         dependsOn(extractLitertQnnArm64Libs)
         dependsOn(extractLitertQnnLibs)
-        dependsOn(extractLitertQnnPrepare)
         dependsOn(prepareLlamaHexagonNative)
     }
     if (name.startsWith("configureCMake") ||

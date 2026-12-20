@@ -2790,8 +2790,7 @@ class SmartPipelineTest {
     fun `NPU support aligns with model export capabilities and resolveBestModelFile prefers NPU bundle when present`() {
         val npuModels = setOf(
             com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_TAGGER_V3_1,
-            com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_1,
-            com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B
+            com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_1
         )
         for (choice in com.voicebubble.openflow.settings.LlmModelChoice.entries) {
             if (choice in npuModels) {
@@ -3082,13 +3081,21 @@ class SmartPipelineTest {
     fun `Hardware backend guards gate NPU JIT, scale CPU RAM checks, and recover from crash sentinels`() {
         val gemma2b = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B
 
-        // 1. NPU-capable Gemma 4 E2B enables NPU in AUTO mode when hardware NPU is present
-        assertTrue(
+        // 1. Universal Gemma 4 E2B runs on GPU/CPU (no NPU AoT) unless a custom *_npu.litertlm file is side-loaded
+        assertFalse(
             com.voicebubble.openflow.core.speech.GemmaTextProcessor.shouldAllowNpuBackend(
                 llmChoice = gemma2b,
                 accelerator = com.voicebubble.openflow.settings.HardwareAccelerator.AUTO,
                 hasHardwareNpu = true,
                 hasCustomNpuModelFile = false
+            )
+        )
+        assertTrue(
+            com.voicebubble.openflow.core.speech.GemmaTextProcessor.shouldAllowNpuBackend(
+                llmChoice = gemma2b,
+                accelerator = com.voicebubble.openflow.settings.HardwareAccelerator.AUTO,
+                hasHardwareNpu = true,
+                hasCustomNpuModelFile = true
             )
         )
         assertFalse(
@@ -3129,6 +3136,25 @@ class SmartPipelineTest {
             null,
             com.voicebubble.openflow.core.speech.GemmaTextProcessor.preferredActivationDataType(gemma2b, isCpuBackend = true)
         )
+        // Verify 24h TTL auto-expires prior backend crash lockouts
+        val lockoutDir = kotlin.io.path.createTempDirectory("gemma_lockout_ttl_test").toFile()
+        try {
+            val countFile = java.io.File(lockoutDir, "_openflow_init_crash_count_gpu.txt").apply {
+                writeText("2")
+            }
+            val nowMs = countFile.lastModified() + 24L * 60L * 60L * 1000L + 1_000L
+            val planAfterTtl = com.voicebubble.openflow.core.speech.GemmaTextProcessor.prepareBackendInitAttempt(
+                cacheDir = lockoutDir,
+                backendKey = "gpu",
+                isCpuBackend = false,
+                nowMs = nowMs
+            )
+            assertFalse("GPU crash lockout must auto-expire after 24 hours", planAfterTtl.skipBackend)
+            assertEquals(0, planAfterTtl.totalNativeCrashes)
+            assertFalse(countFile.exists())
+        } finally {
+            lockoutDir.deleteRecursively()
+        }
         for (choice in com.voicebubble.openflow.settings.LlmModelChoice.entries) {
             assertEquals(
                 choice.supportsThinking,

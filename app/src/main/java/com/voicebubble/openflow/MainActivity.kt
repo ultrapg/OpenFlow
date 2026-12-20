@@ -289,7 +289,7 @@ class MainActivity : ComponentActivity() {
                                             pm.isIgnoringBatteryOptimizations(context.packageName)
                                         canDrawOverlaysState = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
                                             Settings.canDrawOverlays(context)
-                                        SmartPipeline.getInstance(context).refreshStatusSnapshot()
+                                        SmartPipeline.getInstance(context).refreshStatusSnapshotAsync()
                                     }
                                 }
                                 lifecycleOwner.lifecycle.addObserver(observer)
