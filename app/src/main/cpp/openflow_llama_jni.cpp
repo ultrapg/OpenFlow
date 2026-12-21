@@ -154,6 +154,9 @@ std::string formatChatPrompt(
         const std::string & systemPrompt,
         const std::string & userPrompt
 ) {
+    if (systemPrompt.empty() && userPrompt.rfind("<|im_start|>", 0) == 0) {
+        return userPrompt;
+    }
     const char * tmpl = llama_model_chat_template(model, nullptr);
     if (tmpl == nullptr || tmpl[0] == '\0') {
         if (systemPrompt.empty()) return userPrompt;

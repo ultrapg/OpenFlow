@@ -3623,7 +3623,7 @@ fun SpeechRecognitionSettingsSection(
                                     }
                                 }
 
-                                // Qualcomm Hexagon HTP NPU status for llama.cpp (Cleanup 1)
+                                // Qualcomm Hexagon HTP NPU status for llama.cpp (S1-mini & Cleanup 1)
                                 if (selectedLlm.runtimeBackend == LlmRuntimeBackend.LLAMA_CPP) {
                                     Surface(
                                         modifier = Modifier.fillMaxWidth(),
@@ -6557,13 +6557,8 @@ internal fun triggerNemotronChunkSelection(
         if (chunkDownloaded) {
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
             persistAndReload(
-                settings.copy(
-                    nemotronLiveModeEnabled = true,
-                    nemotronChunkSize = targetChunk,
-                    parakeetUltraModeEnabled = false,
-                    cohereTranscribeModeEnabled = false,
-                    parakeetReduxModeEnabled = false
-                )
+                settings.withSttEngine(SttEngine.NEMOTRON_3_5_LIVE)
+                    .copy(nemotronChunkSize = targetChunk)
             )
         } else {
             ModelDownloadManager.startNemotronChunkQueue(
@@ -6594,29 +6589,16 @@ internal fun startParakeetVariantDownload(
         if (variantDownloaded) {
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
             persistAndReload(
-                settings.copy(
-                    parakeetUltraModeEnabled = true,
-                    parakeetUltraVariant = targetVariant,
-                    nemotronLiveModeEnabled = false,
-                    cohereTranscribeModeEnabled = false,
-                    parakeetReduxModeEnabled = false
-                )
+                settings.withSttEngine(SttEngine.PARAKEET_ULTRA)
+                    .copy(parakeetUltraVariant = targetVariant)
             )
         } else {
-            if (!settings.parakeetUltraModeEnabled ||
-                settings.parakeetUltraVariant != targetVariant ||
-                settings.nemotronLiveModeEnabled ||
-                settings.cohereTranscribeModeEnabled ||
-                settings.parakeetReduxModeEnabled
+            if (settings.activeSttEngine != SttEngine.PARAKEET_ULTRA ||
+                settings.parakeetUltraVariant != targetVariant
             ) {
                 persistAndReload(
-                    settings.copy(
-                        parakeetUltraModeEnabled = true,
-                        parakeetUltraVariant = targetVariant,
-                        nemotronLiveModeEnabled = false,
-                        cohereTranscribeModeEnabled = false,
-                        parakeetReduxModeEnabled = false
-                    )
+                    settings.withSttEngine(SttEngine.PARAKEET_ULTRA)
+                        .copy(parakeetUltraVariant = targetVariant)
                 )
             }
             ModelDownloadManager.startParakeetUltraVariantQueue(
@@ -6647,29 +6629,16 @@ internal fun startCohereVariantDownload(
         if (variantDownloaded) {
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
             persistAndReload(
-                settings.copy(
-                    cohereTranscribeModeEnabled = true,
-                    cohereTranscribeVariant = targetVariant,
-                    nemotronLiveModeEnabled = false,
-                    parakeetUltraModeEnabled = false,
-                    parakeetReduxModeEnabled = false
-                )
+                settings.withSttEngine(SttEngine.COHERE_TRANSCRIBE_2_NANO)
+                    .copy(cohereTranscribeVariant = targetVariant)
             )
         } else {
-            if (!settings.cohereTranscribeModeEnabled ||
-                settings.cohereTranscribeVariant != targetVariant ||
-                settings.nemotronLiveModeEnabled ||
-                settings.parakeetUltraModeEnabled ||
-                settings.parakeetReduxModeEnabled
+            if (settings.activeSttEngine != SttEngine.COHERE_TRANSCRIBE_2_NANO ||
+                settings.cohereTranscribeVariant != targetVariant
             ) {
                 persistAndReload(
-                    settings.copy(
-                        cohereTranscribeModeEnabled = true,
-                        cohereTranscribeVariant = targetVariant,
-                        nemotronLiveModeEnabled = false,
-                        parakeetUltraModeEnabled = false,
-                        parakeetReduxModeEnabled = false
-                    )
+                    settings.withSttEngine(SttEngine.COHERE_TRANSCRIBE_2_NANO)
+                        .copy(cohereTranscribeVariant = targetVariant)
                 )
             }
             ModelDownloadManager.startCohereTranscribeVariantQueue(

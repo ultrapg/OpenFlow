@@ -28,6 +28,7 @@ import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmPromptTier
 import com.voicebubble.openflow.settings.LlmProviderMode
+import com.voicebubble.openflow.settings.LlmRuntimeBackend
 import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.NemotronChunkSize
@@ -41,6 +42,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class S1MiniLlmTest {
 
@@ -55,20 +58,21 @@ class S1MiniLlmTest {
         assertEquals("S1-mini", model.shortLabel)
         assertTrue(model.displayName.contains("S1-mini"))
         assertTrue(model.displayName.contains("Superwhisper"))
-        assertEquals(656, model.sizeMb)
-        assertEquals(688_157_792L, model.expectedBytes)
-        assertEquals("0.64 GB", model.sizeGbLabel)
+        assertEquals(767, model.sizeMb)
+        assertEquals(804_754_240L, model.expectedBytes)
+        assertEquals("0.75 GB", model.sizeGbLabel)
 
         assertEquals(model, choice.desertAntModel)
-        assertEquals("S1-mini_int8.litertlm", choice.modelFileName)
+        assertEquals("s1-mini-q8_0.gguf", choice.modelFileName)
         assertEquals("ENGLISH", choice.badgeLabel)
-        assertEquals("0.64 GB", choice.speedAndRamSummary)
+        assertEquals("0.75 GB", choice.speedAndRamSummary)
         assertTrue(choice.description.contains("Superwhisper"))
         assertFalse(choice.supportsThinking)
-        assertFalse(choice.supportsNpuBackend)
+        assertTrue(choice.supportsNpuBackend)
         assertTrue(choice.defaultDisableThinking)
-        assertTrue(choice.supportsPrefaceKvPrefill)
+        assertFalse(choice.supportsPrefaceKvPrefill)
         assertFalse(choice.hasDynamicKvCache)
+        assertEquals(LlmRuntimeBackend.LLAMA_CPP, choice.runtimeBackend)
         assertEquals(LlmPromptTier.SUPERWHISPER_S1_MINI, choice.promptTier)
         assertEquals(4_096, choice.preferredMaxContextTokens)
         assertEquals(1, choice.samplerTopK)
@@ -81,14 +85,14 @@ class S1MiniLlmTest {
         assertNotNull(spec)
         assertEquals("v1.0.0", spec!!.first)
         val artifact = spec.second.single()
-        assertEquals("S1-mini_int8.litertlm", artifact.relativePath)
-        assertEquals(688_157_792L, artifact.sizeBytes)
+        assertEquals("s1-mini-q8_0.gguf", artifact.relativePath)
+        assertEquals(804_754_240L, artifact.sizeBytes)
         assertEquals(
-            "94828f0da7774e36acaedf36bfbc54ec9d81a3076ea10ed3c5e45f4ccbdb94e5",
+            "19ddecf5dd46cb37ea13ce78d013c197b39c0bc69b880ea0b3f7c16528ddb52e",
             artifact.sha256
         )
         assertEquals(
-            "https://huggingface.co/mlboydaisuke/S1-mini-LiteRT/resolve/07df10676268ec741cae4b7164d49ecb73bf9556/S1-mini_int8.litertlm",
+            "https://huggingface.co/mradermacher/s1-mini-GGUF/resolve/f46488282bc2417789271ea5dab6b85c423f9439/s1-mini.Q8_0.gguf",
             artifact.downloadUrl
         )
     }
@@ -162,7 +166,7 @@ class S1MiniLlmTest {
         assertTrue(vozWithS1.canDeleteModel(DesertAntModel.GEMMA_4_E2B))
         assertTrue("Active S1-mini bypasses punctuation restorer", vozWithS1.canDeleteModel(DesertAntModel.MINILM_V2))
         assertEquals(1450 + 450, vozWithS1.estimatedPeakRamMb)
-        assertEquals(1187 + 10 + 35 + 656, vozWithS1.activeDiskFootprintMb)
+        assertEquals(1187 + 10 + 35 + 767, vozWithS1.activeDiskFootprintMb)
 
         val parakeetWithS1 = ModelSettings(
             parakeetUltraModeEnabled = true,
@@ -259,11 +263,19 @@ class S1MiniLlmTest {
         assertFalse(GemmaTextProcessor.resolveEffectiveSupportsThinking(s1, metadataSupportsThinking = true))
         assertFalse(GemmaTextProcessor.shouldEnableThinkingForSegment("one, wait no two", GemmaPromptPreset.CUSTOM, s1))
 
-        // S1-mini declares CPU & GPU backends only (no NPU JIT probing)
-        assertFalse(
+        // S1-mini runs on llama.cpp + Qualcomm Hexagon HTP NPU
+        assertTrue(
             GemmaTextProcessor.shouldAllowNpuBackend(
                 llmChoice = s1,
                 accelerator = HardwareAccelerator.AUTO,
+                hasHardwareNpu = true,
+                hasCustomNpuModelFile = false
+            )
+        )
+        assertTrue(
+            GemmaTextProcessor.shouldAllowNpuBackend(
+                llmChoice = s1,
+                accelerator = HardwareAccelerator.NPU,
                 hasHardwareNpu = true,
                 hasCustomNpuModelFile = false
             )
@@ -319,7 +331,7 @@ class S1MiniLlmTest {
             jvmFreeHeadroomMb = 180L,
             nativeAllocatedMb = 1_100L
         )
-        assertTrue(sixGbReport.canPrewarmLlmPromptCache(s1))
+        assertFalse(sixGbReport.canPrewarmLlmPromptCache(s1))
         assertTrue(
             sixGbReport.canKeepVozAndLlmCoResident(
                 llmChoice = s1,
@@ -334,5 +346,52 @@ class S1MiniLlmTest {
                 llmAlreadyLoaded = false
             )
         )
+    }
+
+    @Test
+    fun `S1-mini ChatML prompt disables thinking explicitly and obsolete LiteRT-LM cleanup preserves Q8_0 GGUF`() {
+        val userPrompt = GemmaTextProcessor.buildS1MiniUserPrompt(
+            transcript = "um hello there",
+            styling = S1MiniStyling.SEMI_FORMAL,
+            structure = S1MiniStructure.PROSE,
+            contextMode = S1MiniContextMode.GENERAL,
+            fieldContext = FlowFieldContext.NONE
+        )
+        val chatMl = GemmaTextProcessor.buildS1MiniChatMlPrompt(userPrompt)
+        assertTrue(chatMl.startsWith("<|im_start|>system\n${GemmaTextProcessor.S1_MINI_SYSTEM_PROMPT}<|im_end|>\n"))
+        assertTrue(chatMl.contains("<|im_start|>user\n$userPrompt<|im_end|>\n"))
+        assertTrue(chatMl.endsWith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
+
+        val root = Files.createTempDirectory("s1_mini_cleanup_test").toFile()
+        try {
+            val s1Root = File(root, "s1_mini")
+            val revDir = File(s1Root, "v1.0.0").apply { mkdirs() }
+            val obsolete = File(revDir, "S1-mini_int8.litertlm").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val obsoletePart = File(revDir, "S1-mini_int8.litertlm.part").apply { writeBytes(byteArrayOf(4)) }
+            val keepGguf = File(revDir, "s1-mini-q8_0.gguf").apply { writeBytes(byteArrayOf(5, 6, 7, 8)) }
+            val extraCache = File(root, "litert_llm_cache/s1_mini").apply {
+                mkdirs()
+                File(this, "stale.bin").writeBytes(byteArrayOf(9))
+            }
+            val stamp = File(revDir, ".openflow_verified").apply {
+                writeText("S1-mini_int8.litertlm\t3\t1\tabc\ns1-mini-q8_0.gguf\t4\t1\tdef\n")
+            }
+
+            val removed = DesertAntModelStorage.cleanupOrphanedS1MiniLiteRtFilesInDir(
+                s1ModelRoot = s1Root,
+                revision = "v1.0.0",
+                extraCacheDirs = listOf(extraCache)
+            )
+            assertTrue(removed >= 3)
+            assertFalse(obsolete.exists())
+            assertFalse(obsoletePart.exists())
+            assertFalse(extraCache.exists())
+            assertTrue(keepGguf.exists())
+            val remainingStamp = stamp.readText()
+            assertFalse(remainingStamp.contains("S1-mini_int8.litertlm"))
+            assertTrue(remainingStamp.contains("s1-mini-q8_0.gguf"))
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }

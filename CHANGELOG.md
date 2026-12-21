@@ -2,6 +2,26 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.56.0] - 2026-12-21
+
+### Fixed
+- **Parakeet Ultra & Multi-Variant Quantization Switching (`SmartPipeline`, `FloatingBubbleService`, `SpeechRecognitionSettingsSection`):**
+  - Made `SmartPipeline.isActiveSttDownloadedLocked(...)` strictly read-only so status polling, `initialize()`, and `reloadSettings()` no longer overwrite `SharedPreferences` back to a previously downloaded variant when the user selects another quantization.
+  - Restricted automatic downloaded-variant recovery (`recoverActiveSttVariantIfNeeded`) to actual recording/transcription entry points (`onRecordingStarted`, `transcribe`, `ensureActiveSttLocked`).
+  - Removed standby-startup `ModelSettings.save(...)` write-back in `FloatingBubbleService.prepareStandbyPipeline()` and only toast if no variant of the active engine is downloaded.
+  - Updated `triggerNemotronChunkSelection`, `startParakeetVariantDownload`, and `startCohereVariantDownload` to use `settings.withSttEngine(...)` so `sttEngineOverride` is always cleared cleanly.
+- **Auto-Paste Persistence & Accessibility Lifecycle Hardening (`TextInjectionAccessibilityService`, `FloatingBubbleService`, `MainActivity`):**
+  - Replaced the `WeakReference` singleton with a `@Volatile` instance guarded by `if (instance === this)` on teardown so an older unbound/destroyed service instance never clobbers a newly connected instance.
+  - Kept `serviceScope` alive across `onUnbind` (cancelling only in `onDestroy`), added `ensureServiceScope()`, wrapped `onServiceConnected` startup in `runCatching` with Direct Boot unlock checks, and self-healed connection state inside a crash-proof `onAccessibilityEvent`.
+  - Added `isServiceListedInEnabledSetting` / `isAccessibilityEnabledInSettings` checking both `AccessibilityManager` and `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES`, automatically normalizing `auto_paste = true` whenever Accessibility is enabled/connected, briefly retrying service lookup during post-dictation injection, and displaying `"Auto-paste reconnecting…"` during transient rebinds.
+  - Fixed `performVerifiedPaste` so native editable fields that silently no-op on `ACTION_PASTE` fall back to sanitized `ACTION_SET_TEXT` instead of being misclassified as opaque containers.
+
+### Added
+- **Expanded NPU Support (`openflow_llama_jni.cpp`, `ModelSettings`, `ModelDownloadManager`, `GemmaTextProcessor`, `OnDeviceAotCompiler`, `NpuHardwareManager`, `CleanupTaggerV3Processor`, `ParakeetUltraOnnxRecognizer`, `SmartPipeline`):**
+  - **S1-mini by Superwhisper on Qualcomm Hexagon HTP NPU:** Migrated `S1_MINI` to `s1-mini-q8_0.gguf` (`mradermacher/s1-mini-GGUF`, pinned commit `f46488282bc2417789271ea5dab6b85c423f9439`, `804,754,240 B`, SHA-256 `19ddecf5dd46cb37ea13ce78d013c197b39c0bc69b880ea0b3f7c16528ddb52e`) running directly on `llama.cpp` + Hexagon HTP with exact Qwen3 `enable_thinking=false` ChatML formatting, native passthrough in `formatChatPrompt`, benchmark support, and automatic cleanup of obsolete `S1-mini_int8.litertlm` files. Removed `llm_s1_mini` from LiteRT-LM AoT targets.
+  - **ONNX NNAPI NPU in `AUTO` Mode:** Added `NpuHardwareManager.shouldAttemptOnnxNnapi(...)` so `CleanupTagger V3.1`, `Parakeet Ultra ONNX (INT8/FP16/FP32)`, `Parakeet V3 ONNX INT8`, and `Fluid Speech Pro ONNX (INT8/FP32)` attempt NNAPI NPU acceleration under `HardwareAccelerator.AUTO` (with automatic XNNPACK/CPU fallback).
+  - **Parakeet V3 Next-Gen Snapdragon AOT NPU Targets:** Added `QUALCOMM_SM8950` (Snapdragon 8 Elite Gen 6) and `QUALCOMM_SM8975` (Snapdragon 8 Elite Extreme Gen 6) pre-compiled AOT NPU binaries from `timmyboy26/parakeet-tdt-0.6b-v3-LiteRT-NPU` (`23` total SoC targets).
+
 ## [2.55.0] - 2026-12-21
 
 ### Fixed

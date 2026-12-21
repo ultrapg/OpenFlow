@@ -1,6 +1,7 @@
 package com.voicebubble.openflow.core.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -13,14 +14,17 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.text.InputType
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.overlay.FloatingBubbleService
+import com.voicebubble.openflow.settings.DesertAntModelStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,7 +36,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.lang.ref.WeakReference
 import java.util.ArrayDeque
 
 class TextInjectionAccessibilityService : AccessibilityService() {
@@ -64,7 +67,8 @@ class TextInjectionAccessibilityService : AccessibilityService() {
             '.', ',', '!', '?', ';', ':', ')', ']', '}', '…', '\'', '’', '"', '”', '\n', '\r', '\t'
         )
 
-        private var instance: WeakReference<TextInjectionAccessibilityService>? = null
+        @Volatile
+        private var instance: TextInjectionAccessibilityService? = null
 
         /**
          * Emits `true` strictly when the on-screen soft keyboard (`TYPE_INPUT_METHOD`) is visible
@@ -76,7 +80,60 @@ class TextInjectionAccessibilityService : AccessibilityService() {
         val isScreenInteractive = MutableStateFlow(true)
 
         fun getSharedInstance(): TextInjectionAccessibilityService? {
-            return instance?.get()
+            return instance
+        }
+
+        internal fun isServiceListedInEnabledSetting(
+            enabledServices: String?,
+            packageName: String,
+            serviceClassName: String
+        ): Boolean {
+            if (enabledServices.isNullOrBlank() || packageName.isBlank() || serviceClassName.isBlank()) {
+                return false
+            }
+            val fullName = "$packageName/$serviceClassName"
+            val shortClass = if (serviceClassName.startsWith(packageName)) {
+                serviceClassName.removePrefix(packageName)
+            } else {
+                serviceClassName
+            }
+            val shortName = "$packageName/$shortClass"
+            return enabledServices.split(':').any { rawEntry ->
+                val entry = rawEntry.trim()
+                if (entry.isEmpty()) return@any false
+                if (entry == fullName || entry == shortName) return@any true
+                val slashIdx = entry.indexOf('/')
+                if (slashIdx <= 0 || slashIdx >= entry.length - 1) return@any false
+                val entryPkg = entry.substring(0, slashIdx)
+                val entryCls = entry.substring(slashIdx + 1)
+                entryPkg == packageName && (
+                    entryCls == serviceClassName ||
+                        entryCls == shortClass ||
+                        (entryCls.startsWith('.') && "$entryPkg$entryCls" == serviceClassName)
+                    )
+            }
+        }
+
+        fun isAccessibilityEnabledInSettings(context: Context): Boolean {
+            val appContext = context.applicationContext
+            val pkgName = appContext.packageName
+            val clsName = TextInjectionAccessibilityService::class.java.name
+            val listedInManager = runCatching {
+                val am = appContext.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+                am?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                    ?.any { info ->
+                        val si = info.resolveInfo?.serviceInfo
+                        si != null && si.packageName == pkgName && si.name == clsName
+                    } == true
+            }.getOrDefault(false)
+            if (listedInManager) return true
+            return runCatching {
+                val setting = Settings.Secure.getString(
+                    appContext.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                )
+                isServiceListedInEnabledSetting(setting, pkgName, clsName)
+            }.getOrDefault(false)
         }
 
         /**
@@ -332,8 +389,17 @@ class TextInjectionAccessibilityService : AccessibilityService() {
         }
     }
 
-    private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var pollingJob: Job? = null
+
+    private fun ensureServiceScope(): CoroutineScope {
+        val current = serviceScope
+        return if (current.isActive) {
+            current
+        } else {
+            CoroutineScope(Dispatchers.Main + SupervisorJob()).also { serviceScope = it }
+        }
+    }
     private var postEventCheckJob: Job? = null
     private var lastWatchdogCheckMs = 0L
     @Volatile
@@ -374,14 +440,19 @@ class TextInjectionAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        instance = WeakReference(this)
+        instance = this
         isServiceConnected.value = true
+        ensureServiceScope()
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         isScreenInteractive.value = try { pm?.isInteractive ?: true } catch (_: Throwable) { true }
         registerScreenReceiver()
 
         // Automatically start the floating bubble service on phone boot or after process crash recovery
-        FloatingBubbleService.ensureRunningIfEnabled(this, reason = "accessibility_onServiceConnected")
+        runCatching {
+            if (DesertAntModelStorage.isUserStorageUnlocked(this)) {
+                FloatingBubbleService.ensureRunningIfEnabled(this, reason = "accessibility_onServiceConnected")
+            }
+        }
 
         startPollingLoop()
     }
@@ -415,7 +486,7 @@ class TextInjectionAccessibilityService : AccessibilityService() {
 
     private fun startPollingLoop() {
         pollingJob?.cancel()
-        pollingJob = serviceScope.launch {
+        pollingJob = ensureServiceScope().launch {
             val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
             while (isActive) {
                 val interactiveNow = try {
@@ -514,61 +585,74 @@ class TextInjectionAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        cleanupServiceState()
+        cleanupServiceState(cancelScope = false)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        cleanupServiceState()
+        cleanupServiceState(cancelScope = true)
     }
 
-    private fun cleanupServiceState() {
+    private fun cleanupServiceState(cancelScope: Boolean) {
         unregisterScreenReceiver()
-        instance = null
         lastFocusedInputNode = null
         pinnedDictationNode = null
-        isServiceConnected.value = false
-        isInputFieldFocused.value = false
+        if (instance === this) {
+            instance = null
+            isServiceConnected.value = false
+            isInputFieldFocused.value = false
+        }
         postEventCheckJob?.cancel()
         pollingJob?.cancel()
-        serviceScope.cancel()
+        if (cancelScope) {
+            serviceScope.cancel()
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (!isScreenInteractive.value) {
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            val interactiveNow = try { pm?.isInteractive ?: true } catch (_: Throwable) { true }
-            if (!interactiveNow) return
-            isScreenInteractive.value = true
-        }
+        try {
+            if (instance !== this || !isServiceConnected.value) {
+                instance = this
+                isServiceConnected.value = true
+                registerScreenReceiver()
+                ensurePollingActive()
+            }
+            if (!isScreenInteractive.value) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val interactiveNow = try { pm?.isInteractive ?: true } catch (_: Throwable) { true }
+                if (!interactiveNow) return
+                isScreenInteractive.value = true
+            }
 
-        when (event.eventType) {
-            AccessibilityEvent.TYPE_VIEW_FOCUSED,
-            AccessibilityEvent.TYPE_VIEW_CLICKED,
-            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
-                captureEventSourceIfInput(event)
-            }
-        }
-
-        when (event.eventType) {
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
-                refreshKeyboardVisibilityState()
-            }
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
-            AccessibilityEvent.TYPE_VIEW_FOCUSED,
-            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
-                refreshKeyboardVisibilityState()
-                // Catch OEM soft-keyboard slide-in animations across fast (80ms) and slower One UI (350-600ms) transitions
-                schedulePostEventKeyboardCheck()
-            }
-            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
-                val elapsed = SystemClock.elapsedRealtime() - lastKeyboardCheckMs
-                if (!isInputFieldFocused.value || elapsed >= 400L) {
-                    refreshKeyboardVisibilityState()
+            when (event.eventType) {
+                AccessibilityEvent.TYPE_VIEW_FOCUSED,
+                AccessibilityEvent.TYPE_VIEW_CLICKED,
+                AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
+                    captureEventSourceIfInput(event)
                 }
             }
+
+            when (event.eventType) {
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                    refreshKeyboardVisibilityState()
+                }
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                AccessibilityEvent.TYPE_VIEW_FOCUSED,
+                AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                    refreshKeyboardVisibilityState()
+                    // Catch OEM soft-keyboard slide-in animations across fast (80ms) and slower One UI (350-600ms) transitions
+                    schedulePostEventKeyboardCheck()
+                }
+                AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
+                    val elapsed = SystemClock.elapsedRealtime() - lastKeyboardCheckMs
+                    if (!isInputFieldFocused.value || elapsed >= 400L) {
+                        refreshKeyboardVisibilityState()
+                    }
+                }
+            }
+        } catch (_: Throwable) {
         }
     }
 
@@ -633,7 +717,7 @@ class TextInjectionAccessibilityService : AccessibilityService() {
 
     private fun schedulePostEventKeyboardCheck() {
         postEventCheckJob?.cancel()
-        postEventCheckJob = serviceScope.launch {
+        postEventCheckJob = ensureServiceScope().launch {
             for (stepDelayMs in longArrayOf(80L, 110L, 180L, 260L)) {
                 delay(stepDelayMs)
                 if (!isScreenInteractive.value) break
@@ -1490,7 +1574,9 @@ class TextInjectionAccessibilityService : AccessibilityService() {
         // If an opaque container (or an editable view whose accessibility node exposes empty text and no
         // selection bounds) returned true from ACTION_PASTE, record that paste was already sent once so
         // retries / fallbacks never double-paste while still notifying the user that the clipboard holds the text.
-        val isOpaqueUnreadablePaste = before.rawText.isEmpty() && before.selStart < 0
+        val isOpaqueUnreadablePaste = (!isDirectEditableNode(node, packageName) || isWebViewClassName(node)) &&
+            before.rawText.isEmpty() &&
+            before.selStart < 0
         return if (isOpaqueUnreadablePaste) {
             InjectionAttemptOutcome.OPAQUE_UNVERIFIED_PASTE_SENT
         } else {

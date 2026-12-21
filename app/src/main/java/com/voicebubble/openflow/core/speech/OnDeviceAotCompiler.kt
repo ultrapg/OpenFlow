@@ -148,8 +148,7 @@ object OnDeviceAotCompiler {
         "stt_parakeet_ultra_litert_npu",
         "stt_parakeet_ultra_litert_fp16",
         "stt_parakeet_v3_litert_npu",
-        "stt_parakeet_v3_litert_int8",
-        "llm_s1_mini"
+        "stt_parakeet_v3_litert_int8"
     )
 
     private val compileScope = CoroutineScope(Dispatchers.IO + SupervisorJob())

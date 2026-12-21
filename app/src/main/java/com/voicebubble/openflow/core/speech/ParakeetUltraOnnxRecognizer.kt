@@ -137,7 +137,7 @@ class ParakeetUltraOnnxRecognizer(
         val isBlockQuantized = variant == ParakeetUltraVariant.ONNX_W4A8 ||
             variant == ParakeetUltraVariant.ONNX_Q4F16
         val useEncoderNnapi = allowNnapiForEncoder
-            ?: (!isBlockQuantized && accelerator == HardwareAccelerator.NPU)
+            ?: (!isBlockQuantized && NpuHardwareManager.shouldAttemptOnnxNnapi(accelerator))
 
         var prepManaged: NpuHardwareManager.ManagedOnnxSession? = null
         var encManaged: NpuHardwareManager.ManagedOnnxSession? = null

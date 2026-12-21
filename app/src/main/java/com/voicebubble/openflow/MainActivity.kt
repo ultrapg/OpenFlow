@@ -279,6 +279,18 @@ class MainActivity : ComponentActivity() {
 
                             var isIgnoringBattery by remember { mutableStateOf(false) }
                             var canDrawOverlaysState by remember { mutableStateOf(false) }
+                            var isAccessibilityEnabledInSettings by remember {
+                                mutableStateOf(TextInjectionAccessibilityService.isAccessibilityEnabledInSettings(context))
+                            }
+                            LaunchedEffect(isAccessibilityConnected) {
+                                val enabledNow = TextInjectionAccessibilityService.isAccessibilityEnabledInSettings(context)
+                                isAccessibilityEnabledInSettings = enabledNow
+                                if ((isAccessibilityConnected || enabledNow) &&
+                                    !prefs.getBoolean(FloatingBubbleService.KEY_AUTO_PASTE, true)
+                                ) {
+                                    prefs.edit().putBoolean(FloatingBubbleService.KEY_AUTO_PASTE, true).apply()
+                                }
+                            }
                             val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
 
                             DisposableEffect(lifecycleOwner) {
@@ -289,6 +301,13 @@ class MainActivity : ComponentActivity() {
                                             pm.isIgnoringBatteryOptimizations(context.packageName)
                                         canDrawOverlaysState = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
                                             Settings.canDrawOverlays(context)
+                                        val enabledNow = TextInjectionAccessibilityService.isAccessibilityEnabledInSettings(context)
+                                        isAccessibilityEnabledInSettings = enabledNow
+                                        if ((isAccessibilityConnected || enabledNow) &&
+                                            !prefs.getBoolean(FloatingBubbleService.KEY_AUTO_PASTE, true)
+                                        ) {
+                                            prefs.edit().putBoolean(FloatingBubbleService.KEY_AUTO_PASTE, true).apply()
+                                        }
                                         SmartPipeline.getInstance(context).refreshStatusSnapshotAsync()
                                     }
                                 }
@@ -367,6 +386,12 @@ class MainActivity : ComponentActivity() {
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
+                            } else if (isAccessibilityEnabledInSettings) {
+                                Text(
+                                    "Auto-paste reconnecting…",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
                             }
 
                             OutlinedButton(
@@ -385,7 +410,7 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    if (isAccessibilityConnected) {
+                                    if (isAccessibilityConnected || isAccessibilityEnabledInSettings) {
                                         "Accessibility"
                                     } else {
                                         "Enable Auto-Paste"

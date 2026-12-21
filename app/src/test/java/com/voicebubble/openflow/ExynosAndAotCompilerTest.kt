@@ -16,6 +16,7 @@
 
 package com.voicebubble.openflow
 
+import com.voicebubble.openflow.core.accessibility.TextInjectionAccessibilityService
 import com.voicebubble.openflow.core.speech.AotArtifactKind
 import com.voicebubble.openflow.core.speech.AotCompileState
 import com.voicebubble.openflow.core.speech.GemmaTextProcessor
@@ -252,6 +253,7 @@ class ExynosAndAotCompilerTest {
             val legacyDirs = listOf(
                 "llm_cleanup_tagger_v3_1",
                 "llm_cleanup_1",
+                "llm_s1_mini",
                 "llm_gemma4_e2b",
                 "stt_fluid_speech_pro_int8_clean",
                 "stt_whisper_small_onnx_int8",
@@ -259,8 +261,7 @@ class ExynosAndAotCompilerTest {
             )
             val keptDirs = listOf(
                 "stt_parakeet_ultra_litert_fp16",
-                "stt_parakeet_v3_litert_int8",
-                "llm_s1_mini"
+                "stt_parakeet_v3_litert_int8"
             )
             legacyDirs.forEach { name ->
                 File(tempRoot, name).apply { mkdirs() }.let { dir ->
@@ -285,11 +286,11 @@ class ExynosAndAotCompilerTest {
             }
 
             // Fresh UNSUPPORTED persists UNSUPPORTED; mismatched stamp/build/source resets to NOT_COMPILED
-            val s1Dir = File(tempRoot, "llm_s1_mini")
-            val sourceFp = "s1-mini.litertlm:656000000:1700000000000"
+            val targetDir = File(tempRoot, "stt_parakeet_ultra_litert_fp16")
+            val sourceFp = "parakeet_ultra_encoder_30s_f16.tflite:1243832704:1700000000000"
             val buildFp = "samsung/e3qxxx/15/AP3A"
             OnDeviceAotCompiler.writeCompiledMetadata(
-                compiledDir = s1Dir,
+                compiledDir = targetDir,
                 status = AotCompileState.UNSUPPORTED.name,
                 artifactKind = null,
                 sourceFingerprint = sourceFp,
@@ -302,7 +303,7 @@ class ExynosAndAotCompilerTest {
             assertEquals(
                 AotCompileState.UNSUPPORTED,
                 OnDeviceAotCompiler.inspectCompiledDirectory(
-                    compiledDir = s1Dir,
+                    compiledDir = targetDir,
                     expectedSourceFingerprint = sourceFp,
                     buildFingerprint = buildFp
                 ).state
@@ -310,7 +311,7 @@ class ExynosAndAotCompilerTest {
             assertEquals(
                 AotCompileState.NOT_COMPILED,
                 OnDeviceAotCompiler.inspectCompiledDirectory(
-                    compiledDir = s1Dir,
+                    compiledDir = targetDir,
                     expectedSourceFingerprint = sourceFp,
                     buildFingerprint = buildFp,
                     runtimeVersion = "older_runtime_stamp"
@@ -318,7 +319,7 @@ class ExynosAndAotCompilerTest {
             )
 
             OnDeviceAotCompiler.writeCompiledMetadata(
-                compiledDir = s1Dir,
+                compiledDir = targetDir,
                 status = AotCompileState.FAILED.name,
                 artifactKind = null,
                 sourceFingerprint = sourceFp,
@@ -330,7 +331,7 @@ class ExynosAndAotCompilerTest {
             assertEquals(
                 AotCompileState.NOT_COMPILED,
                 OnDeviceAotCompiler.inspectCompiledDirectory(
-                    compiledDir = s1Dir,
+                    compiledDir = targetDir,
                     expectedSourceFingerprint = sourceFp,
                     buildFingerprint = "samsung/e3qxxx/16/BP2A"
                 ).state
@@ -457,31 +458,8 @@ class ExynosAndAotCompilerTest {
             )
         )
 
-        // S1-mini: standard CPU/GPU export does NOT support NPU AoT unless custom *_npu.litertlm exists
-        assertFalse(
-            OnDeviceAotCompiler.supportsLocalAiAotCompilation(
-                llmChoice = LlmModelChoice.S1_MINI,
-                hasCustomNpuModelFile = false,
-                hasOnDeviceNpuCompilerPlugin = true
-            )
-        )
-        assertTrue(
-            OnDeviceAotCompiler.supportsLocalAiAotCompilation(
-                llmChoice = LlmModelChoice.S1_MINI,
-                hasCustomNpuModelFile = true,
-                hasOnDeviceNpuCompilerPlugin = true
-            )
-        )
-        assertFalse(
-            OnDeviceAotCompiler.supportsLocalAiAotCompilation(
-                llmChoice = LlmModelChoice.S1_MINI,
-                hasCustomNpuModelFile = true,
-                hasOnDeviceNpuCompilerPlugin = false
-            )
-        )
-
-        // CleanupTagger V3.1 (dynamic-shape ONNX) and Cleanup 1 (llama.cpp GGUF) -> always false
-        for (choice in listOf(LlmModelChoice.CLEANUP_TAGGER_V3_1, LlmModelChoice.CLEANUP_1)) {
+        // CleanupTagger V3.1 (ONNX), S1-mini (llama.cpp GGUF), and Cleanup 1 (llama.cpp GGUF) -> always false
+        for (choice in listOf(LlmModelChoice.CLEANUP_TAGGER_V3_1, LlmModelChoice.S1_MINI, LlmModelChoice.CLEANUP_1)) {
             assertFalse(
                 OnDeviceAotCompiler.supportsLocalAiAotCompilation(
                     llmChoice = choice,
@@ -780,5 +758,34 @@ class ExynosAndAotCompilerTest {
         assertTrue(OnDeviceAotCompiler.RUNTIME_VERSION_STAMP.contains("litert_2.4.2"))
         assertTrue(OnDeviceAotCompiler.RUNTIME_VERSION_STAMP.contains("lm_0.19.1"))
         assertTrue(OnDeviceAotCompiler.RUNTIME_VERSION_STAMP.contains("qnn_2.52"))
+    }
+
+    @Test
+    fun `shouldAttemptOnnxNnapi enables NNAPI for AUTO and NPU only`() {
+        assertTrue(NpuHardwareManager.shouldAttemptOnnxNnapi(HardwareAccelerator.AUTO))
+        assertTrue(NpuHardwareManager.shouldAttemptOnnxNnapi(HardwareAccelerator.NPU))
+        assertFalse(NpuHardwareManager.shouldAttemptOnnxNnapi(HardwareAccelerator.GPU))
+        assertFalse(NpuHardwareManager.shouldAttemptOnnxNnapi(HardwareAccelerator.CPU))
+    }
+
+    @Test
+    fun `isServiceListedInEnabledSetting matches full short and multi-service entries only`() {
+        val pkg = "com.voicebubble.openflow"
+        val cls = "com.voicebubble.openflow.core.accessibility.TextInjectionAccessibilityService"
+        val shortCls = ".core.accessibility.TextInjectionAccessibilityService"
+
+        assertTrue(TextInjectionAccessibilityService.isServiceListedInEnabledSetting("$pkg/$cls", pkg, cls))
+        assertTrue(TextInjectionAccessibilityService.isServiceListedInEnabledSetting("$pkg/$shortCls", pkg, cls))
+        assertTrue(
+            TextInjectionAccessibilityService.isServiceListedInEnabledSetting(
+                "com.other.app/.SomeService:$pkg/$shortCls:com.third/.Svc",
+                pkg,
+                cls
+            )
+        )
+        assertFalse(TextInjectionAccessibilityService.isServiceListedInEnabledSetting(null, pkg, cls))
+        assertFalse(TextInjectionAccessibilityService.isServiceListedInEnabledSetting("", pkg, cls))
+        assertFalse(TextInjectionAccessibilityService.isServiceListedInEnabledSetting("com.other.app/$cls", pkg, cls))
+        assertFalse(TextInjectionAccessibilityService.isServiceListedInEnabledSetting("$pkg/.OtherService", pkg, cls))
     }
 }

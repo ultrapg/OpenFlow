@@ -966,10 +966,10 @@ object ModelDownloadManager {
         DesertAntModel.S1_MINI to (
             "v1.0.0" to listOf(
                 ModelFileArtifact(
-                    relativePath = "S1-mini_int8.litertlm",
-                    sizeBytes = 688_157_792L,
-                    sha256 = "94828f0da7774e36acaedf36bfbc54ec9d81a3076ea10ed3c5e45f4ccbdb94e5",
-                    downloadUrl = "https://huggingface.co/mlboydaisuke/S1-mini-LiteRT/resolve/07df10676268ec741cae4b7164d49ecb73bf9556/S1-mini_int8.litertlm"
+                    relativePath = "s1-mini-q8_0.gguf",
+                    sizeBytes = 804_754_240L,
+                    sha256 = "19ddecf5dd46cb37ea13ce78d013c197b39c0bc69b880ea0b3f7c16528ddb52e",
+                    downloadUrl = "https://huggingface.co/mradermacher/s1-mini-GGUF/resolve/f46488282bc2417789271ea5dab6b85c423f9439/s1-mini.Q8_0.gguf"
                 )
             )
             ),

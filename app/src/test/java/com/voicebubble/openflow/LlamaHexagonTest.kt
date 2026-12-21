@@ -67,9 +67,10 @@ class LlamaHexagonTest {
     }
 
     @Test
-    fun `Cleanup 1 supports Hexagon NPU while S1-mini stays GPU and CPU unless NPU bundle present`() {
+    fun `Cleanup 1 and S1-mini support Hexagon NPU while Gemma 4 E2B stays GPU and CPU unless NPU bundle present`() {
         assertTrue(LlmModelChoice.CLEANUP_1.supportsNpuBackend)
-        assertFalse(
+        assertTrue(LlmModelChoice.S1_MINI.supportsNpuBackend)
+        assertTrue(
             GemmaTextProcessor.shouldAllowNpuBackend(
                 llmChoice = LlmModelChoice.S1_MINI,
                 accelerator = HardwareAccelerator.NPU,
@@ -80,6 +81,14 @@ class LlamaHexagonTest {
         assertTrue(
             GemmaTextProcessor.shouldAllowNpuBackend(
                 llmChoice = LlmModelChoice.CLEANUP_1,
+                accelerator = HardwareAccelerator.NPU,
+                hasHardwareNpu = true,
+                hasCustomNpuModelFile = false
+            )
+        )
+        assertFalse(
+            GemmaTextProcessor.shouldAllowNpuBackend(
+                llmChoice = LlmModelChoice.GEMMA_4_E2B,
                 accelerator = HardwareAccelerator.NPU,
                 hasHardwareNpu = true,
                 hasCustomNpuModelFile = false

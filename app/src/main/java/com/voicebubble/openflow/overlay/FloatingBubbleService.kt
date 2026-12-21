@@ -116,6 +116,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         const val DEFAULT_BUBBLE_DISAPPEAR_DELAY_MS = 500L
         const val KEY_BUBBLE_ENABLED_BY_USER = "bubble_enabled_by_user"
         const val KEY_AUTO_START_BUBBLE = "auto_start_bubble"
+        const val KEY_AUTO_PASTE = "auto_paste"
         const val KEY_BUBBLE_SIZE = "bubble_size"
         const val MIN_BUBBLE_SIZE_DP = 28f
         const val MAX_BUBBLE_SIZE_DP = 80f
@@ -393,6 +394,12 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         smartPipeline.onScreenInteractiveChanged(interactive)
 
         val settingsPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if ((TextInjectionAccessibilityService.isServiceConnected.value ||
+                TextInjectionAccessibilityService.isAccessibilityEnabledInSettings(this)) &&
+            !settingsPrefs.getBoolean(KEY_AUTO_PASTE, true)
+        ) {
+            settingsPrefs.edit().putBoolean(KEY_AUTO_PASTE, true).apply()
+        }
         bubbleSizeFlow.value = sanitizeBubbleSize(settingsPrefs.getFloat(KEY_BUBBLE_SIZE, DEFAULT_BUBBLE_SIZE_DP))
         settingsPrefs.registerOnSharedPreferenceChangeListener(settingsPrefsListener)
 
@@ -834,25 +841,17 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         initPipelineJob = serviceScope.launch(Dispatchers.IO) {
             previousJob?.cancelAndJoin()
             try {
-                var activeSettings = ModelSettings.load(this@FloatingBubbleService)
-                val dl = ModelDownloadManager.sessionState.value
-                val isActiveDownloading = (dl.isRunning || dl.isPaused) &&
-                    dl.activeModel == activeSettings.activeSttEngine.desertAntModel
-                if (!isActiveDownloading) {
-                    val recovered = DesertAntModelStorage.resolveDownloadedVariantForEngine(
-                        this@FloatingBubbleService,
-                        activeSettings
-                    )
-                    if (recovered != activeSettings) {
-                        ModelSettings.save(this@FloatingBubbleService, recovered)
-                        smartPipeline.reloadSettingsAsync(recovered)
-                        activeSettings = recovered
-                    }
-                }
+                val activeSettings = ModelSettings.load(this@FloatingBubbleService)
                 showLiveTranscriptInBubbleFlow.value =
                     activeSettings.nemotronLiveModeEnabled && activeSettings.nemotronLivePreviewInBubble
-                val (downloaded, promptMsg) = checkActiveSttDownloaded(activeSettings)
-                if (!downloaded) {
+                val (selectedDownloaded, promptMsg) = checkActiveSttDownloaded(activeSettings)
+                val anyVariantReady = selectedDownloaded ||
+                    (activeSettings.activeSttEngine != SttEngine.VOZ_EAR &&
+                        DesertAntModelStorage.isAnyVariantDownloaded(
+                            this@FloatingBubbleService,
+                            activeSettings.activeSttEngine.desertAntModel
+                        ))
+                if (!anyVariantReady) {
                     withContext(Dispatchers.Main) {
                         android.widget.Toast.makeText(
                             this@FloatingBubbleService,
@@ -1979,10 +1978,22 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         cycleId: Long,
         prefs: android.content.SharedPreferences
     ) {
-        val autoPasteEnabled = prefs.getBoolean("auto_paste", true)
-        val accessibilityService = TextInjectionAccessibilityService.getSharedInstance()
-        val injectionResult = if (autoPasteEnabled && accessibilityService != null) {
-            accessibilityService.injectTextSuspend(finalText)
+        var accessibilityService = TextInjectionAccessibilityService.getSharedInstance()
+        if (accessibilityService == null &&
+            TextInjectionAccessibilityService.isAccessibilityEnabledInSettings(this@FloatingBubbleService)
+        ) {
+            repeat(6) {
+                delay(50L)
+                accessibilityService = TextInjectionAccessibilityService.getSharedInstance()
+                if (accessibilityService != null) return@repeat
+            }
+        }
+        val activeAccessibility = accessibilityService
+        if (activeAccessibility != null && !prefs.getBoolean(KEY_AUTO_PASTE, true)) {
+            prefs.edit().putBoolean(KEY_AUTO_PASTE, true).apply()
+        }
+        val injectionResult = if (activeAccessibility != null) {
+            activeAccessibility.injectTextSuspend(finalText)
         } else {
             copyTextToClipboardSafely(finalText)
             TextInjectionAccessibilityService.TextInjectionResult.COPIED_TO_CLIPBOARD_ONLY

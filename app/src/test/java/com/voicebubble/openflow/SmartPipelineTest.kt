@@ -2790,6 +2790,7 @@ class SmartPipelineTest {
     fun `NPU support aligns with model export capabilities and resolveBestModelFile prefers NPU bundle when present`() {
         val npuModels = setOf(
             com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_TAGGER_V3_1,
+            com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI,
             com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_1
         )
         for (choice in com.voicebubble.openflow.settings.LlmModelChoice.entries) {
@@ -2913,7 +2914,7 @@ class SmartPipelineTest {
         assertEquals(com.voicebubble.openflow.settings.LlmPromptTier.SPOKENLY_CLEANUP_1, cleanup1.promptTier)
         assertEquals(com.voicebubble.openflow.settings.LlmPromptTier.FLAGSHIP_GEMMA_4, gemma2b.promptTier)
         assertFalse(cleanupTagger.supportsPrefaceKvPrefill)
-        assertTrue(s1Mini.supportsPrefaceKvPrefill)
+        assertFalse(s1Mini.supportsPrefaceKvPrefill)
         assertFalse(cleanup1.supportsPrefaceKvPrefill)
         assertTrue(gemma2b.supportsPrefaceKvPrefill)
 
@@ -2927,7 +2928,7 @@ class SmartPipelineTest {
             nativeAllocatedMb = 1_300L
         )
         assertFalse(noPrewarmReport.canPrewarmLlmPromptCache(cleanupTagger))
-        assertTrue(noPrewarmReport.canPrewarmLlmPromptCache(s1Mini))
+        assertFalse(noPrewarmReport.canPrewarmLlmPromptCache(s1Mini))
         assertFalse(noPrewarmReport.canPrewarmLlmPromptCache(cleanup1))
         assertTrue(noPrewarmReport.canPrewarmLlmPromptCache(gemma2b))
         assertFalse(cleanupTagger.needsSamplingWhileThinking)

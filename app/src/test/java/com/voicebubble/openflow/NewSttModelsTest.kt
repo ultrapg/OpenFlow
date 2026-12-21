@@ -95,13 +95,23 @@ class NewSttModelsTest {
     }
 
     @Test
-    fun `Parakeet V3 covers 21 AOT SoCs and all quantization variants have valid artifacts`() {
-        assertEquals(21, ParakeetV3AotSoc.entries.size)
+    fun `Parakeet V3 covers 23 AOT SoCs and all quantization variants have valid artifacts`() {
+        assertEquals(23, ParakeetV3AotSoc.entries.size)
         for (soc in ParakeetV3AotSoc.entries) {
             assertTrue("Invalid size for ${soc.socTag}", soc.modelSizeBytes > 0L)
             assertTrue("Invalid SHA-256 for ${soc.socTag}", sha256Regex.matches(soc.modelSha256))
             assertTrue(soc.fileName.endsWith(".tflite"))
         }
+        assertEquals(ParakeetV3AotSoc.QUALCOMM_SM8950, ParakeetV3AotSoc.detect("Qualcomm SM8950", 37))
+        assertEquals(ParakeetV3AotSoc.QUALCOMM_SM8975, ParakeetV3AotSoc.detect("Qualcomm SM8975", 37))
+        assertEquals(
+            "https://huggingface.co/timmyboy26/parakeet-tdt-0.6b-v3-LiteRT-NPU/resolve/main/${ParakeetV3AotSoc.QUALCOMM_SM8950.fileName}",
+            ParakeetV3AotSoc.QUALCOMM_SM8950.downloadUrl
+        )
+        assertEquals(
+            "https://huggingface.co/timmyboy26/parakeet-tdt-0.6b-v3-LiteRT-NPU/resolve/main/${ParakeetV3AotSoc.QUALCOMM_SM8975.fileName}",
+            ParakeetV3AotSoc.QUALCOMM_SM8975.downloadUrl
+        )
 
         val npuArtifacts = ModelDownloadManager.artifactsForParakeetV3(
             ParakeetV3Variant.LITERT_NPU,

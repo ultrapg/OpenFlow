@@ -673,6 +673,9 @@ object NpuHardwareManager {
         }
     }
 
+    internal fun shouldAttemptOnnxNnapi(requested: HardwareAccelerator): Boolean =
+        requested != HardwareAccelerator.CPU && requested != HardwareAccelerator.GPU
+
     /**
      * Configures an ONNX Runtime [OrtSession.SessionOptions] instance to maximize NPU/GPU/SIMD
      * execution (Android NNAPI with FP16 relaxation, XNNPACK, and multi-core CPU threads).

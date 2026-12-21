@@ -103,9 +103,9 @@ enum class DesertAntModel(
         id = "s1_mini",
         shortLabel = "S1-mini",
         displayName = "S1-mini by Superwhisper",
-        roleSummary = "0.64 GB · English cleanup by Superwhisper",
-        sizeMb = 656,
-        expectedBytes = 688_157_792L,
+        roleSummary = "0.75 GB · English cleanup by Superwhisper",
+        sizeMb = 767,
+        expectedBytes = 804_754_240L,
         isRequired = false,
         isExperimental = false,
         isLlmModel = true
@@ -762,7 +762,8 @@ enum class ParakeetV3AotSoc(
     val chipDisplayName: String,
     val fileName: String,
     val modelSizeBytes: Long,
-    val modelSha256: String
+    val modelSha256: String,
+    val repoId: String = "litert-community/parakeet-tdt-0.6b-v3"
 ) {
     QUALCOMM_SM8450(
         socTag = "Qualcomm_SM8450",
@@ -798,6 +799,22 @@ enum class ParakeetV3AotSoc(
         fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_Qualcomm_SM8850.tflite",
         modelSizeBytes = 1_275_526_880L,
         modelSha256 = "e9edabe48ffd853ddebac6c83804752edf0e1e567b26954aae0d3e964f72a486"
+    ),
+    QUALCOMM_SM8950(
+        socTag = "Qualcomm_SM8950",
+        chipDisplayName = "Snapdragon 8 Elite Gen 6",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_Qualcomm_SM8950.tflite",
+        modelSizeBytes = 1_274_572_656L,
+        modelSha256 = "4bb46fa2efc4ef4650cc994ca5cf81664d5a80d46881e1402924abd199b09176",
+        repoId = "timmyboy26/parakeet-tdt-0.6b-v3-LiteRT-NPU"
+    ),
+    QUALCOMM_SM8975(
+        socTag = "Qualcomm_SM8975",
+        chipDisplayName = "Snapdragon 8 Elite Extreme Gen 6",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_Qualcomm_SM8975.tflite",
+        modelSizeBytes = 1_273_642_864L,
+        modelSha256 = "938309ef2985c73b792539e95053b7d2a6231e0eb8325486adddef154107ffd5",
+        repoId = "timmyboy26/parakeet-tdt-0.6b-v3-LiteRT-NPU"
     ),
     QUALCOMM_SA8255(
         socTag = "Qualcomm_SA8255",
@@ -913,12 +930,16 @@ enum class ParakeetV3AotSoc(
     );
 
     val downloadUrl: String
-        get() = "https://huggingface.co/litert-community/parakeet-tdt-0.6b-v3/resolve/main/$fileName"
+        get() = "https://huggingface.co/$repoId/resolve/main/$fileName"
 
     companion object {
         fun detect(socSignature: String, sdkInt: Int): ParakeetV3AotSoc? {
             val norm = socSignature.lowercase(Locale.ROOT)
             return when {
+                norm.contains("sm8975") || norm.contains("8 elite extreme gen 6") ->
+                    QUALCOMM_SM8975
+                norm.contains("sm8950") || norm.contains("8 elite gen 6") ->
+                    QUALCOMM_SM8950
                 norm.contains("sm8850") || Regex("\\bcanoe\\b").containsMatchIn(norm) || norm.contains("8 elite gen 5") ->
                     QUALCOMM_SM8850
                 norm.contains("sm8750") || Regex("\\bsun\\b").containsMatchIn(norm) || norm.contains("8 elite") ->
@@ -1533,15 +1554,15 @@ enum class LlmModelChoice(
     S1_MINI(
         id = "s1_mini",
         desertAntModel = DesertAntModel.S1_MINI,
-        modelFileName = "S1-mini_int8.litertlm",
+        modelFileName = "s1-mini-q8_0.gguf",
         title = "S1-mini",
         badgeLabel = "ENGLISH",
-        speedAndRamSummary = "0.64 GB",
+        speedAndRamSummary = "0.75 GB",
         description = "by Superwhisper · English",
         estimatedStandaloneRamMb = 1_100,
         estimatedIncrementalRamMb = 450,
         supportsThinking = false,
-        supportsNpuBackend = false,
+        supportsNpuBackend = true,
         promptTier = LlmPromptTier.SUPERWHISPER_S1_MINI,
         preferredMaxContextTokens = 4_096,
         thinkingTokenBudgetCap = 0,
@@ -1550,9 +1571,9 @@ enum class LlmModelChoice(
         samplerTemperature = 0.0,
         defaultDisableThinking = true,
         hasDynamicKvCache = false,
-        supportsPrefaceKvPrefill = true,
+        supportsPrefaceKvPrefill = false,
         needsSamplingWhileThinking = false,
-        runtimeBackend = LlmRuntimeBackend.LITERT_LM
+        runtimeBackend = LlmRuntimeBackend.LLAMA_CPP
     ),
     CLEANUP_1(
         id = "cleanup_1",
@@ -3479,9 +3500,64 @@ object DesertAntModelStorage {
         return removedCount
     }
 
+    internal fun cleanupOrphanedS1MiniLiteRtFilesInDir(
+        s1ModelRoot: File,
+        revision: String,
+        extraCacheDirs: List<File> = emptyList()
+    ): Int {
+        var removedCount = 0
+        val revisionDir = File(s1ModelRoot, revision)
+        val obsoleteNames = listOf("S1-mini_int8.litertlm", "S1-mini_int8.litertlm.part")
+        val removedNames = mutableSetOf<String>()
+        if (revisionDir.isDirectory) {
+            for (obsolete in obsoleteNames) {
+                val target = File(revisionDir, obsolete)
+                if (target.exists()) {
+                    val deleted = runCatching {
+                        target.setWritable(true)
+                        target.delete()
+                    }.getOrDefault(false)
+                    if (deleted) {
+                        removedCount++
+                        removedNames.add(obsolete.removeSuffix(".part"))
+                    }
+                }
+            }
+            if (removedNames.isNotEmpty()) {
+                val stampFile = File(revisionDir, VERIFIED_STAMP_FILE)
+                if (stampFile.isFile) {
+                    runCatching {
+                        val remaining = stampFile.readLines().filter { line ->
+                            line.isNotBlank() && removedNames.none { line.startsWith("$it\t") }
+                        }
+                        if (remaining.isEmpty()) {
+                            stampFile.delete()
+                        } else {
+                            stampFile.writeText(remaining.joinToString("\n") + "\n")
+                        }
+                    }
+                }
+                invalidateDirectoryCache(revisionDir)
+            }
+            val ggufName = LlmModelChoice.S1_MINI.modelFileName
+            val hasGguf = File(revisionDir, ggufName).isFile || File(revisionDir, "$ggufName.part").isFile
+            if (!hasGguf && removedNames.isNotEmpty()) {
+                if (deleteModelDirectoryTree(s1ModelRoot)) {
+                    removedCount++
+                }
+            }
+        }
+        extraCacheDirs.forEach { cacheDir ->
+            if (cacheDir.exists() && cacheDir.deleteRecursively()) {
+                removedCount++
+            }
+        }
+        return removedCount
+    }
+
     /**
      * Automatically removes any leftover deprecated model directories, orphaned Gemma 4 E2B NPU AoT
-     * bundles, and compiled LiteRT-LM caches from previous releases to reclaim device storage.
+     * bundles, obsolete S1-mini LiteRT-LM files, and compiled caches from previous releases.
      */
     fun cleanupLegacyRemovedModels(context: Context) {
         if (legacyModelsCleanedUp) return
@@ -3501,6 +3577,14 @@ object DesertAntModelStorage {
             extraCacheDirs = listOf(
                 File(cacheDir, "litert_llm_cache/${LlmModelChoice.GEMMA_4_E2B.id}"),
                 File(noBackupDir, "litert_llm_cache/${LlmModelChoice.GEMMA_4_E2B.id}")
+            )
+        )
+        removed += cleanupOrphanedS1MiniLiteRtFilesInDir(
+            s1ModelRoot = modelCacheRoot(appContext, DesertAntModel.S1_MINI),
+            revision = modelRevision(DesertAntModel.S1_MINI),
+            extraCacheDirs = listOf(
+                File(cacheDir, "litert_llm_cache/${LlmModelChoice.S1_MINI.id}"),
+                File(noBackupDir, "litert_llm_cache/${LlmModelChoice.S1_MINI.id}")
             )
         )
         if (removed > 0) {

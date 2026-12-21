@@ -1492,52 +1492,58 @@ class SmartPipeline(
                     closeEarLocked()
                     closePunctLocked()
                     closeAllSttExceptLocked(activeEngine)
-                    val activeLabel = activeEngineDisplayLabel(activeSnap)
-                    if (!isActiveSttDownloadedLocked(activeSnap)) {
+                    val effectiveSnap = if (!isActiveSttDownloadedRaw(activeSnap)) {
+                        val recovered = recoverActiveSttVariantIfNeeded(activeSnap)
+                        if (isActiveSttDownloadedRaw(recovered)) recovered else activeSnap
+                    } else {
+                        activeSnap
+                    }
+                    val activeLabel = activeEngineDisplayLabel(effectiveSnap)
+                    if (!isActiveSttDownloadedRaw(effectiveSnap)) {
                         updateStatusSnapshot(
-                            activeSettings = activeSnap,
+                            activeSettings = effectiveSnap,
                             phaseOverride = PipelinePhase.UNINITIALIZED,
                             messageOverride = "$activeLabel not downloaded yet"
                         )
                         return@withLock
                     }
                     val mem = evaluateMemoryPressure()
-                    applyHardwareAcceleratorSettingsLocked(activeSnap.hardwareAccelerator, mem.isAnyMemoryTight)
-                    if (!isSttReadyForEngineLocked(activeSnap)) {
+                    applyHardwareAcceleratorSettingsLocked(effectiveSnap.hardwareAccelerator, mem.isAnyMemoryTight)
+                    if (!isSttReadyForEngineLocked(effectiveSnap)) {
                         updateStatusSnapshot(
-                            activeSettings = activeSnap,
+                            activeSettings = effectiveSnap,
                             phaseOverride = PipelinePhase.LOADING,
                             messageOverride = "Loading $activeLabel..."
                         )
-                        val loaded = ensureActiveSttLocked(activeSnap, warmUp = false)
+                        val loaded = ensureActiveSttLocked(effectiveSnap, warmUp = false)
                         if (!loaded) {
                             updateStatusSnapshot(
-                                activeSettings = activeSnap,
+                                activeSettings = effectiveSnap,
                                 phaseOverride = PipelinePhase.ERROR,
-                                messageOverride = "$activeLabel failed: ${activeSttLoadErrorLocked(activeSnap) ?: "Unable to initialize"}"
+                                messageOverride = "$activeLabel failed: ${activeSttLoadErrorLocked(effectiveSnap) ?: "Unable to initialize"}"
                             )
                             return@withLock
                         }
                     }
                     if (!isRecordingActive || hasPendingOrActiveInference) {
                         updateStatusSnapshot(
-                            activeSettings = activeSnap,
+                            activeSettings = effectiveSnap,
                             phaseOverride = PipelinePhase.READY,
-                            messageOverride = readyStatusMessageLocked(activeSnap)
+                            messageOverride = readyStatusMessageLocked(effectiveSnap)
                         )
                         return@withLock
                     }
-                    appliedSettingsSnapshot = activeSnap
+                    appliedSettingsSnapshot = effectiveSnap
                     updateStatusSnapshot(
-                        activeSettings = activeSnap,
+                        activeSettings = effectiveSnap,
                         phaseOverride = PipelinePhase.READY,
-                        messageOverride = readyStatusMessageLocked(activeSnap)
+                        messageOverride = readyStatusMessageLocked(effectiveSnap)
                     )
-                    val needsLlm = activeSnap.isLocalLlmEnabled && isActiveLlmReadyOnDisk(activeSnap)
-                    val postProcAlreadyLoaded = needsLlm && isActiveLlmLoadedLocked(activeSnap)
+                    val needsLlm = effectiveSnap.isLocalLlmEnabled && isActiveLlmReadyOnDisk(effectiveSnap)
+                    val postProcAlreadyLoaded = needsLlm && isActiveLlmLoadedLocked(effectiveSnap)
                     targetPostProcOverlapMs = if (postProcAlreadyLoaded) {
                         0L
-                    } else if (activeSnap.selectedLlmModel == LlmModelChoice.CLEANUP_TAGGER_V3_1) {
+                    } else if (effectiveSnap.selectedLlmModel == LlmModelChoice.CLEANUP_TAGGER_V3_1) {
                         FAST_POST_PROC_OVERLAP_MS
                     } else {
                         DEFERRED_POST_PROC_OVERLAP_MS
@@ -3083,7 +3089,7 @@ class SmartPipeline(
                 if (startupPrepJob.isActive) {
                     startupPrepJob.join()
                 }
-                val activeSettings = settings
+                var activeSettings = settings
                 val initialMem = evaluateMemoryPressure()
                 applyHardwareAcceleratorSettingsLocked(
                     activeSettings.hardwareAccelerator,
@@ -3127,7 +3133,13 @@ class SmartPipeline(
                 )
 
                 val activeEngine = activeSettings.activeSttEngine
-                if (!isActiveSttDownloadedLocked(activeSettings)) {
+                if (!isActiveSttDownloadedRaw(activeSettings)) {
+                    val recovered = recoverActiveSttVariantIfNeeded(activeSettings)
+                    if (isActiveSttDownloadedRaw(recovered)) {
+                        activeSettings = recovered
+                    }
+                }
+                if (!isActiveSttDownloadedRaw(activeSettings)) {
                     if (activeEngine == SttEngine.VOZ_EAR && activeSettings.remoteVozEnabled) {
                         throw IllegalStateException("Remote Voz endpoint is not configured in Settings.")
                     } else {
@@ -3746,7 +3758,7 @@ class SmartPipeline(
         pendingInferenceRequests.incrementAndGet()
         try {
             pipelineMutex.withLock {
-                val activeSettings = settings
+                var activeSettings = settings
                 val activeLlm = isActiveLlmReadyOnDisk(activeSettings)
                 val activePunct = !activeLlm && isActivePunctDownloaded(activeSettings)
                 if (!activeLlm && !activePunct) return@withLock null
@@ -3848,7 +3860,7 @@ class SmartPipeline(
                 promptPrewarmJob = null
                 isTranscribing = true
                 try {
-                    val activeSettings = settings
+                    var activeSettings = settings
                     val resolvedLanguage = languageHint?.takeIf {
                         it in Voz.supportedLanguages ||
                             (activeSettings.cohereTranscribeModeEnabled && it in ModelSettings.COHERE_SUPPORTED_LANGUAGES) ||
@@ -6792,11 +6804,8 @@ class SmartPipeline(
         }
     }
 
-    private fun isActiveSttDownloadedLocked(snap: ModelSettings): Boolean {
-        if (isActiveSttDownloadedRaw(snap)) return true
-        val recovered = recoverActiveSttVariantIfNeeded(snap)
-        return recovered != snap && isActiveSttDownloadedRaw(recovered)
-    }
+    private fun isActiveSttDownloadedLocked(snap: ModelSettings): Boolean =
+        isActiveSttDownloadedRaw(snap)
 
     private suspend fun ensureActiveSttLocked(activeSettings: ModelSettings, warmUp: Boolean = false): Boolean {
         val effectiveSettings = if (!isActiveSttDownloadedRaw(activeSettings)) {
@@ -6905,7 +6914,7 @@ class SmartPipeline(
                     vocabFileName = "vocab.txt",
                     encoderFileNameOverride = "encoder-model.int8.onnx",
                     decoderFileNameOverride = "decoder_joint-model.int8.onnx",
-                    allowNnapiForEncoder = (targetAccel == HardwareAccelerator.NPU),
+                    allowNnapiForEncoder = NpuHardwareManager.shouldAttemptOnnxNnapi(targetAccel),
                     backendLabelOverride = "ONNX INT8"
                 )
                 parakeetV3OnnxRecognizer = created
@@ -7058,7 +7067,7 @@ class SmartPipeline(
                 vocabFileName = "vocab.txt",
                 encoderFileNameOverride = encFile,
                 decoderFileNameOverride = decFile,
-                allowNnapiForEncoder = false,
+                allowNnapiForEncoder = NpuHardwareManager.shouldAttemptOnnxNnapi(targetAccel),
                 backendLabelOverride = "${targetVariant.shortLabel} · ${targetMode.label}"
             )
             fluidSpeechRecognizer = created
