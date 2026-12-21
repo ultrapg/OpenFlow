@@ -227,6 +227,7 @@ fun SpeechRecognitionSettingsSection(
     }
 
     val downloadedStatusMap = remember { mutableStateMapOf<DesertAntModel, Boolean>() }
+    val anyVariantDownloadedMap = remember { mutableStateMapOf<DesertAntModel, Boolean>() }
     val diskBytesMap = remember { mutableStateMapOf<DesertAntModel, Long>() }
     var cachedNemotronChunks by remember { mutableStateOf<Set<NemotronChunkSize>>(emptySet()) }
     var nemotronChunkBytesMap by remember { mutableStateOf<Map<NemotronChunkSize, Long>>(emptyMap()) }
@@ -369,9 +370,27 @@ fun SpeechRecognitionSettingsSection(
                 keptVariants = keptParakeetV3VariantsForDisk,
                 aotSoc = activeParakeetV3AotSoc
             )
+            val anyVariantDownloaded = DesertAntModel.entries.associateWith { model ->
+                when (model) {
+                    DesertAntModel.NEMOTRON_3_5_INT8 -> chunks.isNotEmpty()
+                    DesertAntModel.PARAKEET_ULTRA -> parakeetVariants.isNotEmpty()
+                    DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> cohereVariants.isNotEmpty()
+                    DesertAntModel.PARAKEET_V3 -> parakeetV3Variants.isNotEmpty()
+                    DesertAntModel.FLUID_SPEECH_PRO -> fluidVariants.isNotEmpty()
+                    DesertAntModel.WHISPER_LARGE_V3_TURBO,
+                    DesertAntModel.WHISPER_LARGE_V3,
+                    DesertAntModel.WHISPER_MEDIUM,
+                    DesertAntModel.WHISPER_SMALL -> {
+                        val wf = WhisperModelFamily.fromDesertAntModel(model)!!
+                        whisperVariants[wf].orEmpty().isNotEmpty()
+                    }
+                    else -> diskStatus[model] == true
+                }
+            }
             SnapshotRefreshBundle(
                 settings = loaded,
                 downloaded = diskStatus,
+                anyVariantDownloaded = anyVariantDownloaded,
                 bytes = diskBytes,
                 nemotronChunks = chunks,
                 nemotronChunkBytes = chunkBytes,
@@ -397,6 +416,8 @@ fun SpeechRecognitionSettingsSection(
         }
         downloadedStatusMap.clear()
         downloadedStatusMap.putAll(bundle.downloaded)
+        anyVariantDownloadedMap.clear()
+        anyVariantDownloadedMap.putAll(bundle.anyVariantDownloaded)
         diskBytesMap.clear()
         diskBytesMap.putAll(bundle.bytes)
         cachedNemotronChunks = bundle.nemotronChunks
@@ -421,7 +442,9 @@ fun SpeechRecognitionSettingsSection(
     }
     val downloadedCount = downloadedStatusMap.values.count { it }
     val summaryTotalUsedBytes = DesertAntModel.entries.sumOf { (diskBytesMap[it] ?: 0L).coerceAtLeast(0L) }
-    val summaryOnDiskCount = DesertAntModel.entries.count { downloadedStatusMap[it] == true || (diskBytesMap[it] ?: 0L) > 0L }
+    val summaryOnDiskCount = DesertAntModel.entries.count {
+        anyVariantDownloadedMap[it] == true || downloadedStatusMap[it] == true || (diskBytesMap[it] ?: 0L) > 0L
+    }
 
     val persistAndReload: (ModelSettings) -> Unit = { updated ->
         ModelSettings.save(context, updated)
@@ -1441,11 +1464,59 @@ fun SpeechRecognitionSettingsSection(
                         settings = settings,
                         activeEngine = activeEngine,
                         downloadedStatusMap = downloadedStatusMap,
+                        anyVariantDownloadedMap = anyVariantDownloadedMap,
                         onSelectEngine = { engine ->
                             engineSheetExpanded = false
                             ModelDownloadManager.cancelAllSttAutoEnables()
-                            if (engine != settings.activeSttEngine) {
-                                persistAndReload(settings.withSttEngine(engine))
+                            var nextSettings = settings.withSttEngine(engine)
+                            nextSettings = when (engine) {
+                                SttEngine.NEMOTRON_3_5_LIVE ->
+                                    if (nextSettings.nemotronChunkSize !in cachedNemotronChunks && cachedNemotronChunks.isNotEmpty()) {
+                                        nextSettings.copy(nemotronChunkSize = cachedNemotronChunks.first())
+                                    } else {
+                                        nextSettings
+                                    }
+                                SttEngine.PARAKEET_ULTRA ->
+                                    if (nextSettings.parakeetUltraVariant !in cachedParakeetVariants && cachedParakeetVariants.isNotEmpty()) {
+                                        nextSettings.copy(parakeetUltraVariant = cachedParakeetVariants.first())
+                                    } else {
+                                        nextSettings
+                                    }
+                                SttEngine.COHERE_TRANSCRIBE_2_NANO ->
+                                    if (nextSettings.cohereTranscribeVariant !in cachedCohereVariants && cachedCohereVariants.isNotEmpty()) {
+                                        nextSettings.copy(cohereTranscribeVariant = cachedCohereVariants.first())
+                                    } else {
+                                        nextSettings
+                                    }
+                                SttEngine.PARAKEET_V3 ->
+                                    if (nextSettings.parakeetV3Variant !in cachedParakeetV3Variants && cachedParakeetV3Variants.isNotEmpty()) {
+                                        nextSettings.copy(parakeetV3Variant = cachedParakeetV3Variants.first())
+                                    } else {
+                                        nextSettings
+                                    }
+                                SttEngine.FLUID_SPEECH_PRO ->
+                                    if (nextSettings.fluidSpeechProVariant !in cachedFluidSpeechVariants && cachedFluidSpeechVariants.isNotEmpty()) {
+                                        nextSettings.copy(fluidSpeechProVariant = cachedFluidSpeechVariants.first())
+                                    } else {
+                                        nextSettings
+                                    }
+                                SttEngine.WHISPER_LARGE_V3_TURBO,
+                                SttEngine.WHISPER_LARGE_V3,
+                                SttEngine.WHISPER_MEDIUM,
+                                SttEngine.WHISPER_SMALL -> {
+                                    val wf = engine.whisperFamily!!
+                                    val wfCached = cachedWhisperVariants[wf].orEmpty()
+                                    val current = nextSettings.activeWhisperVariant(wf)
+                                    if (current !in wfCached && wfCached.isNotEmpty()) {
+                                        nextSettings.withWhisperVariant(wf, wfCached.first())
+                                    } else {
+                                        nextSettings
+                                    }
+                                }
+                                SttEngine.VOZ_EAR, SttEngine.PARAKEET_REDUX -> nextSettings
+                            }
+                            if (nextSettings != settings) {
+                                persistAndReload(nextSettings)
                             }
                         },
                         onDismiss = { engineSheetExpanded = false }
@@ -4717,7 +4788,7 @@ fun SpeechRecognitionSettingsSection(
                 }
 
                 onDiskModels.forEach { model ->
-                    val isDownloaded = downloadedStatusMap[model] == true
+                    val isDownloaded = anyVariantDownloadedMap[model] == true || downloadedStatusMap[model] == true
                     val cachedBytes = diskBytesMap[model] ?: 0L
                     val isEnabled = settings.isModelEnabled(model)
                     val isBypassedByAi = model.isPunctuationModel && isEnabled && settings.isAiPostProcessingActive
@@ -6447,6 +6518,7 @@ private fun BenchmarkMetricPassCard(
 private data class SnapshotRefreshBundle(
     val settings: ModelSettings,
     val downloaded: Map<DesertAntModel, Boolean>,
+    val anyVariantDownloaded: Map<DesertAntModel, Boolean>,
     val bytes: Map<DesertAntModel, Long>,
     val nemotronChunks: Set<NemotronChunkSize>,
     val nemotronChunkBytes: Map<NemotronChunkSize, Long>,
@@ -7460,6 +7532,7 @@ private fun SttEnginePickerSheet(
     settings: ModelSettings,
     activeEngine: SttEngine,
     downloadedStatusMap: Map<DesertAntModel, Boolean>,
+    anyVariantDownloadedMap: Map<DesertAntModel, Boolean>,
     onSelectEngine: (SttEngine) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -7505,7 +7578,8 @@ private fun SttEnginePickerSheet(
                             val cardDownloaded = if (engine == SttEngine.VOZ_EAR) {
                                 downloadedStatusMap[DesertAntModel.VOZ] == true || settings.isRemoteVozActive
                             } else {
-                                downloadedStatusMap[engine.desertAntModel] == true
+                                anyVariantDownloadedMap[engine.desertAntModel] == true ||
+                                    downloadedStatusMap[engine.desertAntModel] == true
                             }
                             ModelPickerOptionCard(
                                 title = engine.title,

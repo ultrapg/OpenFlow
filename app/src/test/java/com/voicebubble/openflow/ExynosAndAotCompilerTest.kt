@@ -608,6 +608,128 @@ class ExynosAndAotCompilerTest {
     }
 
     @Test
+    fun `migrateModelsDirectory atomically renames legacy cache dir preserving mtime and verification stamps`() {
+        val tempRoot = Files.createTempDirectory("model_migrate_rename_test").toFile()
+        try {
+            val legacyBase = File(tempRoot, "cache/desert-ant-models")
+            val persistentBase = File(tempRoot, "no_backup/desert-ant-models")
+            val legacyRevDir = File(legacyBase, "ear/v0.2.0").apply { mkdirs() }
+            val testArtifacts = listOf(
+                com.voicebubble.openflow.settings.ModelFileArtifact("ear.tflite", 128L, "a".repeat(64))
+            )
+            val modelFile = File(legacyRevDir, "ear.tflite").apply {
+                writeBytes(ByteArray(128))
+                setLastModified(1_700_000_123_000L)
+            }
+            val origMtime = modelFile.lastModified()
+            DesertAntModelStorage.writeModelManifestAndStamp(legacyRevDir, testArtifacts)
+            File(legacyBase, "qwen3_0_6b").apply { mkdirs() }.let {
+                File(it, "old.bin").writeBytes(ByteArray(8))
+            }
+
+            val moved = DesertAntModelStorage.migrateModelsDirectory(legacyBase, persistentBase)
+            assertEquals(1, moved)
+            assertFalse("Legacy removed model must be deleted", File(persistentBase, "qwen3_0_6b").exists())
+            assertFalse("Legacy base dir should be removed once empty", legacyBase.exists())
+
+            val migratedRevDir = File(persistentBase, "ear/v0.2.0")
+            val migratedFile = File(migratedRevDir, "ear.tflite")
+            assertTrue(migratedFile.isFile)
+            assertEquals(origMtime, migratedFile.lastModified())
+            assertTrue(DesertAntModelStorage.areAllArtifactsVerified(migratedRevDir, testArtifacts))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `migrateModelsDirectory merges overlapping trees, preserves dst files, merges stamps, and drops stale parts`() {
+        val tempRoot = Files.createTempDirectory("model_migrate_merge_test").toFile()
+        try {
+            val legacyBase = File(tempRoot, "cache/desert-ant-models")
+            val persistentBase = File(tempRoot, "no_backup/desert-ant-models")
+            val legacyRev = File(legacyBase, "parakeet_ultra/v1.0.0").apply { mkdirs() }
+            val dstRev = File(persistentBase, "parakeet_ultra/v1.0.0").apply { mkdirs() }
+
+            val artA = com.voicebubble.openflow.settings.ModelFileArtifact("a.tflite", 64L, "a".repeat(64))
+            val artB = com.voicebubble.openflow.settings.ModelFileArtifact("b.tflite", 32L, "b".repeat(64))
+
+            File(legacyRev, "a.tflite").writeBytes(ByteArray(64))
+            File(legacyRev, "a.tflite.part").writeBytes(ByteArray(12)) // stale; dst already has complete a.tflite
+            File(legacyRev, "b.tflite").writeBytes(ByteArray(32))
+            DesertAntModelStorage.writeModelManifestAndStamp(legacyRev, listOf(artA, artB))
+
+            val dstA = File(dstRev, "a.tflite").apply { writeBytes(ByteArray(64)) }
+            val dstAMtime = dstA.lastModified()
+            DesertAntModelStorage.writeModelManifestAndStamp(dstRev, listOf(artA))
+
+            val moved = DesertAntModelStorage.migrateModelsDirectory(legacyBase, persistentBase)
+            assertTrue(moved >= 2)
+            assertEquals(dstAMtime, dstA.lastModified())
+            assertTrue(File(dstRev, "b.tflite").isFile)
+            assertFalse("Stale .part must not overwrite complete dst file", File(dstRev, "a.tflite.part").exists())
+            assertTrue(DesertAntModelStorage.areAllArtifactsVerified(dstRev, listOf(artA, artB)))
+            assertFalse(legacyBase.exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `cleanupOrphanedVerifiedPartFilesInDir deletes stale part only when final file is verified`() {
+        val tempRoot = Files.createTempDirectory("orphan_part_heal_test").toFile()
+        try {
+            val verifiedArt = com.voicebubble.openflow.settings.ModelFileArtifact("ok.tflite", 64L, "c".repeat(64))
+            val unverifiedArt = com.voicebubble.openflow.settings.ModelFileArtifact("wip.tflite", 64L, "d".repeat(64))
+
+            File(tempRoot, "ok.tflite").writeBytes(ByteArray(64))
+            DesertAntModelStorage.writeModelManifestAndStamp(tempRoot, listOf(verifiedArt))
+            val okPart = File(tempRoot, "ok.tflite.part").apply { writeBytes(ByteArray(10)) }
+
+            // Unverified file with same size + .part must NOT have its .part deleted
+            File(tempRoot, "wip.tflite").writeBytes(ByteArray(64))
+            val wipPart = File(tempRoot, "wip.tflite.part").apply { writeBytes(ByteArray(10)) }
+
+            assertFalse(DesertAntModelStorage.isModelDirectoryComplete(tempRoot, listOf(verifiedArt)))
+            val removed = DesertAntModelStorage.cleanupOrphanedVerifiedPartFilesInDir(
+                tempRoot,
+                listOf(verifiedArt, unverifiedArt)
+            )
+            assertEquals(1, removed)
+            assertFalse(okPart.exists())
+            assertTrue(wipPart.exists())
+            assertTrue(DesertAntModelStorage.isModelDirectoryComplete(tempRoot, listOf(verifiedArt)))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `selectFallbackVariant keeps current when downloaded and falls back to first downloaded variant otherwise`() {
+        assertEquals(
+            ParakeetUltraVariant.LITERT_FP16,
+            DesertAntModelStorage.selectFallbackVariant(
+                current = ParakeetUltraVariant.LITERT_FP16,
+                downloaded = listOf(ParakeetUltraVariant.LITERT_NPU, ParakeetUltraVariant.LITERT_FP16)
+            )
+        )
+        assertEquals(
+            ParakeetUltraVariant.ONNX_INT8,
+            DesertAntModelStorage.selectFallbackVariant(
+                current = ParakeetUltraVariant.LITERT_NPU,
+                downloaded = listOf(ParakeetUltraVariant.ONNX_INT8, ParakeetUltraVariant.ONNX_FP16)
+            )
+        )
+        assertEquals(
+            ParakeetUltraVariant.LITERT_NPU,
+            DesertAntModelStorage.selectFallbackVariant(
+                current = ParakeetUltraVariant.LITERT_NPU,
+                downloaded = emptyList()
+            )
+        )
+    }
+
+    @Test
     fun `loadingLabelForSttEngine never reports Loading Voz for non-Voz engines`() {
         val base = ModelSettings()
         for (engine in SttEngine.entries) {

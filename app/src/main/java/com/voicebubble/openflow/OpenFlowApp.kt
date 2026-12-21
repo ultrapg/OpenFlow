@@ -22,11 +22,14 @@ import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.core.speech.SmartPipeline
 import com.voicebubble.openflow.overlay.BootAndRestartReceiver
 import com.voicebubble.openflow.overlay.FloatingBubbleService
+import com.voicebubble.openflow.settings.DesertAntModelStorage
 
 class OpenFlowApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        DebugLogManager.init(this)
+        if (DesertAntModelStorage.isUserStorageUnlocked(this)) {
+            DebugLogManager.init(this)
+        }
 
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, exception ->

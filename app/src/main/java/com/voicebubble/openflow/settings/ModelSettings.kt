@@ -21,6 +21,7 @@ import ai.desertant.voz.Voz
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import android.os.UserManager
 import com.voicebubble.openflow.core.speech.NpuHardwareManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -3181,6 +3182,9 @@ object DesertAntModelStorage {
     @Volatile
     private var legacyModelsCleanedUp = false
 
+    @Volatile
+    private var legacyCacheMigrationDone = false
+
     internal val REMOVED_LEGACY_MODEL_IDS: List<String> = listOf(
         "clear",
         "uhm",
@@ -3204,8 +3208,197 @@ object DesertAntModelStorage {
         return MODEL_REVISIONS.getValue(model)
     }
 
+    fun isUserStorageUnlocked(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return true
+        return try {
+            val um = context.applicationContext.getSystemService(Context.USER_SERVICE) as? UserManager
+            um?.isUserUnlocked ?: true
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
     fun modelCacheRoot(context: Context, model: DesertAntModel): File {
-        return File(context.applicationContext.cacheDir, "desert-ant-models/${model.id}")
+        val appContext = context.applicationContext
+        ensureLegacyCacheModelsMigrated(appContext)
+        return File(appContext.noBackupFilesDir, "desert-ant-models/${model.id}")
+    }
+
+    /**
+     * Migrates downloaded models from volatile `cacheDir/desert-ant-models` into persistent
+     * `noBackupFilesDir/desert-ant-models` once per install/upgrade without re-downloading.
+     */
+    fun ensureLegacyCacheModelsMigrated(context: Context) {
+        if (legacyCacheMigrationDone) return
+        ensureLegacyCacheModelsMigratedSynchronized(context)
+    }
+
+    @Synchronized
+    private fun ensureLegacyCacheModelsMigratedSynchronized(context: Context) {
+        if (legacyCacheMigrationDone) return
+        val appContext = context.applicationContext
+        if (!isUserStorageUnlocked(appContext)) return
+        val legacyBaseDir = File(appContext.cacheDir, "desert-ant-models")
+        if (!legacyBaseDir.isDirectory) {
+            legacyCacheMigrationDone = true
+            return
+        }
+        val persistentBaseDir = File(appContext.noBackupFilesDir, "desert-ant-models")
+        val movedCount = try {
+            migrateModelsDirectory(legacyBaseDir, persistentBaseDir)
+        } catch (_: Throwable) {
+            0
+        }
+        if (!legacyBaseDir.exists() || legacyBaseDir.listFiles().isNullOrEmpty()) {
+            legacyCacheMigrationDone = true
+        }
+        if (movedCount > 0) {
+            directoryCompleteCache.clear()
+            notifyStorageChanged()
+        }
+    }
+
+    internal fun migrateModelsDirectory(legacyBaseDir: File, persistentBaseDir: File): Int {
+        if (!legacyBaseDir.isDirectory) return 0
+        persistentBaseDir.mkdirs()
+        var movedCount = 0
+        val children = legacyBaseDir.listFiles().orEmpty()
+        for (child in children) {
+            if (child.name in REMOVED_LEGACY_MODEL_IDS) {
+                runCatching { child.deleteRecursively() }
+                continue
+            }
+            val dstChild = File(persistentBaseDir, child.name)
+            if (!dstChild.exists() && child.renameTo(dstChild)) {
+                movedCount++
+                continue
+            }
+            movedCount += migrateTreeMerge(child, dstChild)
+        }
+        if (legacyBaseDir.listFiles().isNullOrEmpty()) {
+            runCatching { legacyBaseDir.delete() }
+        }
+        return movedCount
+    }
+
+    private fun migrateTreeMerge(src: File, dst: File): Int {
+        if (!src.exists()) return 0
+        if (src.isDirectory) {
+            dst.mkdirs()
+            var count = 0
+            for (child in src.listFiles().orEmpty()) {
+                count += migrateTreeMerge(child, File(dst, child.name))
+            }
+            if (src.listFiles().isNullOrEmpty()) {
+                runCatching { src.delete() }
+            }
+            return count
+        }
+        if (src.name == VERIFIED_STAMP_FILE) {
+            mergeVerifiedStampFiles(src, dst)
+            runCatching {
+                src.setWritable(true)
+                src.delete()
+            }
+            return 1
+        }
+        if (src.name.endsWith(".part")) {
+            val siblingName = src.name.removeSuffix(".part")
+            val dstSibling = File(dst.parentFile, siblingName)
+            if (dstSibling.isFile && dstSibling.length() > 0L) {
+                runCatching {
+                    src.setWritable(true)
+                    src.delete()
+                }
+                return 0
+            }
+        }
+        dst.parentFile?.mkdirs()
+        return when {
+            !dst.exists() -> if (moveOrCopyPreservingMtime(src, dst)) 1 else 0
+            dst.isFile && dst.length() == 0L && src.length() > 0L ->
+                if (moveOrCopyPreservingMtime(src, dst, replaceExisting = true)) 1 else 0
+            else -> {
+                runCatching {
+                    src.setWritable(true)
+                    src.delete()
+                }
+                0
+            }
+        }
+    }
+
+    private fun moveOrCopyPreservingMtime(
+        src: File,
+        dst: File,
+        replaceExisting: Boolean = false
+    ): Boolean {
+        val srcLastMod = src.lastModified()
+        if (replaceExisting && dst.exists()) {
+            runCatching {
+                dst.setWritable(true)
+                dst.delete()
+            }
+        }
+        if (runCatching { src.renameTo(dst) }.getOrDefault(false)) {
+            return true
+        }
+        val tmp = File(dst.parentFile, "${dst.name}.migrating.tmp")
+        return try {
+            src.copyTo(tmp, overwrite = true)
+            if (srcLastMod > 0L) {
+                runCatching { tmp.setLastModified(srcLastMod) }
+            }
+            if (dst.exists()) {
+                runCatching {
+                    dst.setWritable(true)
+                    dst.delete()
+                }
+            }
+            if (!tmp.renameTo(dst)) {
+                tmp.copyTo(dst, overwrite = true)
+                if (srcLastMod > 0L) {
+                    runCatching { dst.setLastModified(srcLastMod) }
+                }
+                runCatching { tmp.delete() }
+            }
+            runCatching {
+                src.setWritable(true)
+                src.delete()
+            }
+            dst.isFile
+        } catch (_: Throwable) {
+            runCatching { tmp.delete() }
+            false
+        }
+    }
+
+    private fun mergeVerifiedStampFiles(srcStamp: File, dstStamp: File) {
+        val mergedByRelPath = LinkedHashMap<String, String>()
+        runCatching {
+            if (srcStamp.isFile) {
+                srcStamp.readLines().forEach { line ->
+                    val trimmed = line.trim()
+                    if (trimmed.isNotEmpty()) {
+                        val rel = trimmed.substringBefore('\t')
+                        if (rel.isNotEmpty()) mergedByRelPath[rel] = trimmed
+                    }
+                }
+            }
+            if (dstStamp.isFile) {
+                dstStamp.readLines().forEach { line ->
+                    val trimmed = line.trim()
+                    if (trimmed.isNotEmpty()) {
+                        val rel = trimmed.substringBefore('\t')
+                        if (rel.isNotEmpty()) mergedByRelPath[rel] = trimmed
+                    }
+                }
+            }
+            if (mergedByRelPath.isNotEmpty()) {
+                dstStamp.parentFile?.mkdirs()
+                dstStamp.writeText(mergedByRelPath.values.joinToString("\n") + "\n")
+            }
+        }
     }
 
     fun modelRevisionDir(context: Context, model: DesertAntModel): File {
@@ -3292,11 +3485,14 @@ object DesertAntModelStorage {
      */
     fun cleanupLegacyRemovedModels(context: Context) {
         if (legacyModelsCleanedUp) return
-        legacyModelsCleanedUp = true
         val appContext = context.applicationContext
+        if (!isUserStorageUnlocked(appContext)) return
+        ensureLegacyCacheModelsMigrated(appContext)
+        legacyModelsCleanedUp = true
         val cacheDir = appContext.cacheDir
         val noBackupDir = appContext.noBackupFilesDir
-        var removed = cleanupLegacyRemovedModelsInDirectory(File(cacheDir, "desert-ant-models"))
+        var removed = cleanupLegacyRemovedModelsInDirectory(File(noBackupDir, "desert-ant-models"))
+        removed += cleanupLegacyRemovedModelsInDirectory(File(cacheDir, "desert-ant-models"))
         removed += cleanupLegacyRemovedModelsInDirectory(File(cacheDir, "litert_llm_cache"))
         removed += cleanupLegacyRemovedModelsInDirectory(File(noBackupDir, "litert_llm_cache"))
         removed += cleanupOrphanedGemma4AotFilesInDir(
@@ -3331,18 +3527,20 @@ object DesertAntModelStorage {
     /**
      * If this APK is the Offline-Bundled build containing pre-packaged model files under
      * `assets/desert-ant-models/`, extracts any missing model files and `.dal-meta/manifest`
-     * into `context.cacheDir/desert-ant-models/<id>/<revision>` automatically.
+     * into `context.noBackupFilesDir/desert-ant-models/<id>/<revision>` automatically.
      */
     fun ensureBundledModelsExtracted(context: Context) {
-        if (bundledExtractionChecked && legacyModelsCleanedUp) return
+        if (bundledExtractionChecked && legacyModelsCleanedUp && legacyCacheMigrationDone) return
         ensureBundledModelsExtractedSynchronized(context)
     }
 
     @Synchronized
     private fun ensureBundledModelsExtractedSynchronized(context: Context) {
-        cleanupLegacyRemovedModels(context)
-        if (bundledExtractionChecked) return
         val appContext = context.applicationContext
+        if (!isUserStorageUnlocked(appContext)) return
+        ensureLegacyCacheModelsMigrated(appContext)
+        cleanupLegacyRemovedModels(appContext)
+        if (bundledExtractionChecked) return
         val assetManager = appContext.assets
         try {
             val bundledModels = assetManager.list("desert-ant-models") ?: emptyArray()
@@ -3406,6 +3604,45 @@ object DesertAntModelStorage {
         directoryCompleteCache.keys.removeAll { it == prefix || it.startsWith("$prefix|") }
     }
 
+    internal fun cleanupOrphanedVerifiedPartFilesInDir(
+        targetDir: File,
+        artifacts: List<ModelFileArtifact>
+    ): Int {
+        val stampFile = File(targetDir, VERIFIED_STAMP_FILE)
+        if (!stampFile.isFile) return 0
+        val stampLines = runCatching {
+            stampFile.readLines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        }.getOrNull() ?: return 0
+        var removedCount = 0
+        for (artifact in artifacts) {
+            val finalFile = File(targetDir, artifact.relativePath)
+            val partFile = File(targetDir, "${artifact.relativePath}.part")
+            if (partFile.isFile &&
+                finalFile.isFile &&
+                finalFile.length() == artifact.sizeBytes &&
+                artifactStampLine(finalFile, artifact) in stampLines
+            ) {
+                val deleted = runCatching {
+                    partFile.setWritable(true)
+                    partFile.delete()
+                }.getOrDefault(false)
+                if (deleted) {
+                    removedCount++
+                }
+            }
+        }
+        if (removedCount > 0) {
+            invalidateDirectoryCache(targetDir)
+        }
+        return removedCount
+    }
+
+    private fun maybeHealOrphanedPartFiles(targetDir: File, artifacts: List<ModelFileArtifact>) {
+        val dl = ModelDownloadManager.sessionState.value
+        if (dl.isRunning || dl.isPaused) return
+        cleanupOrphanedVerifiedPartFilesInDir(targetDir, artifacts)
+    }
+
     /**
      * Checks whether a specific Nemotron chunk size variant (sharing decoder, joiner, and tokens
      * in the same revision directory) is completely present on disk.
@@ -3416,7 +3653,9 @@ object DesertAntModelStorage {
         return try {
             val revision = modelRevision(DesertAntModel.NEMOTRON_3_5_INT8)
             val targetDir = File(modelCacheRoot(appContext, DesertAntModel.NEMOTRON_3_5_INT8), revision)
-            isModelDirectoryComplete(targetDir, ModelDownloadManager.artifactsForNemotron(chunkSize))
+            val artifacts = ModelDownloadManager.artifactsForNemotron(chunkSize)
+            maybeHealOrphanedPartFiles(targetDir, artifacts)
+            isModelDirectoryComplete(targetDir, artifacts)
         } catch (_: Throwable) {
             false
         }
@@ -3467,6 +3706,7 @@ object DesertAntModelStorage {
             val revision = modelRevision(model)
             val artifacts = diskVerificationArtifacts(model) ?: return false
             val targetDir = File(modelCacheRoot(appContext, model), revision)
+            maybeHealOrphanedPartFiles(targetDir, artifacts)
             isModelDirectoryComplete(targetDir, artifacts)
         } catch (_: Throwable) {
             false
@@ -3690,10 +3930,9 @@ object DesertAntModelStorage {
         return try {
             val revision = modelRevision(DesertAntModel.PARAKEET_ULTRA)
             val targetDir = File(modelCacheRoot(appContext, DesertAntModel.PARAKEET_ULTRA), revision)
-            isModelDirectoryComplete(
-                targetDir,
-                ModelDownloadManager.artifactsForParakeetUltra(variant, aotSoc)
-            )
+            val artifacts = ModelDownloadManager.artifactsForParakeetUltra(variant, aotSoc)
+            maybeHealOrphanedPartFiles(targetDir, artifacts)
+            isModelDirectoryComplete(targetDir, artifacts)
         } catch (_: Throwable) {
             false
         }
@@ -3733,8 +3972,109 @@ object DesertAntModelStorage {
         }
     }
 
+    fun isAnyVariantDownloaded(context: Context, model: DesertAntModel): Boolean {
+        return when (model) {
+            DesertAntModel.NEMOTRON_3_5_INT8 -> downloadedNemotronChunks(context).isNotEmpty()
+            DesertAntModel.PARAKEET_ULTRA -> downloadedParakeetVariants(context).isNotEmpty()
+            DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> downloadedCohereVariants(context).isNotEmpty()
+            DesertAntModel.PARAKEET_V3 -> downloadedParakeetV3Variants(context).isNotEmpty()
+            DesertAntModel.FLUID_SPEECH_PRO -> downloadedFluidSpeechProVariants(context).isNotEmpty()
+            DesertAntModel.WHISPER_LARGE_V3_TURBO,
+            DesertAntModel.WHISPER_LARGE_V3,
+            DesertAntModel.WHISPER_MEDIUM,
+            DesertAntModel.WHISPER_SMALL -> {
+                val wf = WhisperModelFamily.fromDesertAntModel(model)!!
+                downloadedWhisperVariants(context, wf).isNotEmpty()
+            }
+            else -> isModelDownloaded(context, model)
+        }
+    }
+
+    fun isModelDownloadedForSettings(
+        context: Context,
+        model: DesertAntModel,
+        settings: ModelSettings
+    ): Boolean {
+        return when (model) {
+            DesertAntModel.NEMOTRON_3_5_INT8 ->
+                isNemotronChunkDownloaded(context, settings.nemotronChunkSize)
+            DesertAntModel.PARAKEET_ULTRA ->
+                isParakeetVariantDownloaded(context, settings.parakeetUltraVariant)
+            DesertAntModel.COHERE_TRANSCRIBE_2_NANO ->
+                isCohereVariantDownloaded(context, settings.cohereTranscribeVariant)
+            DesertAntModel.PARAKEET_V3 ->
+                isParakeetV3VariantDownloaded(context, settings.parakeetV3Variant)
+            DesertAntModel.FLUID_SPEECH_PRO ->
+                isFluidSpeechProVariantDownloaded(context, settings.fluidSpeechProVariant)
+            DesertAntModel.WHISPER_LARGE_V3_TURBO,
+            DesertAntModel.WHISPER_LARGE_V3,
+            DesertAntModel.WHISPER_MEDIUM,
+            DesertAntModel.WHISPER_SMALL -> {
+                val wf = WhisperModelFamily.fromDesertAntModel(model)!!
+                isWhisperVariantDownloaded(context, wf, settings.activeWhisperVariant(wf))
+            }
+            else -> isModelDownloaded(context, model)
+        }
+    }
+
+    internal fun <T> selectFallbackVariant(current: T, downloaded: Collection<T>): T {
+        if (current in downloaded) return current
+        return downloaded.firstOrNull() ?: current
+    }
+
+    /**
+     * When the configured variant for a multi-variant STT [engine] is not downloaded on disk
+     * (e.g. stale preference or mismatched default), returns [settings] pointing to an already-
+     * downloaded variant for that same engine instead of demanding a re-download.
+     */
+    fun resolveDownloadedVariantForEngine(
+        context: Context,
+        settings: ModelSettings,
+        engine: SttEngine = settings.activeSttEngine
+    ): ModelSettings {
+        return when (engine) {
+            SttEngine.NEMOTRON_3_5_LIVE -> {
+                if (isNemotronChunkDownloaded(context, settings.nemotronChunkSize)) return settings
+                val next = selectFallbackVariant(settings.nemotronChunkSize, downloadedNemotronChunks(context))
+                if (next != settings.nemotronChunkSize) settings.copy(nemotronChunkSize = next) else settings
+            }
+            SttEngine.PARAKEET_ULTRA -> {
+                if (isParakeetVariantDownloaded(context, settings.parakeetUltraVariant)) return settings
+                val next = selectFallbackVariant(settings.parakeetUltraVariant, downloadedParakeetVariants(context))
+                if (next != settings.parakeetUltraVariant) settings.copy(parakeetUltraVariant = next) else settings
+            }
+            SttEngine.COHERE_TRANSCRIBE_2_NANO -> {
+                if (isCohereVariantDownloaded(context, settings.cohereTranscribeVariant)) return settings
+                val next = selectFallbackVariant(settings.cohereTranscribeVariant, downloadedCohereVariants(context))
+                if (next != settings.cohereTranscribeVariant) settings.copy(cohereTranscribeVariant = next) else settings
+            }
+            SttEngine.PARAKEET_V3 -> {
+                if (isParakeetV3VariantDownloaded(context, settings.parakeetV3Variant)) return settings
+                val next = selectFallbackVariant(settings.parakeetV3Variant, downloadedParakeetV3Variants(context))
+                if (next != settings.parakeetV3Variant) settings.copy(parakeetV3Variant = next) else settings
+            }
+            SttEngine.FLUID_SPEECH_PRO -> {
+                if (isFluidSpeechProVariantDownloaded(context, settings.fluidSpeechProVariant)) return settings
+                val next = selectFallbackVariant(settings.fluidSpeechProVariant, downloadedFluidSpeechProVariants(context))
+                if (next != settings.fluidSpeechProVariant) settings.copy(fluidSpeechProVariant = next) else settings
+            }
+            SttEngine.WHISPER_LARGE_V3_TURBO,
+            SttEngine.WHISPER_LARGE_V3,
+            SttEngine.WHISPER_MEDIUM,
+            SttEngine.WHISPER_SMALL -> {
+                val wf = engine.whisperFamily!!
+                val current = settings.activeWhisperVariant(wf)
+                if (isWhisperVariantDownloaded(context, wf, current)) return settings
+                val next = selectFallbackVariant(current, downloadedWhisperVariants(context, wf))
+                if (next != current) settings.withWhisperVariant(wf, next) else settings
+            }
+            SttEngine.VOZ_EAR,
+            SttEngine.PARAKEET_REDUX -> settings
+        }
+    }
+
     fun countDownloadedModels(context: Context): Int {
-        return DesertAntModel.entries.count { isModelDownloaded(context, it) }
+        return DesertAntModel.entries.count { isAnyVariantDownloaded(context, it) }
     }
 
     /**
@@ -3758,6 +4098,8 @@ object DesertAntModelStorage {
         val aotRoot = File(appCtx.noBackupFilesDir, "openflow_aot_compiled")
         val npuCacheRoot = File(appCtx.cacheDir, "litert_npu_cache")
         val result = ArrayList<File>()
+        // Include any leftover legacy volatile cacheDir directory so bytes & deletion cover it.
+        result.add(File(appCtx.cacheDir, "desert-ant-models/${model.id}"))
         if (model.isLlmModel) {
             val llmChoice = LlmModelChoice.fromDesertAntModel(model)
             if (llmChoice != null) {
@@ -4154,10 +4496,9 @@ object DesertAntModelStorage {
         return try {
             val revision = modelRevision(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
             val targetDir = File(modelCacheRoot(appContext, DesertAntModel.COHERE_TRANSCRIBE_2_NANO), revision)
-            isModelDirectoryComplete(
-                targetDir,
-                ModelDownloadManager.artifactsForCohereTranscribe(variant)
-            )
+            val artifacts = ModelDownloadManager.artifactsForCohereTranscribe(variant)
+            maybeHealOrphanedPartFiles(targetDir, artifacts)
+            isModelDirectoryComplete(targetDir, artifacts)
         } catch (_: Throwable) {
             false
         }
@@ -4440,6 +4781,7 @@ object DesertAntModelStorage {
             if (requireVerified) {
                 areAllArtifactsVerified(targetDir, artifacts)
             } else {
+                maybeHealOrphanedPartFiles(targetDir, artifacts)
                 isModelDirectoryComplete(targetDir, artifacts)
             }
         } catch (_: Throwable) {

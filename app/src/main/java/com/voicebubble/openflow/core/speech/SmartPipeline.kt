@@ -36,6 +36,7 @@ import com.voicebubble.openflow.settings.HardwareAccelerator
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmProviderMode
 import com.voicebubble.openflow.settings.LlmRuntimeBackend
+import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.NemotronChunkSize
 import com.voicebubble.openflow.settings.CleanupTaggerStyle
@@ -617,6 +618,7 @@ class SmartPipeline(
                 lowMemoryPressure = false
             )
             val npuSummary = NpuHardwareManager.detectHardwareProfile().summaryLabel
+            DesertAntModelStorage.ensureLegacyCacheModelsMigrated(appContext)
             DesertAntModelStorage.cleanupLegacyRemovedModels(appContext)
             activeAcceleratorDescription = configuredLabel
             _pipelineStatus.value = _pipelineStatus.value.copy(
@@ -6749,7 +6751,22 @@ class SmartPipeline(
         }
     }
 
-    private fun isActiveSttDownloadedLocked(snap: ModelSettings): Boolean {
+    private fun recoverActiveSttVariantIfNeeded(snap: ModelSettings): ModelSettings {
+        val engine = snap.activeSttEngine
+        val dl = ModelDownloadManager.sessionState.value
+        if ((dl.isRunning || dl.isPaused) && dl.activeModel == engine.desertAntModel) {
+            return snap
+        }
+        val recovered = DesertAntModelStorage.resolveDownloadedVariantForEngine(appContext, snap, engine)
+        if (recovered != snap) {
+            settings = recovered
+            ModelSettings.save(appContext, recovered)
+            return recovered
+        }
+        return snap
+    }
+
+    private fun isActiveSttDownloadedRaw(snap: ModelSettings): Boolean {
         return when (val engine = snap.activeSttEngine) {
             SttEngine.NEMOTRON_3_5_LIVE ->
                 DesertAntModelStorage.isNemotronChunkDownloaded(appContext, snap.nemotronChunkSize)
@@ -6775,19 +6792,30 @@ class SmartPipeline(
         }
     }
 
+    private fun isActiveSttDownloadedLocked(snap: ModelSettings): Boolean {
+        if (isActiveSttDownloadedRaw(snap)) return true
+        val recovered = recoverActiveSttVariantIfNeeded(snap)
+        return recovered != snap && isActiveSttDownloadedRaw(recovered)
+    }
+
     private suspend fun ensureActiveSttLocked(activeSettings: ModelSettings, warmUp: Boolean = false): Boolean {
-        return when (activeSettings.activeSttEngine) {
-            SttEngine.NEMOTRON_3_5_LIVE -> runCatching { ensureNemotronLocked(activeSettings); true }.getOrDefault(false)
-            SttEngine.PARAKEET_ULTRA -> ensureParakeetUltraLocked(activeSettings)
-            SttEngine.COHERE_TRANSCRIBE_2_NANO -> ensureCohereTranscribeLocked(activeSettings)
-            SttEngine.PARAKEET_REDUX -> ensureParakeetReduxLocked(activeSettings)
-            SttEngine.PARAKEET_V3 -> ensureParakeetV3Locked(activeSettings)
-            SttEngine.FLUID_SPEECH_PRO -> ensureFluidSpeechLocked(activeSettings)
+        val effectiveSettings = if (!isActiveSttDownloadedRaw(activeSettings)) {
+            recoverActiveSttVariantIfNeeded(activeSettings)
+        } else {
+            activeSettings
+        }
+        return when (effectiveSettings.activeSttEngine) {
+            SttEngine.NEMOTRON_3_5_LIVE -> runCatching { ensureNemotronLocked(effectiveSettings); true }.getOrDefault(false)
+            SttEngine.PARAKEET_ULTRA -> ensureParakeetUltraLocked(effectiveSettings)
+            SttEngine.COHERE_TRANSCRIBE_2_NANO -> ensureCohereTranscribeLocked(effectiveSettings)
+            SttEngine.PARAKEET_REDUX -> ensureParakeetReduxLocked(effectiveSettings)
+            SttEngine.PARAKEET_V3 -> ensureParakeetV3Locked(effectiveSettings)
+            SttEngine.FLUID_SPEECH_PRO -> ensureFluidSpeechLocked(effectiveSettings)
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
             SttEngine.WHISPER_MEDIUM,
-            SttEngine.WHISPER_SMALL -> ensureWhisperLocked(activeSettings)
-            SttEngine.VOZ_EAR -> ensureVozLocked(activeSettings, warmUp = warmUp)
+            SttEngine.WHISPER_SMALL -> ensureWhisperLocked(effectiveSettings)
+            SttEngine.VOZ_EAR -> ensureVozLocked(effectiveSettings, warmUp = warmUp)
         }
     }
 

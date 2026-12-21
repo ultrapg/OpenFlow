@@ -2162,6 +2162,12 @@ object ModelDownloadManager {
                 if (DesertAntModelStorage.isArtifactAlreadyVerified(targetDir, artifact) ||
                     verifySha256Incremental(finalFile, artifact.sha256)
                 ) {
+                    if (partFile.exists()) {
+                        runCatching {
+                            partFile.setWritable(true)
+                            partFile.delete()
+                        }
+                    }
                     DesertAntModelStorage.markArtifactVerified(targetDir, artifact)
                     completedArtifactBytes += artifact.sizeBytes
                     onProgress((completedArtifactBytes.toFloat() / mTotalBytes.toFloat()).coerceIn(0f, 0.99f))
@@ -2189,7 +2195,13 @@ object ModelDownloadManager {
             if (finalFile.exists()) finalFile.delete()
             if (!partFile.renameTo(finalFile)) {
                 partFile.copyTo(finalFile, overwrite = true)
-                partFile.delete()
+                runCatching {
+                    partFile.setWritable(true)
+                    partFile.delete()
+                }
+                if (partFile.exists()) {
+                    throw IOException("Failed to clean up temporary download file: ${partFile.name}")
+                }
             }
             DesertAntModelStorage.markArtifactVerified(targetDir, artifact)
             completedArtifactBytes += artifact.sizeBytes
@@ -2243,6 +2255,12 @@ object ModelDownloadManager {
             // Fast path: if finalFile already exists with matching size and verified stamp, skip in 0ms
             if (finalFile.exists() && finalFile.length() == artifact.sizeBytes) {
                 if (DesertAntModelStorage.isArtifactAlreadyVerified(targetDir, artifact)) {
+                    if (partFile.exists()) {
+                        runCatching {
+                            partFile.setWritable(true)
+                            partFile.delete()
+                        }
+                    }
                     completedBytesInModel += artifact.sizeBytes
                     continue
                 }
@@ -2260,6 +2278,12 @@ object ModelDownloadManager {
                     }
                 )
                 if (isValid) {
+                    if (partFile.exists()) {
+                        runCatching {
+                            partFile.setWritable(true)
+                            partFile.delete()
+                        }
+                    }
                     DesertAntModelStorage.markArtifactVerified(targetDir, artifact)
                     completedBytesInModel += artifact.sizeBytes
                     continue
@@ -2326,7 +2350,13 @@ object ModelDownloadManager {
             }
             if (!partFile.renameTo(finalFile)) {
                 partFile.copyTo(finalFile, overwrite = true)
-                partFile.delete()
+                runCatching {
+                    partFile.setWritable(true)
+                    partFile.delete()
+                }
+                if (partFile.exists()) {
+                    throw IOException("Failed to clean up temporary download file: ${partFile.name}")
+                }
             }
             DesertAntModelStorage.markArtifactVerified(targetDir, artifact)
             completedBytesInModel += artifact.sizeBytes

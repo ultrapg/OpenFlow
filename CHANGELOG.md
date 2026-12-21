@@ -2,6 +2,23 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.55.0] - 2026-12-21
+
+### Fixed
+- **Persistent Model Storage & Zero-Redownload Migration (`ModelSettings`, `SmartPipeline`):**
+  - Moved downloaded models from volatile `cacheDir/desert-ant-models` (which Android's storage manager / OEM cleaners can purge or invalidate) to persistent `noBackupFilesDir/desert-ant-models`.
+  - Added automatic, instant one-time migration (`ensureLegacyCacheModelsMigrated` / `migrateModelsDirectory`) preserving file timestamps, `.dal-meta/manifest`, and `.openflow_verified` stamps (plus safe tree merge, stamp merging, legacy removed-model cleanup, and dropping stale `.part` files when complete destination files exist) so existing models work immediately with zero re-download.
+  - Updated `extraCacheDirsForModel(...)` to include leftover legacy `cacheDir/desert-ant-models/<id>` directories for accurate storage reporting and deletion.
+- **Stale `.part` Self-Healing & Verifier Cleanup (`ModelSettings`, `ModelDownloadManager`):**
+  - Added `cleanupOrphanedVerifiedPartFilesInDir(...)` invoked when downloads are idle to automatically delete leftover `.part` files sitting alongside already-verified complete model files, eliminating false `"Not downloaded"` states after crashes or interrupted re-checks.
+  - Updated `downloadSingleModelDirect` and `downloadSingleModelResumable` to remove stale `.part` files whenever an existing final file is verified valid and to verify `.part` deletion after copy fallback.
+- **Direct Boot Unlock Safety (`AndroidManifest.xml`, `OpenFlowApp`, `BootAndRestartReceiver`, `FloatingBubbleService`):**
+  - Added `DesertAntModelStorage.isUserStorageUnlocked(context)` guards around storage migration, bundled extraction, legacy cleanup, `DebugLogManager.init(...)`, and `BootAndRestartReceiver` startup, plus `ACTION_USER_UNLOCKED` receiver registration so boot before PIN unlock never prematurely flips flags or accesses credential-encrypted storage.
+  - Triggered `smartPipeline.refreshStatusSnapshotAsync()` on screen wake/unlock.
+- **Multi-Variant Downloaded Model Detection & Automatic Variant Recovery (`ModelSettings`, `FloatingBubbleService`, `SmartPipeline`, `SpeechRecognitionSettingsSection`):**
+  - Added `isAnyVariantDownloaded`, `isModelDownloadedForSettings`, and `resolveDownloadedVariantForEngine` so multi-variant engines (`Nemotron 3.5 Live`, `Parakeet Ultra`, `Cohere Transcribe 2 Nano`, `Parakeet V3`, `Fluid Speech Pro`, `Whisper`) display accurate downloaded checkmarks and Storage badges whenever any variant is complete on disk.
+  - Automatically switches to an already-downloaded variant of the active engine when a stored variant preference is stale/missing (unless a download for that engine is currently running or paused), preventing unnecessary re-download prompts during dictation or engine switching.
+
 ## [2.54.0] - 2026-12-20
 
 ### Removed

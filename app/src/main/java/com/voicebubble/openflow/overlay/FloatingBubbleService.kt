@@ -74,6 +74,7 @@ import com.voicebubble.openflow.core.speech.StreamingDictationSession
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
 import com.voicebubble.openflow.settings.DictationChunkSettings
+import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.SttEngine
 import com.voicebubble.openflow.ui.theme.OpenFlowTheme
@@ -625,6 +626,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         TextInjectionAccessibilityService.isScreenInteractive.value = true
         if (::smartPipeline.isInitialized) {
             smartPipeline.onScreenInteractiveChanged(true)
+            smartPipeline.refreshStatusSnapshotAsync()
         }
         ensureOverlayAttached()
         TextInjectionAccessibilityService.getSharedInstance()?.refreshNow(force = true)
@@ -832,7 +834,21 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         initPipelineJob = serviceScope.launch(Dispatchers.IO) {
             previousJob?.cancelAndJoin()
             try {
-                val activeSettings = ModelSettings.load(this@FloatingBubbleService)
+                var activeSettings = ModelSettings.load(this@FloatingBubbleService)
+                val dl = ModelDownloadManager.sessionState.value
+                val isActiveDownloading = (dl.isRunning || dl.isPaused) &&
+                    dl.activeModel == activeSettings.activeSttEngine.desertAntModel
+                if (!isActiveDownloading) {
+                    val recovered = DesertAntModelStorage.resolveDownloadedVariantForEngine(
+                        this@FloatingBubbleService,
+                        activeSettings
+                    )
+                    if (recovered != activeSettings) {
+                        ModelSettings.save(this@FloatingBubbleService, recovered)
+                        smartPipeline.reloadSettingsAsync(recovered)
+                        activeSettings = recovered
+                    }
+                }
                 showLiveTranscriptInBubbleFlow.value =
                     activeSettings.nemotronLiveModeEnabled && activeSettings.nemotronLivePreviewInBubble
                 val (downloaded, promptMsg) = checkActiveSttDownloaded(activeSettings)
@@ -1128,11 +1144,32 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                     null
                                 }
                                 serviceScope.launch {
-                                    val isDownloaded = withContext(Dispatchers.IO) {
+                                    val (isDownloaded, promptLabel) = withContext(Dispatchers.IO) {
+                                        val dl = ModelDownloadManager.sessionState.value
+                                        val isDownloadingNemotron = (dl.isRunning || dl.isPaused) &&
+                                            dl.activeModel == DesertAntModel.NEMOTRON_3_5_INT8
+                                        var effectiveSettings = activeModelSettings
+                                        if (!DesertAntModelStorage.isNemotronChunkDownloaded(
+                                                this@FloatingBubbleService,
+                                                effectiveSettings.nemotronChunkSize
+                                            ) && !isDownloadingNemotron
+                                        ) {
+                                            val recovered = DesertAntModelStorage.resolveDownloadedVariantForEngine(
+                                                this@FloatingBubbleService,
+                                                effectiveSettings,
+                                                SttEngine.NEMOTRON_3_5_LIVE
+                                            )
+                                            if (recovered != effectiveSettings) {
+                                                ModelSettings.save(this@FloatingBubbleService, recovered)
+                                                smartPipeline.reloadSettingsAsync(recovered)
+                                                effectiveSettings = recovered
+                                                recordingCycleSettings = recovered
+                                            }
+                                        }
                                         DesertAntModelStorage.isNemotronChunkDownloaded(
                                             this@FloatingBubbleService,
-                                            activeModelSettings.nemotronChunkSize
-                                        )
+                                            effectiveSettings.nemotronChunkSize
+                                        ) to effectiveSettings.nemotronChunkSize.shortLabel
                                     }
                                     if (!isDownloaded) {
                                         if (recordingCycleId.get() == cycleId) {
@@ -1153,7 +1190,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                         withContext(Dispatchers.Main) {
                                             android.widget.Toast.makeText(
                                                 this@FloatingBubbleService,
-                                                "Please download Nemotron 3.5 (${activeModelSettings.nemotronChunkSize.shortLabel}) in OpenFlow Settings first.",
+                                                "Please download Nemotron 3.5 ($promptLabel) in OpenFlow Settings first.",
                                                 android.widget.Toast.LENGTH_LONG
                                             ).show()
                                         }
@@ -1225,7 +1262,25 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                 serviceScope.launch {
                                     if (activeModelSettings.activeSttEngine != SttEngine.NEMOTRON_3_5_LIVE) {
                                         val (isDownloaded, promptMsg) = withContext(Dispatchers.IO) {
-                                            checkActiveSttDownloaded(activeModelSettings)
+                                            val dl = ModelDownloadManager.sessionState.value
+                                            val isDownloadingActive = (dl.isRunning || dl.isPaused) &&
+                                                dl.activeModel == activeModelSettings.activeSttEngine.desertAntModel
+                                            var effectiveSettings = activeModelSettings
+                                            var check = checkActiveSttDownloaded(effectiveSettings)
+                                            if (!check.first && !isDownloadingActive) {
+                                                val recovered = DesertAntModelStorage.resolveDownloadedVariantForEngine(
+                                                    this@FloatingBubbleService,
+                                                    effectiveSettings
+                                                )
+                                                if (recovered != effectiveSettings) {
+                                                    ModelSettings.save(this@FloatingBubbleService, recovered)
+                                                    smartPipeline.reloadSettingsAsync(recovered)
+                                                    effectiveSettings = recovered
+                                                    recordingCycleSettings = recovered
+                                                    check = checkActiveSttDownloaded(effectiveSettings)
+                                                }
+                                            }
+                                            check
                                         }
                                         if (!isDownloaded) {
                                             if (recordingCycleId.get() == cycleId) {

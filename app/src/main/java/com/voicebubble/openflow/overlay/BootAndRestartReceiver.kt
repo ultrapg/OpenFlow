@@ -24,6 +24,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
 import com.voicebubble.openflow.core.debug.DebugLogManager
+import com.voicebubble.openflow.settings.DesertAntModelStorage
 
 /**
  * Handles automatic startup of [FloatingBubbleService] on device boot, app package updates,
@@ -133,14 +134,21 @@ class BootAndRestartReceiver : BroadcastReceiver() {
         val action = intent?.action ?: return
         val reason = intent.getStringExtra(EXTRA_REASON) ?: action
 
+        val isUserUnlockedAction = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+            action == Intent.ACTION_USER_UNLOCKED
         val isSupportedAction = action == Intent.ACTION_BOOT_COMPLETED ||
             action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
+            isUserUnlockedAction ||
             action == Intent.ACTION_MY_PACKAGE_REPLACED ||
             action == "android.intent.action.QUICKBOOT_POWERON" ||
             action == "com.htc.intent.action.QUICKBOOT_POWERON" ||
             action == ACTION_RESTART_BUBBLE
 
         if (!isSupportedAction) return
+
+        if (!DesertAntModelStorage.isUserStorageUnlocked(context)) {
+            return
+        }
 
         DebugLogManager.logInfo("BootAndRestartReceiver", "onReceive action=$action reason=$reason")
         FloatingBubbleService.ensureRunningIfEnabled(context.applicationContext, reason = reason)
