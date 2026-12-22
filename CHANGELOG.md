@@ -2,6 +2,14 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.60.1] - 2026-12-22
+
+### Fixed
+- **Canary 1B v2 Same-Language Transcription (`ModelSettings`, `ModelDownloadManager`, `SmartPipeline`, `StreamingDictationSession`, `Canary1bV2Recognizer`, `FloatingBubbleService`, `SpeechRecognitionSettingsSection`):**
+  - Fixed Canary 1B v2 always outputting in the phone's device language when **Translate output** was set to **Off (Same language)** by adding **`canaryAutoLanguage`** (default ON), backed by OpenFlow's **`Ear` (`10 MB`)** language detector (or Remote `Ear` when configured), including early live pre-detection while speaking.
+  - Queued `Ear` (`10 MB`) automatically alongside fresh Canary downloads when Auto language is enabled, added an inline **`Download Ear for Auto language (~10 MB)`** button for existing Canary installs without `Ear`, added an **Auto language** toggle and clearer status/subtitle labels in Settings, and added a Toast reminder when dictating before `Ear` is downloaded.
+  - Added Developer Mode logging for `Ear` detections and Canary `src -> tgt` prompts.
+
 ## [2.60.0] - 2026-12-22
 
 ### Added
