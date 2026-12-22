@@ -18,6 +18,7 @@ package com.voicebubble.openflow
 
 import ai.desertant.voz.Transcription
 import ai.desertant.voz.Word
+import com.voicebubble.openflow.core.speech.SmartPipeline
 import com.voicebubble.openflow.core.speech.reconcileTranscript
 import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.supportedLanguages
@@ -4154,6 +4155,236 @@ class SmartPipelineTest {
                 rawMergedVoz = fullRaw,
                 candidateOutput = droppedStart,
                 preset = com.voicebubble.openflow.settings.GemmaPromptPreset.CLEAN_AND_POLISH
+            )
+        )
+    }
+
+    @Test
+    fun `buildChunkTranscriptionSegment ignores synthetic timestamps and preserves CONFIDENT_PAUSE periods`() {
+        val seg0 = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = Transcription(
+                text = "First sentence finished cleanly.",
+                words = listOf(
+                    Word("First", 0.0, 1.5),
+                    Word("sentence", 1.5, 3.0),
+                    Word("finished", 3.0, 4.5),
+                    Word("cleanly.", 4.5, 6.2)
+                ),
+                duration = 6.2
+            ),
+            chunkStartSample = 0L,
+            rawChunkSampleCount = (6.2 * 16_000).toInt(),
+            prependedLeadSamples = 0,
+            trustWordTimestamps = false
+        )
+        val seg1 = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = Transcription(
+                text = "Second sentence started after the pause.",
+                words = listOf(
+                    Word("Second", 0.0, 0.5),
+                    Word("sentence", 0.5, 1.0),
+                    Word("started", 1.0, 1.5),
+                    Word("after", 1.5, 2.0),
+                    Word("the", 2.0, 2.3),
+                    Word("pause.", 2.3, 2.8)
+                ),
+                duration = 2.8
+            ),
+            chunkStartSample = (6.0 * 16_000).toLong(),
+            rawChunkSampleCount = (2.8 * 16_000).toInt(),
+            prependedLeadSamples = 0,
+            nominalCutSampleBefore = (6.1 * 16_000).toLong(),
+            cutKindBefore = com.voicebubble.openflow.core.speech.CutKind.CONFIDENT_PAUSE,
+            trustWordTimestamps = false
+        )
+        assertFalse(seg0.hasReliableWordTimestamps)
+        assertFalse(seg1.hasReliableWordTimestamps)
+        val merged = com.voicebubble.openflow.core.speech.mergeTimestampedChunkSegmentsWithTelemetry(
+            segments = listOf(seg0, seg1),
+            language = "en"
+        )
+        assertEquals(1, merged.telemetry.pauseBoundaryJoins)
+        assertEquals(
+            "First sentence finished cleanly. Second sentence started after the pause.",
+            merged.text
+        )
+    }
+
+    @Test
+    fun `mergeTimestampedChunkSegments aligns valley overlaps without physical timestamps across 3 altered edge tokens`() {
+        val seg0 = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = Transcription(
+                text = "We shipped the streaming chunk alignment fix today alpha beta gamma.",
+                words = emptyList(),
+                duration = 12.0
+            ),
+            chunkStartSample = 0L,
+            rawChunkSampleCount = 12 * 16_000,
+            prependedLeadSamples = 0,
+            trustWordTimestamps = false
+        )
+        val seg1 = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = Transcription(
+                text = "one two three streaming chunk alignment fix across Android devices.",
+                words = emptyList(),
+                duration = 8.0
+            ),
+            chunkStartSample = (10.8 * 16_000).toLong(),
+            rawChunkSampleCount = 8 * 16_000,
+            prependedLeadSamples = 0,
+            nominalCutSampleBefore = (11.4 * 16_000).toLong(),
+            cutKindBefore = com.voicebubble.openflow.core.speech.CutKind.VALLEY_OVERLAP,
+            trustWordTimestamps = false
+        )
+        val merged = com.voicebubble.openflow.core.speech.mergeTimestampedChunkSegmentsWithTelemetry(
+            segments = listOf(seg0, seg1),
+            language = "en"
+        )
+        assertEquals(1, merged.telemetry.anchorAlignedJoins)
+        assertEquals(
+            "We shipped the streaming chunk alignment fix across Android devices.",
+            merged.text
+        )
+
+        val shortStopwordSeg0 = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = Transcription(
+                text = "Start of the dictation.",
+                words = emptyList(),
+                duration = 5.0
+            ),
+            chunkStartSample = 0L,
+            rawChunkSampleCount = 5 * 16_000,
+            prependedLeadSamples = 0,
+            trustWordTimestamps = false
+        )
+        val shortStopwordSeg1 = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = Transcription(
+                text = "End of the message.",
+                words = emptyList(),
+                duration = 5.0
+            ),
+            chunkStartSample = (3.8 * 16_000).toLong(),
+            rawChunkSampleCount = 5 * 16_000,
+            prependedLeadSamples = 0,
+            nominalCutSampleBefore = (4.4 * 16_000).toLong(),
+            cutKindBefore = com.voicebubble.openflow.core.speech.CutKind.VALLEY_OVERLAP,
+            trustWordTimestamps = false
+        )
+        val noFalseStopwordMerge = com.voicebubble.openflow.core.speech.mergeTimestampedChunkSegmentsWithTelemetry(
+            segments = listOf(shortStopwordSeg0, shortStopwordSeg1),
+            language = "en"
+        )
+        assertEquals(0, noFalseStopwordMerge.telemetry.anchorAlignedJoins)
+        assertTrue(noFalseStopwordMerge.text.contains("Start of the dictation."))
+        assertTrue(noFalseStopwordMerge.text.contains("End of the message."))
+    }
+
+    @Test
+    fun `planStreamingOverlapCommit allows CONFIDENT_PAUSE with unreliable timestamps and rejects VALLEY_OVERLAP`() {
+        val seg0 = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = Transcription(
+                text = "We completed the entire initial verification pass.",
+                words = emptyList(),
+                duration = 6.2
+            ),
+            chunkStartSample = 0L,
+            rawChunkSampleCount = (6.2 * 16_000).toInt(),
+            prependedLeadSamples = 0,
+            trustWordTimestamps = false
+        )
+        val seg1Pause = com.voicebubble.openflow.core.speech.buildChunkTranscriptionSegment(
+            transcription = Transcription(
+                text = "Now we are preparing the final release notes.",
+                words = emptyList(),
+                duration = 5.0
+            ),
+            chunkStartSample = (6.0 * 16_000).toLong(),
+            rawChunkSampleCount = (5.0 * 16_000).toInt(),
+            prependedLeadSamples = 0,
+            nominalCutSampleBefore = (6.1 * 16_000).toLong(),
+            cutKindBefore = com.voicebubble.openflow.core.speech.CutKind.CONFIDENT_PAUSE,
+            trustWordTimestamps = false
+        )
+        val plan = com.voicebubble.openflow.core.speech.planStreamingOverlapCommit(
+            uncleanedSegments = listOf(seg0, seg1Pause),
+            language = "en"
+        )
+        assertTrue(plan != null)
+        assertEquals(1, plan!!.commitRelativeEndExclusive)
+        assertEquals("We completed the entire initial verification pass.", plan.prefixTextToClean)
+
+        val seg1Valley = seg1Pause.copy(cutKindBefore = com.voicebubble.openflow.core.speech.CutKind.VALLEY_OVERLAP)
+        assertEquals(
+            null,
+            com.voicebubble.openflow.core.speech.planStreamingOverlapCommit(
+                uncleanedSegments = listOf(seg0, seg1Valley),
+                language = "en"
+            )
+        )
+    }
+
+    @Test
+    fun `StreamingDictationSession resolveEffectiveJoinPreset and live overlap gate match active local LLM`() {
+        val base = ModelSettings(
+            gemmaEnabled = true,
+            llmProvider = com.voicebubble.openflow.settings.LlmProviderMode.LOCAL,
+            gemmaPromptPreset = com.voicebubble.openflow.settings.GemmaPromptPreset.STRUCTURED_NOTES
+        )
+        assertEquals(
+            com.voicebubble.openflow.settings.GemmaPromptPreset.CLEAN_AND_POLISH,
+            com.voicebubble.openflow.core.speech.StreamingDictationSession.resolveEffectiveJoinPreset(
+                base.copy(selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_TAGGER_V3_1)
+            )
+        )
+        assertEquals(
+            com.voicebubble.openflow.settings.GemmaPromptPreset.CLEAN_AND_POLISH,
+            com.voicebubble.openflow.core.speech.StreamingDictationSession.resolveEffectiveJoinPreset(
+                base.copy(selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_1)
+            )
+        )
+        assertEquals(
+            com.voicebubble.openflow.settings.GemmaPromptPreset.CLEAN_AND_POLISH,
+            com.voicebubble.openflow.core.speech.StreamingDictationSession.resolveEffectiveJoinPreset(
+                base.copy(
+                    selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI,
+                    s1MiniStructure = com.voicebubble.openflow.settings.S1MiniStructure.PROSE
+                )
+            )
+        )
+        assertEquals(
+            com.voicebubble.openflow.settings.GemmaPromptPreset.STRUCTURED_NOTES,
+            com.voicebubble.openflow.core.speech.StreamingDictationSession.resolveEffectiveJoinPreset(
+                base.copy(
+                    selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI,
+                    s1MiniStructure = com.voicebubble.openflow.settings.S1MiniStructure.LISTS
+                )
+            )
+        )
+        assertEquals(
+            com.voicebubble.openflow.settings.GemmaPromptPreset.STRUCTURED_NOTES,
+            com.voicebubble.openflow.core.speech.StreamingDictationSession.resolveEffectiveJoinPreset(
+                base.copy(selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B)
+            )
+        )
+
+        assertFalse(
+            SmartPipeline.shouldUseLiveStreamingLlmOverlap(
+                base.copy(selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_TAGGER_V3_1)
+            )
+        )
+        assertTrue(
+            SmartPipeline.shouldUseLiveStreamingLlmOverlap(
+                base.copy(selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.S1_MINI)
+            )
+        )
+        assertTrue(
+            SmartPipeline.shouldUseLiveStreamingLlmOverlap(
+                base.copy(selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.CLEANUP_1)
+            )
+        )
+        assertTrue(
+            SmartPipeline.shouldUseLiveStreamingLlmOverlap(
+                base.copy(selectedLlmModel = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B)
             )
         )
     }

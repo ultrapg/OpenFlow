@@ -6,6 +6,8 @@ import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.settings.DictationChunkSettings
 import com.voicebubble.openflow.settings.GemmaPromptPreset
 import com.voicebubble.openflow.settings.LlmModelChoice
+import com.voicebubble.openflow.settings.ModelSettings
+import com.voicebubble.openflow.settings.S1MiniStructure
 import com.voicebubble.openflow.settings.SttEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -123,7 +125,9 @@ class StreamingDictationSession(
                             language = null
                         }
                         val retried = transcribeChunk(chunk, allowLanguageHint = false)
-                        if (retried != null && retried.normalizedText.isNotBlank()) {
+                        if (retried == null) {
+                            segment = null
+                        } else if (retried.normalizedText.isNotBlank()) {
                             segment = retried
                         }
                     }
@@ -209,17 +213,17 @@ class StreamingDictationSession(
                         CutKind.VALLEY_OVERLAP -> valleyOverlapCutCount.incrementAndGet()
                         CutKind.SILENCE_DISCARD -> {}
                     }
-                    DebugLogManager.logInfo(
-                        TAG,
-                        "Live chunk #${nextIndex.get()} cut (${extracted.cutKindAtEnd}, " +
-                            "${extracted.samples.size * 1000L / DictationChunkSettings.SAMPLE_RATE} ms, " +
-                            "range=${extracted.startSampleInSession}..${extracted.endSampleInSession}) -> sent to pipeline while recording"
-                    )
                     enqueue(
                         samples = extracted.samples,
                         startSampleInSession = extracted.startSampleInSession,
                         nominalCutSampleAfterPrev = extracted.nominalCutSampleAfterPrev,
                         cutKindAfterPrev = extracted.cutKindAfterPrev
+                    )
+                    DebugLogManager.logInfo(
+                        TAG,
+                        "Live chunk #${(nextIndex.get() - 1).coerceAtLeast(0)} cut (${extracted.cutKindAtEnd}, " +
+                            "${extracted.samples.size * 1000L / DictationChunkSettings.SAMPLE_RATE} ms, " +
+                            "range=${extracted.startSampleInSession}..${extracted.endSampleInSession}) -> sent to pipeline while recording"
                     )
                 }
             }
@@ -388,7 +392,7 @@ class StreamingDictationSession(
             }
         }
         queue.close()
-        pipeline.onRecordingStopped()
+        pipeline.onRecordingStopped(scheduleIdleEviction = false)
         val totalEnqueued = nextIndex.get()
         if (totalEnqueued > 1 && results.size < totalEnqueued) {
             emitStopPhaseChunkProgress(results.size.coerceAtMost(totalEnqueued - 1))
@@ -478,10 +482,9 @@ class StreamingDictationSession(
                     precedingCleanedTail = lastCleanedTail,
                     applyLeadingCursorContinuation = false
                 )
-                if (cleanedTail.isNotBlank()) {
-                    synchronized(preCleanedSegmentsLock) {
-                        preCleanedSegments.add(cleanedTail)
-                    }
+                val finalTail = cleanedTail.ifBlank { tailStitched }
+                synchronized(preCleanedSegmentsLock) {
+                    preCleanedSegments.add(finalTail)
                 }
             }
             val segmentsSnapshot = synchronized(preCleanedSegmentsLock) {
@@ -491,7 +494,7 @@ class StreamingDictationSession(
             }
             val joined = joinStreamingCleanedSegments(
                 segments = segmentsSnapshot,
-                preset = activeSettings.gemmaPromptPreset
+                preset = resolveEffectiveJoinPreset(activeSettings)
             )
             return reconcileWholeDictationWithRawVoz(
                 rawMergedVoz = fullRawMerged.text,
@@ -506,8 +509,7 @@ class StreamingDictationSession(
     /** Abandons the session (screen turned off, recording failed, service destroyed). */
     fun cancel() {
         stopRequested.set(true)
-        pipeline.onRecordingStopped()
-        preDetectJob?.cancel()
+        pipeline.onRecordingStopped(scheduleIdleEviction = true)
         preDetectJob = null
         pollerJob?.cancel()
         pollerJob = null
@@ -665,6 +667,23 @@ class StreamingDictationSession(
             }
             return true
         }
+
+        internal fun resolveEffectiveJoinPreset(settings: ModelSettings): GemmaPromptPreset =
+            if (settings.isLocalLlmEnabled) {
+                when (settings.selectedLlmModel) {
+                    LlmModelChoice.S1_MINI ->
+                        if (settings.s1MiniStructure == S1MiniStructure.LISTS) {
+                            GemmaPromptPreset.STRUCTURED_NOTES
+                        } else {
+                            GemmaPromptPreset.CLEAN_AND_POLISH
+                        }
+                    LlmModelChoice.CLEANUP_1,
+                    LlmModelChoice.CLEANUP_TAGGER_V3_1 -> GemmaPromptPreset.CLEAN_AND_POLISH
+                    LlmModelChoice.GEMMA_4_E2B -> settings.gemmaPromptPreset
+                }
+            } else {
+                settings.gemmaPromptPreset
+            }
 
         fun joinStreamingCleanedSegments(
             segments: List<String>,

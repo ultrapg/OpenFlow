@@ -102,7 +102,8 @@ fun buildChunkTranscriptionSegment(
     nominalCutSampleBefore: Long? = null,
     cutKindBefore: CutKind? = null,
     customVocabulary: List<String> = emptyList(),
-    sampleRateHz: Double = SmartPipeline.SAMPLE_RATE_HZ
+    sampleRateHz: Double = SmartPipeline.SAMPLE_RATE_HZ,
+    trustWordTimestamps: Boolean = true
 ): ChunkTranscriptionSegment {
     val chunkStartSec = chunkStartSample.toDouble() / sampleRateHz
     val chunkEndSec = (chunkStartSample + rawChunkSampleCount.coerceAtLeast(0).toLong()).toDouble() / sampleRateHz
@@ -126,13 +127,17 @@ fun buildChunkTranscriptionSegment(
     val preparedDurationSec = (rawChunkSampleCount.coerceAtLeast(0) + prependedLeadSamples.coerceAtLeast(0))
         .toDouble() / sampleRateHz
 
-    val (rawShifted, hasReliableTimestamps) = sanitizeRawWordTimestamps(
-        rawWords = transcription.words,
-        timeOriginSec = timeOriginSec,
-        minAllowedSec = minAllowedSec,
-        maxAllowedSec = maxAllowedSec,
-        preparedDurationSec = preparedDurationSec
-    )
+    val (rawShifted, hasReliableTimestamps) = if (trustWordTimestamps) {
+        sanitizeRawWordTimestamps(
+            rawWords = transcription.words,
+            timeOriginSec = timeOriginSec,
+            minAllowedSec = minAllowedSec,
+            maxAllowedSec = maxAllowedSec,
+            preparedDurationSec = preparedDurationSec
+        )
+    } else {
+        emptyList<GlobalTimedWord>() to false
+    }
 
     val alignedWords = alignNormalizedTokensToTimedWords(
         tokens = tokens,
@@ -441,16 +446,19 @@ fun mergeTimestampedChunkSegmentsWithTelemetry(
                     accWords = accWords,
                     nextWords = nextWords,
                     isGerman = isGerman,
-                    customVocabLower = customVocabLower
+                    customVocabLower = customVocabLower,
+                    hasReliableTimestamps = false
                 )
             }
         } else {
+            val bothReliable = prevReliableTimestamps && seg.hasReliableWordTimestamps
             pauseJoins++
             accWords = applyPauseSeamMerge(
                 accWords = accWords,
                 nextWords = nextWords,
                 isGerman = isGerman,
-                customVocabLower = customVocabLower
+                customVocabLower = customVocabLower,
+                hasReliableTimestamps = bothReliable
             )
         }
         prevChunkEndSec = max(prevChunkEndSec, seg.chunkEndSec)
@@ -583,7 +591,7 @@ private fun findBestOverlapAnchor(
 /**
  * Pure lexical overlap fallback across a `[VALLEY_OVERLAP]` seam when reliable timestamps are unavailable
  * (or shifted beyond the timestamp-gated tolerance). Matches consecutive multi-word boundary sequences in
- * the trailing `10` words of [accWords] against the leading `10` words of [nextWords], or a long
+ * the trailing `12` words of [accWords] against the leading `12` words of [nextWords], or a long
  * single-word core directly on the seam (`accWords.last()` vs `nextWords.first()`).
  */
 private fun findBoundaryLexicalOverlapAnchor(
@@ -591,8 +599,8 @@ private fun findBoundaryLexicalOverlapAnchor(
     nextWords: List<GlobalTimedWord>
 ): Pair<Int, Int>? {
     if (accWords.isEmpty() || nextWords.isEmpty()) return null
-    val accStart = max(0, accWords.size - 10)
-    val nextEnd = min(10, nextWords.size)
+    val accStart = max(0, accWords.size - 12)
+    val nextEnd = min(12, nextWords.size)
 
     var bestAnchor: Pair<Int, Int>? = null
     var bestLen = 0
@@ -602,23 +610,27 @@ private fun findBoundaryLexicalOverlapAnchor(
         val coreA = extractWordCore(accWords[i].text)
         if (coreA.isEmpty()) continue
         for (j in 0 until nextEnd) {
-            if (j > 2) break
             var len = 0
+            var maxMatchedCoreLen = 0
             while (i + len < accWords.size && j + len < nextEnd) {
                 val a = accWords[i + len].text
                 val b = nextWords[j + len].text
                 val onEdge = (i + len == accWords.lastIndex && j + len == 0)
                 if (!wordsMatchForOverlapAnchor(a, b, allowEdgeFuzzy = onEdge)) break
+                maxMatchedCoreLen = max(
+                    maxMatchedCoreLen,
+                    max(extractWordCore(a).length, extractWordCore(b).length)
+                )
                 len++
             }
             if (len == 0) continue
 
             val tailUnmatched = accWords.lastIndex - (i + len - 1)
             val seamGap = tailUnmatched + j
-            val qualifies = if (len >= 2) {
-                tailUnmatched <= 2
-            } else {
-                i == accWords.lastIndex && j == 0 && coreA.length >= 5
+            val qualifies = when {
+                len >= 3 -> j <= 5 && tailUnmatched <= 5
+                len == 2 -> j <= 2 && tailUnmatched <= 2 && (seamGap == 0 || maxMatchedCoreLen >= 4)
+                else -> i == accWords.lastIndex && j == 0 && coreA.length >= 5
             }
             if (!qualifies) continue
 
@@ -796,7 +808,8 @@ private fun applyPauseSeamMerge(
     accWords: List<GlobalTimedWord>,
     nextWords: List<GlobalTimedWord>,
     isGerman: Boolean,
-    customVocabLower: Set<String>
+    customVocabLower: Set<String>,
+    hasReliableTimestamps: Boolean = true
 ): MutableList<GlobalTimedWord> {
     val left = accWords.toMutableList()
     val right = nextWords.toMutableList()
@@ -809,7 +822,8 @@ private fun applyPauseSeamMerge(
         right = right,
         acousticGapSec = gapSec,
         isGerman = isGerman,
-        customVocabLower = customVocabLower
+        customVocabLower = customVocabLower,
+        useAcousticGapForPeriodStrip = hasReliableTimestamps
     )
 }
 
@@ -830,7 +844,8 @@ private fun reconcileBoundarySeamWithAcousticGap(
     right: MutableList<GlobalTimedWord>,
     acousticGapSec: Double,
     isGerman: Boolean,
-    customVocabLower: Set<String>
+    customVocabLower: Set<String>,
+    useAcousticGapForPeriodStrip: Boolean = true
 ): MutableList<GlobalTimedWord> {
     if (left.isEmpty()) return right
     if (right.isEmpty()) return left
@@ -844,7 +859,8 @@ private fun reconcileBoundarySeamWithAcousticGap(
     val firstRightLooksLikeDiscourseStart = firstRight.text.endsWith(",") ||
         firstRightCoreLower in SENTENCE_INITIAL_DISCOURSE_STARTERS
 
-    if (leftEndsSyntheticPeriod &&
+    if (useAcousticGapForPeriodStrip &&
+        leftEndsSyntheticPeriod &&
         acousticGapSec < 0.38 &&
         !firstRightLooksLikeDiscourseStart
     ) {
@@ -932,9 +948,13 @@ internal fun planStreamingOverlapCommit(
         val lastPrefixNonEmpty = prefixSlice.lastOrNull { it.words.isNotEmpty() }
         val firstLookaheadNonEmpty = lookaheadSlice.firstOrNull { it.words.isNotEmpty() }
         if (lastPrefixNonEmpty != null && firstLookaheadNonEmpty != null) {
-            val acousticGapSec = firstLookaheadNonEmpty.words.first().startSec -
-                lastPrefixNonEmpty.words.last().endSec
-            if (acousticGapSec < 0.45) {
+            if (lastPrefixNonEmpty.hasReliableWordTimestamps && firstLookaheadNonEmpty.hasReliableWordTimestamps) {
+                val acousticGapSec = firstLookaheadNonEmpty.words.first().startSec -
+                    lastPrefixNonEmpty.words.last().endSec
+                if (acousticGapSec < 0.45) {
+                    continue
+                }
+            } else if (nextSeg.cutKindBefore != CutKind.CONFIDENT_PAUSE) {
                 continue
             }
         }

@@ -2,6 +2,23 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.57.0] - 2026-12-22
+
+### Fixed
+- **Premature Model Eviction & Mid-Recording `reloadSettings` Contention (`SmartPipeline`, `FloatingBubbleService`, `StreamingDictationSession`):**
+  - Changed `SmartPipeline.onRecordingStopped(scheduleIdleEviction = false)` so stopping capture no longer triggers immediate/idle model eviction *before* the post-stop tail drain (`95–165 ms`) and final chunk transcription enter `pipelineMutex`; idle eviction is now scheduled explicitly on true aborts, empty results, dictation errors, and session completion.
+  - Prevented `SmartPipeline.reloadSettingsInternal(...)` from evicting models, running warmup passes, prewarming LLM prompt caches, or resetting idle eviction timers while `isRecordingActive || hasPendingOrActiveInference`.
+- **Dynamic-Shape ONNX Runtime Stability Under `Auto` (`NpuHardwareManager`, `ParakeetUltraOnnxRecognizer`, `CleanupTaggerV3Processor`, `CohereTranscribeRecognizer`, `SmartPipeline`):**
+  - Added `hasDynamicShapes` gating to `NpuHardwareManager.shouldAttemptOnnxNnapi(...)` and kept dynamic-shape ONNX models (`Parakeet Ultra ONNX`, `Parakeet V3 ONNX INT8`, `Fluid Speech Pro ONNX`, `Cohere Transcribe 2 Nano ONNX`, and `CleanupTagger V3.1`) on XNNPACK ARM64 SIMD instead of routing variable-length chunks through Android NNAPI EP.
+  - Added a single safe-mode XNNPACK/CPU re-initialization retry for `CleanupTagger V3.1` runtime failures inside `runGemmaLocked`.
+- **Recording Startup Race & Non-Destructive Microphone Interruption Recovery (`FloatingBubbleService`, `AudioRecordingController`):**
+  - Opened `AudioRecord` immediately on tap without waiting on `Dispatchers.IO` storage checks, ran downloaded-variant checks in parallel only when the active STT engine is not already resident, avoided redundant `reloadSettingsAsync` calls when `modelPrefsListener` already notifies `SmartPipeline`, and awaited `activeMicOpenJob` (up to `1.5 s`) on Stop instead of cancelling capture early.
+  - Guarded `AudioRecordingController.onCaptureError` so concurrent `stopRecordingDetailed()` calls never emit false interruption callbacks, and updated `FloatingBubbleService.handleMicrophoneInterrupted(...)` to finalize and deliver captured speech whenever usable audio was already recorded.
+- **Live Streaming Chunk Overlap & Segment Joining (`StreamingDictationSession`, `SmartPipeline`, `ChunkTimestampAligner`):**
+  - Disabled chunk-by-chunk live LLM overlap for `CleanupTagger V3.1` (`shouldUseLiveStreamingLlmOverlap`) so the bidirectional sequence tagger runs once with full-dictation cross-sentence context.
+  - Added `resolveEffectiveJoinPreset(...)` so `joinStreamingCleanedSegments` matches the active local AI model instead of stale Gemma presets, enqueued extracted live chunks before logging, retained blank-retry failures for retry in `finish()`, and preserved `tailStitched` when tail post-processing returns blank.
+  - Passed `trustWordTimestamps = false` for engines that fabricate linear timestamps (`Cohere Transcribe 2 Nano`, `Whisper`, and `Parakeet V3 LiteRT`), prevented `applyPauseSeamMerge` from stripping genuine sentence-ending periods on `CONFIDENT_PAUSE` seams without physical word timestamps, broadened `findBoundaryLexicalOverlapAnchor` to 12 tokens (`j <= 5`, `tailUnmatched <= 5` for 3+ word matches, and `j <= 2`, `tailUnmatched <= 2` requiring `seamGap == 0` or a 4+ char token for 2-word matches to avoid spurious stopword drops), and stopped `planStreamingOverlapCommit` from rejecting verified `CONFIDENT_PAUSE` cuts due to synthetic negative gaps.
+
 ## [2.56.0] - 2026-12-21
 
 ### Fixed

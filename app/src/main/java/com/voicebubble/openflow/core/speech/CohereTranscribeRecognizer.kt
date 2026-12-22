@@ -659,7 +659,8 @@ class CohereTranscribeRecognizer(
             "Missing Cohere Transcribe 2 Nano ONNX files in ${modelDir.absolutePath} for ${variant.shortLabel}"
         }
 
-        val allowEncoderNnapi = variant != CohereTranscribeVariant.ONNX_W4A8
+        val allowEncoderNnapi = variant != CohereTranscribeVariant.ONNX_W4A8 &&
+            NpuHardwareManager.shouldAttemptOnnxNnapi(accelerator, hasDynamicShapes = true)
         var encManaged: NpuHardwareManager.ManagedOnnxSession? = null
         var cacheManaged: NpuHardwareManager.ManagedOnnxSession? = null
         var decManaged: NpuHardwareManager.ManagedOnnxSession? = null

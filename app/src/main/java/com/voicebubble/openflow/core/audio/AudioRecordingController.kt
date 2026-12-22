@@ -322,19 +322,22 @@ class AudioRecordingController {
             recordingJob = coroutineScope.launch(Dispatchers.IO) {
                 val shortBuffer = ShortArray(READ_CHUNK_SHORTS)
 
-                while (isActive && audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                while (isActive && isRecording && audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                     val readCount = audioRecord?.read(shortBuffer, 0, shortBuffer.size) ?: 0
                     if (readCount < 0) {
                         // ERROR_DEAD_OBJECT / ERROR_INVALID_OPERATION / ERROR_BAD_VALUE: the record object is no
                         // longer usable (e.g. mic taken over by another app). Bail out instead of busy-spinning
                         // a CPU core on a permanently failing read().
+                        val wasActivelyRecording = isRecording
                         isRecording = false
                         _rmsLevel.value = 0f
-                        val errorMsg = "AudioRecord.read() failed with code $readCount; ending capture loop"
-                        DebugLogManager.logWarning("AudioRecordingController", errorMsg)
-                        try {
-                            onCaptureError?.invoke(errorMsg)
-                        } catch (_: Throwable) {
+                        if (wasActivelyRecording && isActive) {
+                            val errorMsg = "AudioRecord.read() failed with code $readCount; ending capture loop"
+                            DebugLogManager.logWarning("AudioRecordingController", errorMsg)
+                            try {
+                                onCaptureError?.invoke(errorMsg)
+                            } catch (_: Throwable) {
+                            }
                         }
                         break
                     }

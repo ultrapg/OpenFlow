@@ -360,6 +360,9 @@ class SmartPipeline(
             }
         }
 
+        internal fun shouldUseLiveStreamingLlmOverlap(settings: ModelSettings): Boolean =
+            !(settings.isLocalLlmEnabled && settings.selectedLlmModel == LlmModelChoice.CLEANUP_TAGGER_V3_1)
+
         fun loadingLabelForSttEngine(activeSnap: ModelSettings): String {
             return when (val engine = activeSnap.activeSttEngine) {
                 SttEngine.NEMOTRON_3_5_LIVE -> "Loading Nemotron"
@@ -1916,11 +1919,11 @@ class SmartPipeline(
      * Marks microphone capture as stopped so any in-progress [onRecordingStartedAsync] warmup yields
      * [pipelineMutex] immediately to final transcription, and idle auto-unload timers can arm.
      */
-    fun onRecordingStopped() {
+    fun onRecordingStopped(scheduleIdleEviction: Boolean = false) {
         isRecordingActive = false
         postProcOverlapJob?.cancel()
         postProcOverlapJob = null
-        if (!hasPendingOrActiveInference) {
+        if (scheduleIdleEviction && !hasPendingOrActiveInference) {
             idleScope.launch {
                 if (pipelineMutex.tryLock()) {
                     try {
@@ -2402,7 +2405,8 @@ class SmartPipeline(
                 return@withLock
             }
 
-            if (!isRecordingActive && !isTranscribing &&
+            val busyWithDictation = isRecordingActive || hasPendingOrActiveInference
+            if (!busyWithDictation &&
                 snapshot.modelAutoUnloadMinutes == ModelSettings.AUTO_UNLOAD_IMMEDIATELY
             ) {
                 applyHardwareAcceleratorSettingsLocked(snapshot.hardwareAccelerator, memReport.isAnyMemoryTight)
@@ -2450,6 +2454,10 @@ class SmartPipeline(
                 appliedSettingsSnapshot?.whisperMediumVariant == snapshot.whisperMediumVariant &&
                 appliedSettingsSnapshot?.whisperSmallVariant == snapshot.whisperSmallVariant
             val selectionUnchanged = modelSelectionUnchanged && parakeetSelectionUnchanged && cohereSelectionUnchanged && extendedSelectionUnchanged
+            if (busyWithDictation && !accelChanged && selectionUnchanged) {
+                appliedSettingsSnapshot = snapshot
+                return@withLock
+            }
             if (snapshot.nemotronLiveModeEnabled) {
                 val activeChunkSize = snapshot.nemotronChunkSize
                 if (!accelChanged && selectionUnchanged && areEnabledModelsReadyOrStandbyLocked(snapshot)) {
@@ -2598,11 +2606,13 @@ class SmartPipeline(
                 }
                 ensureAuxiliaryModelsLocked(
                     activeSettings = snapshot,
-                    warmUp = !memReport.isAnyMemoryTight,
-                    preloadLlmIfCoResident = !memReport.isAnyMemoryTight
+                    warmUp = !busyWithDictation && !memReport.isAnyMemoryTight,
+                    preloadLlmIfCoResident = !busyWithDictation && !memReport.isAnyMemoryTight
                 )
                 appliedSettingsSnapshot = snapshot
-                resetIdleEvictionTimerLocked()
+                if (!busyWithDictation) {
+                    resetIdleEvictionTimerLocked()
+                }
                 val ready = parakeetUltraRecognizer != null
                 val loadFailed = parakeetDownloaded && !ready
                 updateStatusSnapshot(
@@ -2688,11 +2698,13 @@ class SmartPipeline(
                 }
                 ensureAuxiliaryModelsLocked(
                     activeSettings = snapshot,
-                    warmUp = !memReport.isAnyMemoryTight,
-                    preloadLlmIfCoResident = !memReport.isAnyMemoryTight
+                    warmUp = !busyWithDictation && !memReport.isAnyMemoryTight,
+                    preloadLlmIfCoResident = !busyWithDictation && !memReport.isAnyMemoryTight
                 )
                 appliedSettingsSnapshot = snapshot
-                resetIdleEvictionTimerLocked()
+                if (!busyWithDictation) {
+                    resetIdleEvictionTimerLocked()
+                }
                 val ready = cohereTranscribeRecognizer != null
                 val loadFailed = cohereDownloaded && !ready
                 updateStatusSnapshot(
@@ -2776,11 +2788,13 @@ class SmartPipeline(
                 }
                 ensureAuxiliaryModelsLocked(
                     activeSettings = snapshot,
-                    warmUp = !memReport.isAnyMemoryTight,
-                    preloadLlmIfCoResident = !memReport.isAnyMemoryTight
+                    warmUp = !busyWithDictation && !memReport.isAnyMemoryTight,
+                    preloadLlmIfCoResident = !busyWithDictation && !memReport.isAnyMemoryTight
                 )
                 appliedSettingsSnapshot = snapshot
-                resetIdleEvictionTimerLocked()
+                if (!busyWithDictation) {
+                    resetIdleEvictionTimerLocked()
+                }
                 val ready = parakeetReduxRecognizer != null
                 val loadFailed = reduxDownloaded && !ready
                 updateStatusSnapshot(
@@ -2859,11 +2873,13 @@ class SmartPipeline(
                 }
                 ensureAuxiliaryModelsLocked(
                     activeSettings = snapshot,
-                    warmUp = !memReport.isAnyMemoryTight,
-                    preloadLlmIfCoResident = !memReport.isAnyMemoryTight
+                    warmUp = !busyWithDictation && !memReport.isAnyMemoryTight,
+                    preloadLlmIfCoResident = !busyWithDictation && !memReport.isAnyMemoryTight
                 )
                 appliedSettingsSnapshot = snapshot
-                resetIdleEvictionTimerLocked()
+                if (!busyWithDictation) {
+                    resetIdleEvictionTimerLocked()
+                }
                 val ready = isSttReadyForEngineLocked(snapshot)
                 val loadFailed = downloaded && !ready
                 updateStatusSnapshot(
@@ -2960,15 +2976,17 @@ class SmartPipeline(
             val vozReady = if (snapshot.isRemoteVozActive) {
                 true
             } else {
-                ensureVozLocked(snapshot, warmUp = true)
+                ensureVozLocked(snapshot, warmUp = !busyWithDictation)
             }
             ensureAuxiliaryModelsLocked(
                 activeSettings = snapshot,
-                warmUp = !memReport.isAnyMemoryTight,
+                warmUp = !busyWithDictation && !memReport.isAnyMemoryTight,
                 preloadLlmIfCoResident = false
             )
             appliedSettingsSnapshot = snapshot
-            resetIdleEvictionTimerLocked()
+            if (!busyWithDictation) {
+                resetIdleEvictionTimerLocked()
+            }
 
             val phase = if (vozReady) PipelinePhase.READY else PipelinePhase.UNINITIALIZED
             val msg = if (vozReady) {
@@ -3586,6 +3604,19 @@ class SmartPipeline(
                         range.nominalSplitBeforeSample?.let { trimmedOriginSample + it.toLong() }
                     }
                     val rangeCutKindBefore = if (chunkIdx == 0) cutKindBefore else range.cutKindBefore
+                    val engineEmitsPhysicalWordTimestamps = when (activeEngine) {
+                        SttEngine.COHERE_TRANSCRIBE_2_NANO,
+                        SttEngine.WHISPER_LARGE_V3_TURBO,
+                        SttEngine.WHISPER_LARGE_V3,
+                        SttEngine.WHISPER_MEDIUM,
+                        SttEngine.WHISPER_SMALL -> false
+                        SttEngine.PARAKEET_V3 -> parakeetV3OnnxRecognizer != null
+                        SttEngine.VOZ_EAR,
+                        SttEngine.PARAKEET_ULTRA,
+                        SttEngine.PARAKEET_REDUX,
+                        SttEngine.FLUID_SPEECH_PRO,
+                        SttEngine.NEMOTRON_3_5_LIVE -> true
+                    }
                     val chunkSeg = buildChunkTranscriptionSegment(
                         transcription = transcription,
                         chunkStartSample = rangeStartGlobalSample,
@@ -3594,7 +3625,8 @@ class SmartPipeline(
                         nominalCutSampleBefore = rangeNominalBefore,
                         cutKindBefore = rangeCutKindBefore,
                         customVocabulary = activeSettings.customVocabulary,
-                        sampleRateHz = SAMPLE_RATE_HZ
+                        sampleRateHz = SAMPLE_RATE_HZ,
+                        trustWordTimestamps = engineEmitsPhysicalWordTimestamps
                     )
                     if (chunkSeg.normalizedText.isNotBlank()) {
                         segmentResults.add(chunkSeg)
@@ -3725,6 +3757,7 @@ class SmartPipeline(
      */
     fun canOverlapStreamingLlmCleanup(): Boolean {
         val snap = settings
+        if (!shouldUseLiveStreamingLlmOverlap(snap)) return false
         val mem = evaluateMemoryPressure()
         if (isActiveLlmReadyOnDisk(snap)) {
             return mem.canKeepVozAndLlmCoResident(
@@ -3751,6 +3784,7 @@ class SmartPipeline(
     ): String? = withContext(Dispatchers.Default) {
         if (text.isBlank()) return@withContext text
         val snapSettings = settings
+        if (!shouldUseLiveStreamingLlmOverlap(snapSettings)) return@withContext null
         val useLlm = isActiveLlmReadyOnDisk(snapSettings)
         val usePunct = !useLlm && isActivePunctDownloaded(snapSettings)
         if (!useLlm && !usePunct) return@withContext null
@@ -3759,6 +3793,7 @@ class SmartPipeline(
         try {
             pipelineMutex.withLock {
                 var activeSettings = settings
+                if (!shouldUseLiveStreamingLlmOverlap(activeSettings)) return@withLock null
                 val activeLlm = isActiveLlmReadyOnDisk(activeSettings)
                 val activePunct = !activeLlm && isActivePunctDownloaded(activeSettings)
                 if (!activeLlm && !activePunct) return@withLock null
@@ -5828,9 +5863,34 @@ class SmartPipeline(
                 result.cleanedText to true
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                Log.w(TAG, "${selectedLlm.title} inference failed, keeping transcript: ${t.message}")
-                DebugLogManager.logWarn(TAG, "${selectedLlm.title} inference failed, keeping transcript", t)
+                Log.w(TAG, "${selectedLlm.title} inference failed (${t.message}); retrying once on XNNPACK/CPU safe mode")
+                DebugLogManager.logWarn(TAG, "${selectedLlm.title} inference failed; retrying once in safe mode", t)
                 closeCleanupTaggerLocked()
+                if (ensureCleanupTaggerLocked(activeSettings, forceLowMemory = true)) {
+                    val retryTagger = cleanupTaggerProcessor
+                    if (retryTagger != null) {
+                        try {
+                            val asrSource = if (activeSettings.activeSttEngine.hasNativePunctuation) "qwen3" else "parakeet"
+                            val retryResult = retryTagger.clean(
+                                rawText = text,
+                                style = activeSettings.cleanupTaggerStyle,
+                                asrSource = asrSource,
+                                customVocabulary = activeSettings.customVocabulary
+                            )
+                            if (!keepWarmForStreamingOverlap &&
+                                (dynamicStageRelease || evaluateMemoryPressure().isCriticalPressure)
+                            ) {
+                                closeCleanupTaggerLocked()
+                            }
+                            return retryResult.cleanedText to true
+                        } catch (retryErr: Throwable) {
+                            if (retryErr is CancellationException) throw retryErr
+                            Log.w(TAG, "${selectedLlm.title} retry failed, keeping transcript: ${retryErr.message}")
+                            DebugLogManager.logWarn(TAG, "${selectedLlm.title} retry failed, keeping transcript", retryErr)
+                            closeCleanupTaggerLocked()
+                        }
+                    }
+                }
                 text to false
             }
         }
@@ -6914,7 +6974,7 @@ class SmartPipeline(
                     vocabFileName = "vocab.txt",
                     encoderFileNameOverride = "encoder-model.int8.onnx",
                     decoderFileNameOverride = "decoder_joint-model.int8.onnx",
-                    allowNnapiForEncoder = NpuHardwareManager.shouldAttemptOnnxNnapi(targetAccel),
+                    allowNnapiForEncoder = NpuHardwareManager.shouldAttemptOnnxNnapi(targetAccel, hasDynamicShapes = true),
                     backendLabelOverride = "ONNX INT8"
                 )
                 parakeetV3OnnxRecognizer = created
@@ -7067,7 +7127,7 @@ class SmartPipeline(
                 vocabFileName = "vocab.txt",
                 encoderFileNameOverride = encFile,
                 decoderFileNameOverride = decFile,
-                allowNnapiForEncoder = NpuHardwareManager.shouldAttemptOnnxNnapi(targetAccel),
+                allowNnapiForEncoder = NpuHardwareManager.shouldAttemptOnnxNnapi(targetAccel, hasDynamicShapes = true),
                 backendLabelOverride = "${targetVariant.shortLabel} · ${targetMode.label}"
             )
             fluidSpeechRecognizer = created

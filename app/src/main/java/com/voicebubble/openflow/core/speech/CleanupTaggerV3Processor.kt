@@ -2270,7 +2270,7 @@ class CleanupTaggerV3Processor(
             requested = accelerator,
             lowMemoryPressure = lowMemoryPressure,
             intraThreadsOverride = if (lowMemoryPressure) 2 else 4,
-            allowNnapi = NpuHardwareManager.shouldAttemptOnnxNnapi(accelerator),
+            allowNnapi = NpuHardwareManager.shouldAttemptOnnxNnapi(accelerator, hasDynamicShapes = true),
             allowNnapiFp16 = false,
             disablePrepacking = lowMemoryPressure
         )

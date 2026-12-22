@@ -766,6 +766,12 @@ class ExynosAndAotCompilerTest {
         assertTrue(NpuHardwareManager.shouldAttemptOnnxNnapi(HardwareAccelerator.NPU))
         assertFalse(NpuHardwareManager.shouldAttemptOnnxNnapi(HardwareAccelerator.GPU))
         assertFalse(NpuHardwareManager.shouldAttemptOnnxNnapi(HardwareAccelerator.CPU))
+        for (accel in HardwareAccelerator.entries) {
+            assertFalse(
+                "Dynamic-shape ONNX must bypass NNAPI for $accel",
+                NpuHardwareManager.shouldAttemptOnnxNnapi(accel, hasDynamicShapes = true)
+            )
+        }
     }
 
     @Test
