@@ -413,97 +413,97 @@ object ModelDownloadManager {
         relativePath = "tokenizer.json",
         sizeBytes = 1_816_684L,
         sha256 = "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
-        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/tokenizer.json"
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/631c0c4e359270fa367d66941638e028265efdc4/tokenizer.json"
     )
     private val COHERE_INT8_ENCODER_GRAPH = ModelFileArtifact(
         relativePath = "encoder_model_int8.onnx",
         sizeBytes = 1_653_432L,
         sha256 = "b9759b08bc4b4a1d330802d99f7447ba1d993cefa83fbbfc3d901f53c789b965",
-        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/encoder_model_int8.onnx"
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/631c0c4e359270fa367d66941638e028265efdc4/onnx/encoder_model_int8.onnx"
     )
     private val COHERE_INT8_ENCODER_DATA = ModelFileArtifact(
         relativePath = "encoder_model_int8.onnx_data",
         sizeBytes = 496_539_648L,
         sha256 = "058aae3ee693e8ad2bcf0bd30bc1cb2310c47517ca9377229ce1675641b3657f",
-        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/encoder_model_int8.onnx_data"
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/631c0c4e359270fa367d66941638e028265efdc4/onnx/encoder_model_int8.onnx_data"
     )
     private val COHERE_INT8_DECODER_GRAPH = ModelFileArtifact(
         relativePath = "decoder_model_merged_int8.onnx",
-        sizeBytes = 236_510L,
-        sha256 = "a21fae3aa729aa88b70c08ff5542fdd88a033f7f88f78b1ccfd6646b959a49e7",
-        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/decoder_model_merged_int8.onnx"
+        sizeBytes = 564_381L,
+        sha256 = "82203c04bc1327ca01727366b31bf9ce1c1db339039382538de178009950d42a",
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/631c0c4e359270fa367d66941638e028265efdc4/onnx/decoder_model_merged_int8.onnx"
     )
     private val COHERE_INT8_DECODER_DATA = ModelFileArtifact(
         relativePath = "decoder_model_merged_int8.onnx_data",
         sizeBytes = 142_659_584L,
-        sha256 = "71b41f9a8fc277cb8a7b84960341ade869e37b64f9707d37a914aab3163d3ae6",
-        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/decoder_model_merged_int8.onnx_data"
+        sha256 = "55036fc206fad17e8b4b9f40072d384c148610f4b4e80a40bc3ebaeb9add1b2e",
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/631c0c4e359270fa367d66941638e028265efdc4/onnx/decoder_model_merged_int8.onnx_data"
     )
     private val COHERE_W4A8_ENCODER_GRAPH = ModelFileArtifact(
         relativePath = "encoder/model.onnx",
         sizeBytes = 525_638L,
         sha256 = "843be8dcae072d316b6f6bbe3fe2f11ecf5c61db4d467d23479d3a155478d364",
-        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/main/encoder/model.onnx"
+        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/8b08c53298bcb9277bd25bdc16f86126a27a9449/encoder/model.onnx"
     )
     private val COHERE_W4A8_ENCODER_DATA = ModelFileArtifact(
         relativePath = "encoder/model.onnx.data",
         sizeBytes = 369_399_808L,
         sha256 = "8447360f0ff3d0996b83f4864ff0e4a01649c5e06225a7fa4a8b222d72f22870",
-        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/main/encoder/model.onnx.data"
+        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/8b08c53298bcb9277bd25bdc16f86126a27a9449/encoder/model.onnx.data"
     )
     private val COHERE_W4A8_CACHE_GRAPH = ModelFileArtifact(
         relativePath = "cache_init/model.onnx",
         sizeBytes = 13_286L,
         sha256 = "32736cb129c7929aa5b2e37ae864981eff86832c7e66c1f39ed1c873d48e0f15",
-        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/main/cache_init/model.onnx"
+        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/8b08c53298bcb9277bd25bdc16f86126a27a9449/cache_init/model.onnx"
     )
     private val COHERE_W4A8_CACHE_DATA = ModelFileArtifact(
         relativePath = "cache_init/model.onnx.data",
         sizeBytes = 5_734_400L,
         sha256 = "d9b3bc0ec71c2166733d0c6bf0bd11cdbf305ea2d50c0f1c997e2ae6b8d1a438",
-        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/main/cache_init/model.onnx.data"
+        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/8b08c53298bcb9277bd25bdc16f86126a27a9449/cache_init/model.onnx.data"
     )
     private val COHERE_W4A8_DECODER_GRAPH = ModelFileArtifact(
         relativePath = "decoder/model.onnx",
         sizeBytes = 81_613L,
         sha256 = "217598cecc5bd27cfea934d73c6985d8e603d95500629db2e4116bbcd30f8ca4",
-        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/main/decoder/model.onnx"
+        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/8b08c53298bcb9277bd25bdc16f86126a27a9449/decoder/model.onnx"
     )
     private val COHERE_W4A8_DECODER_DATA = ModelFileArtifact(
         relativePath = "decoder/model.onnx.data",
         sizeBytes = 103_862_272L,
         sha256 = "d920308c540eda9bbd5b704ceb0abfc4bc89c8621c86903418baf24c3a786369",
-        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/main/decoder/model.onnx.data"
+        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/8b08c53298bcb9277bd25bdc16f86126a27a9449/decoder/model.onnx.data"
     )
     private val COHERE_W4A8_FRONTEND = ModelFileArtifact(
         relativePath = "frontend.f32",
         sizeBytes = 133_184L,
         sha256 = "9146ac7cbdcc9daa9d28e4ef7ee9959b44a6990a30e8af2698ead4ab49176f9f",
-        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/main/frontend.f32"
+        downloadUrl = "https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/resolve/8b08c53298bcb9277bd25bdc16f86126a27a9449/frontend.f32"
     )
     private val COHERE_FP16_ENCODER_GRAPH = ModelFileArtifact(
         relativePath = "encoder_model_fp16.onnx",
         sizeBytes = 959_736L,
         sha256 = "b2ea3019521d6f700d7ef1365d6962e097a1ae84bd0d6a77a1847efd63167168",
-        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/encoder_model_fp16.onnx"
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/631c0c4e359270fa367d66941638e028265efdc4/onnx/encoder_model_fp16.onnx"
     )
     private val COHERE_FP16_ENCODER_DATA = ModelFileArtifact(
         relativePath = "encoder_model_fp16.onnx_data",
         sizeBytes = 733_889_024L,
         sha256 = "86f4cf1b42cc3f48e15e2222b2970386d4e6a4709f890c75843196951add1d65",
-        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/encoder_model_fp16.onnx_data"
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/631c0c4e359270fa367d66941638e028265efdc4/onnx/encoder_model_fp16.onnx_data"
     )
     private val COHERE_FP16_DECODER_GRAPH = ModelFileArtifact(
         relativePath = "decoder_model_merged_fp16.onnx",
-        sizeBytes = 139_239L,
-        sha256 = "98c1abff815b8a6084a89d6d5101e496f3df136dc3403b6e2935aa6be72b4822",
-        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/decoder_model_merged_fp16.onnx"
+        sizeBytes = 564_381L,
+        sha256 = "b47d5bc68890f237609849a7b6d78c1bbd304bab5d4941b4f012a8aaed7a0505",
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/631c0c4e359270fa367d66941638e028265efdc4/onnx/decoder_model_merged_fp16.onnx"
     )
     private val COHERE_FP16_DECODER_DATA = ModelFileArtifact(
         relativePath = "decoder_model_merged_fp16.onnx_data",
-        sizeBytes = 369_152_000L,
-        sha256 = "20f1f5dbfc215309aa828423591c9ee5c25bde79bcc75982d65c581af9b4de35",
-        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/main/onnx/decoder_model_merged_fp16.onnx_data"
+        sizeBytes = 142_659_584L,
+        sha256 = "55036fc206fad17e8b4b9f40072d384c148610f4b4e80a40bc3ebaeb9add1b2e",
+        downloadUrl = "https://huggingface.co/Masterx/cohere-transcribe-2.0-nano-ONNX/resolve/631c0c4e359270fa367d66941638e028265efdc4/onnx/decoder_model_merged_fp16.onnx_data"
     )
 
     fun artifactsForCohereTranscribe(variant: CohereTranscribeVariant): List<ModelFileArtifact> {
@@ -607,30 +607,30 @@ object ModelDownloadManager {
 
     private val SHARED_NEMO128_ONNX = ModelFileArtifact(
         relativePath = "nemo128.onnx",
-        sizeBytes = 139_764L,
-        sha256 = "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f",
-        downloadUrl = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/nemo128.onnx"
+        sizeBytes = 138_778L,
+        sha256 = "52a876971ab68a567d3654ae5790234601146ca2808381204e00fdc5b99a3c07",
+        downloadUrl = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/2b137ccbd5ba5421c1e1391a227af0ab94a9beb5/nemo128.onnx"
     )
 
     private val PARAKEET_V3_ONNX_ARTIFACTS: List<ModelFileArtifact> = listOf(
         SHARED_NEMO128_ONNX,
         ModelFileArtifact(
             relativePath = "encoder-model.int8.onnx",
-            sizeBytes = 652_183_999L,
-            sha256 = "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
-            downloadUrl = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/encoder-model.int8.onnx"
+            sizeBytes = 636_386_400L,
+            sha256 = "e8d4ad9e39f32d3fa75d7b688bd125fb9e4e471f84ef633254d8407982c80642",
+            downloadUrl = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/2b137ccbd5ba5421c1e1391a227af0ab94a9beb5/encoder-model.int8.onnx"
         ),
         ModelFileArtifact(
             relativePath = "decoder_joint-model.int8.onnx",
-            sizeBytes = 18_202_004L,
-            sha256 = "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
-            downloadUrl = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/decoder_joint-model.int8.onnx"
+            sizeBytes = 23_543_873L,
+            sha256 = "d72f8bc415771d70a03ce0bc5cb4d585ea1affb38d6c8177b44552915e5863b6",
+            downloadUrl = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/2b137ccbd5ba5421c1e1391a227af0ab94a9beb5/decoder_joint-model.int8.onnx"
         ),
         ModelFileArtifact(
             relativePath = "vocab.txt",
             sizeBytes = 93_939L,
             sha256 = "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
-            downloadUrl = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/vocab.txt"
+            downloadUrl = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/2b137ccbd5ba5421c1e1391a227af0ab94a9beb5/vocab.txt"
         )
     )
 
@@ -661,7 +661,7 @@ object ModelDownloadManager {
         relativePath = "vocab.txt",
         sizeBytes = 93_939L,
         sha256 = "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
-        downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/vocab.txt"
+        downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581/vocab.txt"
     )
 
     private val FLUID_INT8_ARTIFACTS: List<ModelFileArtifact> = listOf(
@@ -671,37 +671,37 @@ object ModelDownloadManager {
             relativePath = "encoder-model.int8.onnx",
             sizeBytes = 955_592L,
             sha256 = "07ad77459bd3bb165c2c53e978ed1dfd64c6e129b18af2ec5ee38343be1d4451",
-            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/encoder-model.int8.onnx"
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581/encoder-model.int8.onnx"
         ),
         ModelFileArtifact(
             relativePath = "encoder-model.int8.onnx.data",
             sizeBytes = 745_971_712L,
             sha256 = "d2f8bfbb1fa399f207cde85aa3fabee0d67f6730cb31cbf31832c10de69f9c3c",
-            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/encoder-model.int8.onnx.data"
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581/encoder-model.int8.onnx.data"
         ),
         ModelFileArtifact(
             relativePath = "encoder-model.clean.int8.onnx",
             sizeBytes = 1_293_960L,
             sha256 = "cc9ffaba4d01f3ba4ca276aa7d8b38719266522b426ee093d7f60513823f5b2b",
-            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/encoder-model.clean.int8.onnx"
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581/encoder-model.clean.int8.onnx"
         ),
         ModelFileArtifact(
             relativePath = "decoder_joint-model.int8.onnx",
             sizeBytes = 8_586L,
             sha256 = "59e3ff4b22b6629bc5a23e627daff7697ec232d2d4e6de50597c907f4038bd29",
-            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/decoder_joint-model.int8.onnx"
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581/decoder_joint-model.int8.onnx"
         ),
         ModelFileArtifact(
             relativePath = "decoder_joint-model.int8.onnx.data",
             sizeBytes = 53_817_344L,
             sha256 = "3c7a1e90be06acc16d858b989700cdb51f761c6129a45b0bdc0378f2b40a28a4",
-            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/decoder_joint-model.int8.onnx.data"
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581/decoder_joint-model.int8.onnx.data"
         ),
         ModelFileArtifact(
             relativePath = "decoder_joint-model.clean.int8.onnx",
             sizeBytes = 8_586L,
             sha256 = "b0e94868ec55c978595cab75cf3be01833bed153ab4cb9dadecbdfd1625a2a3a",
-            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/decoder_joint-model.clean.int8.onnx"
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581/decoder_joint-model.clean.int8.onnx"
         )
     )
 
@@ -712,37 +712,37 @@ object ModelDownloadManager {
             relativePath = "encoder-model.onnx",
             sizeBytes = 895_723L,
             sha256 = "60631ef8cb1df07efe6e1998b56ac0fb2fda870585fefcf4948ace6bbf361b89",
-            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/encoder-model.onnx"
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581/encoder-model.onnx"
         ),
         ModelFileArtifact(
             relativePath = "encoder-model.onnx.data",
             sizeBytes = 2_594_971_648L,
             sha256 = "c350bf36065c3b076429d1dd458c86952d5aed49d8cfba6da803944bc60cf58e",
-            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/encoder-model.onnx.data"
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581/encoder-model.onnx.data"
         ),
         ModelFileArtifact(
             relativePath = "encoder-model.clean.onnx",
             sizeBytes = 1_107_603L,
             sha256 = "7821d37e0c350727cad28dd76ae37de7366560ed443ec5cea4414a3665350e80",
-            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/encoder-model.clean.onnx"
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581/encoder-model.clean.onnx"
         ),
         ModelFileArtifact(
             relativePath = "decoder_joint-model.onnx",
             sizeBytes = 7_806L,
             sha256 = "8ff04dafa841e65a1ba96fc8e34e782afb5ee317ac5152c9ea4105abae2c0061",
-            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/decoder_joint-model.onnx"
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581/decoder_joint-model.onnx"
         ),
         ModelFileArtifact(
             relativePath = "decoder_joint-model.onnx.data",
             sizeBytes = 72_548_352L,
             sha256 = "2e264a39591e1e60ac493bc060659567ebe487f9f24b5fa1955edf86836f41fd",
-            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/decoder_joint-model.onnx.data"
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581/decoder_joint-model.onnx.data"
         ),
         ModelFileArtifact(
             relativePath = "decoder_joint-model.clean.onnx",
             sizeBytes = 7_806L,
             sha256 = "0ab3ab3047259cb3f65546a86896710e89b57fc48d47715e2834be1b18b8ff64",
-            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/main/decoder_joint-model.clean.onnx"
+            downloadUrl = "https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/resolve/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581/decoder_joint-model.clean.onnx"
         )
     )
 

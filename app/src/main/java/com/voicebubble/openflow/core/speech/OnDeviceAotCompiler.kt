@@ -136,7 +136,7 @@ sealed class AotCompileTarget(
 object OnDeviceAotCompiler {
 
     private const val TAG = "OnDeviceAotCompiler"
-    const val RUNTIME_VERSION_STAMP = "litert_2.4.2_lm_0.19.1_qnn_2.52_exynos_v2"
+    const val RUNTIME_VERSION_STAMP = "litert_2.4.2_lm_0.19.1_qnn_2.52_exynos_v3_jit"
     private const val COMPILED_ROOT_DIR = "openflow_aot_compiled"
     internal const val META_FILE = "_openflow_aot_meta.json"
     internal const val LOCK_FILE = "_openflow_aot_compile.lock"

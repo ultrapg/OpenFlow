@@ -6846,14 +6846,19 @@ internal fun ParakeetUltraVariantSelector(
         )
         if (displayVariant == ParakeetUltraVariant.LITERT_NPU) {
             val exynosSoc = remember { ExynosAotSoc.detectCurrentDevice() }
+            val npuProfile = remember { NpuHardwareManager.detectHardwareProfile() }
+            val hasOnDeviceJit = npuProfile.vendor == NpuVendor.QUALCOMM_HEXAGON ||
+                npuProfile.vendor == NpuVendor.MEDIATEK_NEUROPILOT ||
+                npuProfile.vendor == NpuVendor.GOOGLE_TENSOR
             Text(
                 text = when {
                     detectedSoc != null -> "NPU ready: ${detectedSoc.chipDisplayName}"
                     exynosSoc != null -> "Exynos AI LiteCore ENN (${exynosSoc.chipDisplayName}) · GPU/CPU cache for portable graphs"
+                    hasOnDeviceJit -> "On-device NPU JIT ready: ${npuProfile.npuArchitecture}"
                     else -> "Fallback: JIT NPU / GPU / CPU"
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (detectedSoc != null) statusGreenText() else MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (detectedSoc != null || hasOnDeviceJit) statusGreenText() else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -7847,8 +7852,21 @@ internal fun ParakeetV3VariantSelector(
             onSelectVariant = onSelectVariant
         )
         val summaryText = if (selectedVariant == ParakeetV3Variant.LITERT_NPU) {
-            val socLabel = detectedSoc?.chipDisplayName ?: "Fallback: LiteRT INT8"
-            "${selectedVariant.approxSizeLabel} · ${selectedVariant.summary} · $socLabel"
+            val exynosSoc = remember { ExynosAotSoc.detectCurrentDevice() }
+            val npuProfile = remember { NpuHardwareManager.detectHardwareProfile() }
+            val hasOnDeviceJit = npuProfile.vendor == NpuVendor.QUALCOMM_HEXAGON ||
+                npuProfile.vendor == NpuVendor.MEDIATEK_NEUROPILOT ||
+                npuProfile.vendor == NpuVendor.GOOGLE_TENSOR
+            when {
+                detectedSoc != null ->
+                    "${selectedVariant.approxSizeLabel} · ${selectedVariant.summary} · ${detectedSoc.chipDisplayName}"
+                hasOnDeviceJit ->
+                    "~587 MB · On-device NPU JIT · ${npuProfile.npuArchitecture}"
+                exynosSoc != null ->
+                    "~587 MB · Exynos ENN / GPU OpenCL · ${exynosSoc.chipDisplayName}"
+                else ->
+                    "${selectedVariant.approxSizeLabel} · ${selectedVariant.summary} · Fallback: LiteRT INT8"
+            }
         } else {
             "${selectedVariant.approxSizeLabel} · ${selectedVariant.summary}"
         }

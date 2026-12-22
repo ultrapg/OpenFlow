@@ -19,6 +19,10 @@
 #include <android/log.h>
 #include <dlfcn.h>
 
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
+
 #if defined(__ANDROID__)
 #include <sys/system_properties.h>
 #endif
@@ -35,6 +39,11 @@ constexpr const char* kCandidateEnnPaths[] = {
     "/odm/lib64/libenn_public_api_cpp.so",
     "/system/vendor/lib64/libenn_public_api_cpp.so",
     "/system/lib64/libenn_public_api_cpp.so",
+    "libenn_public_api_ndk.so",
+    "/vendor/lib64/libenn_public_api_ndk.so",
+    "/odm/lib64/libenn_public_api_ndk.so",
+    "/system/vendor/lib64/libenn_public_api_ndk.so",
+    "/system/lib64/libenn_public_api_ndk.so",
 };
 
 template <typename FnPtr>
@@ -67,6 +76,36 @@ bool ShouldApplyPerfConfig() {
 #endif
 }
 
+int ExtractTrailingSocDigits(const char* value) {
+    if (value == nullptr || value[0] == '\0') return 0;
+    size_t len = std::strlen(value);
+    size_t end = len;
+    while (end > 0 && !std::isdigit(static_cast<unsigned char>(value[end - 1]))) {
+        --end;
+    }
+    if (end == 0) return 0;
+    size_t start = end;
+    while (start > 0 && std::isdigit(static_cast<unsigned char>(value[start - 1]))) {
+        --start;
+    }
+    if (end - start < 4) return 0;
+    return std::atoi(value + start);
+}
+
+int DetectSamsungSocNumber() {
+#if defined(__ANDROID__)
+    char hw[256] = {};
+    char soc[256] = {};
+    __system_property_get("ro.soc.model", soc);
+    __system_property_get("ro.hardware", hw);
+    int parsed = ExtractTrailingSocDigits(soc);
+    if (parsed > 0) return parsed;
+    return ExtractTrailingSocDigits(hw);
+#else
+    return 0;
+#endif
+}
+
 }  // namespace
 
 std::unique_ptr<EnnManager> EnnManager::Create() {
@@ -90,58 +129,73 @@ EnnManager::~EnnManager() {
 
 bool EnnManager::Load() {
     for (const char* path : kCandidateEnnPaths) {
-        handle_ = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-        if (handle_ != nullptr) {
-            __android_log_print(ANDROID_LOG_INFO, kLogTag, "Loaded Samsung ENN runtime from %s", path);
-            break;
+        void* candidate = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+        if (candidate == nullptr) {
+            continue;
         }
-    }
-    if (handle_ == nullptr) {
-        __android_log_print(ANDROID_LOG_WARN, kLogTag,
-                            "Samsung ENN runtime (libenn_public_api_cpp.so) unavailable: %s",
-                            dlerror());
-        return false;
+        EnnPublicApi candidate_api{};
+        if (!LoadRequired(candidate, "EnnInitialize", &candidate_api.EnnInitialize) ||
+            !LoadRequired(candidate, "EnnCreateBufferFromFdWithOffset", &candidate_api.EnnCreateBufferFromFdWithOffset) ||
+            !LoadRequired(candidate, "EnnCreateBufferCache", &candidate_api.EnnCreateBufferCache) ||
+            !LoadRequired(candidate, "EnnBufferCommit", &candidate_api.EnnBufferCommit) ||
+            !LoadRequired(candidate, "EnnGetBuffersInfo", &candidate_api.EnnGetBuffersInfo) ||
+            !LoadRequired(candidate, "EnnSetBufferByIndex", &candidate_api.EnnSetBufferByIndex) ||
+            !LoadRequired(candidate, "EnnReleaseBuffer", &candidate_api.EnnReleaseBuffer) ||
+            !LoadRequired(candidate, "EnnExecuteModel", &candidate_api.EnnExecuteModel) ||
+            !LoadRequired(candidate, "EnnBufferUncommit", &candidate_api.EnnBufferUncommit) ||
+            !LoadRequired(candidate, "EnnUnsetBuffers", &candidate_api.EnnUnsetBuffers) ||
+            !LoadRequired(candidate, "EnnCloseModel", &candidate_api.EnnCloseModel) ||
+            !LoadRequired(candidate, "EnnDeinitialize", &candidate_api.EnnDeinitialize)) {
+            __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                                "Skipping ENN candidate %s: missing required symbols", path);
+            dlclose(candidate);
+            continue;
+        }
+
+        LoadOptional(candidate, "EnnOpenModelFromMemory", &candidate_api.EnnOpenModelFromMemory);
+        LoadOptional(candidate, "EnnOpenModelFromMemoryWithWeight", &candidate_api.EnnOpenModelFromMemoryWithWeight);
+        LoadOptional(candidate, "EnnOpenModelFromFdWithWeight", &candidate_api.EnnOpenModelFromFdWithWeight);
+        LoadOptional(candidate, "EnnOpenModelWithFileOpenFdWeight", &candidate_api.EnnOpenModelWithFileOpenFdWeight);
+        LoadOptional(candidate, "EnnOpenModelWithFileOpenFd", &candidate_api.EnnOpenModelWithFileOpenFd);
+        LoadOptional(candidate, "EnnAllocateAllBuffers", &candidate_api.EnnAllocateAllBuffers);
+        LoadOptional(candidate, "EnnSetPreferencePerfMode", &candidate_api.EnnSetPreferencePerfMode);
+        LoadOptional(candidate, "EnnSetPreferencePerfConfigId", &candidate_api.EnnSetPreferencePerfConfigId);
+
+        if (candidate_api.EnnOpenModelFromMemory == nullptr &&
+            candidate_api.EnnOpenModelWithFileOpenFd == nullptr) {
+            __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                                "Skipping ENN candidate %s: no model loader symbol found", path);
+            dlclose(candidate);
+            continue;
+        }
+
+        if (candidate_api.EnnInitialize() != ENN_RET_SUCCESS) {
+            __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                                "Skipping ENN candidate %s: EnnInitialize() failed", path);
+            dlclose(candidate);
+            continue;
+        }
+
+        handle_ = candidate;
+        api_ = candidate_api;
+        deinitialized = false;
+        __android_log_print(ANDROID_LOG_INFO, kLogTag, "Loaded Samsung ENN runtime from %s", path);
+        return true;
     }
 
-    if (!LoadRequired(handle_, "EnnInitialize", &api_.EnnInitialize) ||
-        !LoadRequired(handle_, "EnnCreateBufferFromFdWithOffset", &api_.EnnCreateBufferFromFdWithOffset) ||
-        !LoadRequired(handle_, "EnnCreateBufferCache", &api_.EnnCreateBufferCache) ||
-        !LoadRequired(handle_, "EnnBufferCommit", &api_.EnnBufferCommit) ||
-        !LoadRequired(handle_, "EnnGetBuffersInfo", &api_.EnnGetBuffersInfo) ||
-        !LoadRequired(handle_, "EnnSetBufferByIndex", &api_.EnnSetBufferByIndex) ||
-        !LoadRequired(handle_, "EnnReleaseBuffer", &api_.EnnReleaseBuffer) ||
-        !LoadRequired(handle_, "EnnExecuteModel", &api_.EnnExecuteModel) ||
-        !LoadRequired(handle_, "EnnBufferUncommit", &api_.EnnBufferUncommit) ||
-        !LoadRequired(handle_, "EnnUnsetBuffers", &api_.EnnUnsetBuffers) ||
-        !LoadRequired(handle_, "EnnCloseModel", &api_.EnnCloseModel) ||
-        !LoadRequired(handle_, "EnnDeinitialize", &api_.EnnDeinitialize)) {
-        return false;
-    }
-
-    LoadOptional(handle_, "EnnOpenModelFromMemory", &api_.EnnOpenModelFromMemory);
-    LoadOptional(handle_, "EnnOpenModelFromMemoryWithWeight", &api_.EnnOpenModelFromMemoryWithWeight);
-    LoadOptional(handle_, "EnnOpenModelFromFdWithWeight", &api_.EnnOpenModelFromFdWithWeight);
-    LoadOptional(handle_, "EnnOpenModelWithFileOpenFdWeight", &api_.EnnOpenModelWithFileOpenFdWeight);
-    LoadOptional(handle_, "EnnOpenModelWithFileOpenFd", &api_.EnnOpenModelWithFileOpenFd);
-    LoadOptional(handle_, "EnnAllocateAllBuffers", &api_.EnnAllocateAllBuffers);
-    LoadOptional(handle_, "EnnSetPreferencePerfMode", &api_.EnnSetPreferencePerfMode);
-    LoadOptional(handle_, "EnnSetPreferencePerfConfigId", &api_.EnnSetPreferencePerfConfigId);
-
-    if (api_.EnnOpenModelFromMemory == nullptr && api_.EnnOpenModelWithFileOpenFd == nullptr) {
-        __android_log_print(ANDROID_LOG_WARN, kLogTag, "No ENN model loader symbol found");
-        return false;
-    }
-
-    if (api_.EnnInitialize() != ENN_RET_SUCCESS) {
-        __android_log_print(ANDROID_LOG_WARN, kLogTag, "EnnInitialize() failed");
-        return false;
-    }
-    deinitialized = false;
-    return true;
+    __android_log_print(ANDROID_LOG_WARN, kLogTag,
+                        "Samsung ENN runtime (libenn_public_api_cpp.so / _ndk.so) unavailable: %s",
+                        dlerror());
+    return false;
 }
 
 void EnnManager::ConfigurePerformanceMode() {
     if (!ShouldApplyPerfConfig()) return;
+    int soc_num = DetectSamsungSocNumber();
+    if (soc_num > 0) {
+        __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                            "Configuring ENN performance mode for Samsung SoC %d", soc_num);
+    }
     if (api_.EnnSetPreferencePerfMode != nullptr) {
         api_.EnnSetPreferencePerfMode(static_cast<uint32_t>(ENN_PREF_MODE_PERFORMANCE));
     }

@@ -70,6 +70,39 @@ class ExynosAndAotCompilerTest {
         )
         assertEquals(NpuVendor.SAMSUNG_EXYNOS, ennLibVendor)
         assertEquals("Exynos AI LiteCore ENN NPU", ennLibArch)
+
+        for ((sig, expected) in listOf(
+            "samsung s5e8855" to "Exynos 1580 NPU",
+            "samsung s5e8845" to "Exynos 1480 NPU",
+            "samsung s5e8835" to "Exynos 1380 NPU",
+            "samsung s5e8825" to "Exynos 1280 NPU",
+            "samsung s5e8535" to "Exynos 1330 NPU"
+        )) {
+            val (v, arch) = NpuHardwareManager.classifySocAndVendor(socSignature = sig)
+            assertEquals(NpuVendor.SAMSUNG_EXYNOS, v)
+            assertEquals(expected, arch)
+        }
+    }
+
+    @Test
+    fun `LiteRtNpuLibraryManager validates JIT directory readiness for Qualcomm and Samsung`() {
+        val tempRoot = Files.createTempDirectory("jit_readiness_test").toFile()
+        try {
+            val qcomDir = File(tempRoot, "qualcomm_jit").apply { mkdirs() }
+            val qcomSpec = LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.QUALCOMM_HEXAGON)!!
+            File(qcomDir, qcomSpec.dispatchLibName).writeBytes(ByteArray(16))
+            File(qcomDir, qcomSpec.compilerPluginLibName).writeBytes(ByteArray(16))
+            assertFalse(LiteRtNpuLibraryManager.isJitDirectoryReady(qcomDir, NpuVendor.QUALCOMM_HEXAGON, qcomSpec))
+            File(qcomDir, LiteRtNpuLibraryManager.QAIRT_PREPARE_LIB_NAME).writeBytes(ByteArray(16))
+            assertTrue(LiteRtNpuLibraryManager.isJitDirectoryReady(qcomDir, NpuVendor.QUALCOMM_HEXAGON, qcomSpec))
+
+            val samsungDir = File(tempRoot, "samsung_jit").apply { mkdirs() }
+            val samsungSpec = LiteRtNpuLibraryManager.vendorSpecFor(NpuVendor.SAMSUNG_EXYNOS)!!
+            File(samsungDir, samsungSpec.dispatchLibName).writeBytes(ByteArray(16))
+            assertFalse(LiteRtNpuLibraryManager.isJitDirectoryReady(samsungDir, NpuVendor.SAMSUNG_EXYNOS, samsungSpec))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 
     @Test

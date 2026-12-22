@@ -44,10 +44,10 @@ class CohereTranscribeTest {
         assertEquals("cohere_transcribe_2_nano", model.id)
         assertEquals("Transcribe 2 Nano", model.shortLabel)
         assertEquals("Cohere Transcribe 2 Nano", model.displayName)
-        assertEquals(642_905_858L, model.expectedBytes)
+        assertEquals(643_233_729L, model.expectedBytes)
 
         assertEquals(
-            642_905_858L,
+            643_233_729L,
             ModelDownloadManager.cohereTranscribeTotalBytes(CohereTranscribeVariant.ONNX_INT8)
         )
         assertEquals(
@@ -55,7 +55,7 @@ class CohereTranscribeTest {
             ModelDownloadManager.cohereTranscribeTotalBytes(CohereTranscribeVariant.ONNX_W4A8)
         )
         assertEquals(
-            1_105_956_683L,
+            879_889_409L,
             ModelDownloadManager.cohereTranscribeTotalBytes(CohereTranscribeVariant.ONNX_FP16)
         )
         assertEquals(
@@ -76,6 +76,10 @@ class CohereTranscribeTest {
                     "Invalid SHA-256 hex length for ${artifact.relativePath}",
                     64,
                     artifact.sha256.length
+                )
+                assertFalse(
+                    "Cohere URL must be pinned to a commit hash: ${artifact.downloadUrl}",
+                    artifact.downloadUrl.isNullOrBlank() || artifact.downloadUrl!!.contains("/resolve/main/")
                 )
             }
         }

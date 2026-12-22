@@ -561,7 +561,10 @@ LiteRtStatus LiteRtSamsungInvocationContextCreate(
                 load_info.fd, static_cast<uint32_t>(load_info.model_size),
                 static_cast<uint32_t>(load_info.model_file_offset),
                 weight_buffers.data(), static_cast<uint32_t>(weight_buffers.size()), &model_id);
-        } else if (g_enn_manager->Api().EnnOpenModelFromMemoryWithWeight != nullptr) {
+        }
+        if (rc != openflow::samsung::ENN_RET_SUCCESS &&
+            exec_bytecode_buffer->base_addr != nullptr &&
+            g_enn_manager->Api().EnnOpenModelFromMemoryWithWeight != nullptr) {
             const void* m_addr = static_cast<const uint8_t*>(exec_bytecode_buffer->base_addr) +
                                  load_info.model_memory_offset;
             rc = g_enn_manager->Api().EnnOpenModelFromMemoryWithWeight(
@@ -578,7 +581,10 @@ LiteRtStatus LiteRtSamsungInvocationContextCreate(
             rc = g_enn_manager->Api().EnnOpenModelWithFileOpenFd(
                 load_info.fd, static_cast<uint32_t>(load_info.model_size),
                 static_cast<uint32_t>(load_info.model_file_offset), &model_id);
-        } else if (g_enn_manager->Api().EnnOpenModelFromMemory != nullptr) {
+        }
+        if (rc != openflow::samsung::ENN_RET_SUCCESS &&
+            exec_bytecode_buffer->base_addr != nullptr &&
+            g_enn_manager->Api().EnnOpenModelFromMemory != nullptr) {
             const void* m_addr = static_cast<const uint8_t*>(exec_bytecode_buffer->base_addr) +
                                  load_info.model_memory_offset;
             rc = g_enn_manager->Api().EnnOpenModelFromMemory(

@@ -95,8 +95,8 @@ class NewSttModelsTest {
     }
 
     @Test
-    fun `Parakeet V3 covers 23 AOT SoCs and all quantization variants have valid artifacts`() {
-        assertEquals(23, ParakeetV3AotSoc.entries.size)
+    fun `Parakeet V3 covers 25 AOT SoCs including Exynos 2500 and 2600 and all variants have valid artifacts`() {
+        assertEquals(25, ParakeetV3AotSoc.entries.size)
         for (soc in ParakeetV3AotSoc.entries) {
             assertTrue("Invalid size for ${soc.socTag}", soc.modelSizeBytes > 0L)
             assertTrue("Invalid SHA-256 for ${soc.socTag}", sha256Regex.matches(soc.modelSha256))
@@ -104,6 +104,10 @@ class NewSttModelsTest {
         }
         assertEquals(ParakeetV3AotSoc.QUALCOMM_SM8950, ParakeetV3AotSoc.detect("Qualcomm SM8950", 37))
         assertEquals(ParakeetV3AotSoc.QUALCOMM_SM8975, ParakeetV3AotSoc.detect("Qualcomm SM8975", 37))
+        assertEquals(ParakeetV3AotSoc.SAMSUNG_E9955, ParakeetV3AotSoc.detect("Samsung s5e9955", 36))
+        assertEquals(ParakeetV3AotSoc.SAMSUNG_E9955, ParakeetV3AotSoc.detect("Exynos 2500", 36))
+        assertEquals(ParakeetV3AotSoc.SAMSUNG_E9965, ParakeetV3AotSoc.detect("Samsung s5e9965", 36))
+        assertEquals(ParakeetV3AotSoc.SAMSUNG_E9965, ParakeetV3AotSoc.detect("Exynos 2600", 36))
         assertEquals(
             "https://huggingface.co/timmyboy26/parakeet-tdt-0.6b-v3-LiteRT-NPU/resolve/main/${ParakeetV3AotSoc.QUALCOMM_SM8950.fileName}",
             ParakeetV3AotSoc.QUALCOMM_SM8950.downloadUrl
@@ -112,6 +116,30 @@ class NewSttModelsTest {
             "https://huggingface.co/timmyboy26/parakeet-tdt-0.6b-v3-LiteRT-NPU/resolve/main/${ParakeetV3AotSoc.QUALCOMM_SM8975.fileName}",
             ParakeetV3AotSoc.QUALCOMM_SM8975.downloadUrl
         )
+        assertEquals(
+            "https://huggingface.co/redenbacher/parakeet-tdt-0.6b-v3-litert-exynos2500/resolve/87d37130eb028c888c32db0be8a957afce3e96a5/${ParakeetV3AotSoc.SAMSUNG_E9955.fileName}",
+            ParakeetV3AotSoc.SAMSUNG_E9955.downloadUrl
+        )
+        assertEquals(
+            "https://huggingface.co/redenbacher/parakeet-tdt-0.6b-v3-litert-exynos2600/resolve/b66c9bf33c8de591d8cb84665c21c41aa5ba7665/${ParakeetV3AotSoc.SAMSUNG_E9965.fileName}",
+            ParakeetV3AotSoc.SAMSUNG_E9965.downloadUrl
+        )
+        val exynosArtifacts = ModelDownloadManager.artifactsForParakeetV3(
+            ParakeetV3Variant.LITERT_NPU,
+            aotSoc = ParakeetV3AotSoc.SAMSUNG_E9955
+        )
+        assertEquals(2, exynosArtifacts.size)
+        assertEquals(ParakeetV3AotSoc.SAMSUNG_E9955.fileName, exynosArtifacts[0].relativePath)
+
+        val onnxArtifacts = ModelDownloadManager.artifactsForParakeetV3(ParakeetV3Variant.ONNX_INT8, aotSoc = null)
+        assertEquals(138_778L, onnxArtifacts.first { it.relativePath == "nemo128.onnx" }.sizeBytes)
+        for (artifact in onnxArtifacts) {
+            val url = requireNotNull(artifact.downloadUrl) { "Missing URL on ${artifact.relativePath}" }
+            assertTrue(
+                "Parakeet V3 ONNX URL must be pinned: $url",
+                !url.contains("/resolve/main/")
+            )
+        }
 
         val npuArtifacts = ModelDownloadManager.artifactsForParakeetV3(
             ParakeetV3Variant.LITERT_NPU,
@@ -138,13 +166,20 @@ class NewSttModelsTest {
     fun `Fluid Speech Pro supports INT8, FP32, Clean and Verbatim modes with valid SHA-256 hashes`() {
         assertEquals(listOf(FluidSpeechMode.CLEAN, FluidSpeechMode.VERBATIM), FluidSpeechMode.entries)
         assertEquals(listOf(FluidSpeechProVariant.ONNX_INT8, FluidSpeechProVariant.ONNX_FP32), FluidSpeechProVariant.entries)
+        assertEquals(802_288_497L, DesertAntModel.FLUID_SPEECH_PRO.expectedBytes)
 
         for (variant in FluidSpeechProVariant.entries) {
             val artifacts = ModelDownloadManager.artifactsForFluidSpeechPro(variant)
             assertTrue(artifacts.isNotEmpty())
+            assertEquals(138_778L, artifacts.first { it.relativePath == "nemo128.onnx" }.sizeBytes)
             for (artifact in artifacts) {
                 assertTrue("Expected positive bytes for ${artifact.relativePath}", artifact.sizeBytes > 0L)
                 assertTrue("Invalid SHA-256 for ${artifact.relativePath}", sha256Regex.matches(artifact.sha256))
+                val url = requireNotNull(artifact.downloadUrl) { "Missing URL on ${artifact.relativePath}" }
+                assertTrue(
+                    "Fluid Speech Pro URL must be pinned: $url",
+                    !url.contains("/resolve/main/")
+                )
             }
         }
     }

@@ -2,6 +2,23 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.58.0] - 2026-12-22
+
+### Fixed
+- **Cohere Transcribe 2 Nano, Fluid Speech Pro & Parakeet V3 ONNX Downloads (`ModelDownloadManager`, `ModelSettings`):**
+  - Pinned `Masterx/cohere-transcribe-2.0-nano-ONNX` (`631c0c4e359270fa367d66941638e028265efdc4`), `melser/cohere-transcribe-2.0-nano-onnx` (`8b08c53298bcb9277bd25bdc16f86126a27a9449`), `istupakov/parakeet-tdt-0.6b-v3-onnx` (`2b137ccbd5ba5421c1e1391a227af0ab94a9beb5`), and `FluidVoice-Labs/fluid-speech-pro-onnx` (`fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581`) download URLs to immutable Hugging Face commit hashes so upstream updates no longer cause size/SHA-256 verification failures.
+  - Updated the 4 changed Cohere `INT8`/`FP16` per-channel INT8 decoder artifacts (`ONNX_INT8` total `643,233,729` B, `ONNX_FP16` total `879,889,409` B / `~839 MB`), updated shared `nemo128.onnx` (`138,778` B; Fluid Speech Pro `ONNX_INT8` total `802,288,497` B), and updated Parakeet V3 ONNX `encoder-model.int8.onnx` / `decoder_joint-model.int8.onnx` (`~630 MB`).
+
+### Added & Improved
+- **Qualcomm Hexagon NPU JIT/AoT for Snapdragon 7s Gen 3 (`SM7635`, Nothing Phone 3a Pro) & V68–V85 (`LiteRtNpuLibraryManager`, `NpuHardwareManager`, `ParakeetUltraLiteRtRecognizer`, `ParakeetV3LiteRtRecognizer`, `app/build.gradle.kts`, `SpeechRecognitionSettingsSection`):**
+  - Fixed `createLiteRtNpuEnvironment` and `resolveNpuDispatchDir` so `libQnnHtpPrepare.so` is preserved in `qualcomm_jit` whenever on-device NPU compilation is enabled instead of being deleted on non-AOT Snapdragons, and persisted JIT compiler caches under `noBackupFilesDir/litert_npu_jit_cache`.
+  - Bundled `libQnnHtpV68Stub.so` and `libQnnHtpV68Skel.so` from QAIRT `2.52.0` (`7` HTP Skels: `V68`, `V69`, `V73`, `V75`, `V79`, `V81`, `V85`) and added `V85`/`V81` stub discovery.
+  - Expanded SoC classification for `SM7635` (`volcano`/`milos`, Snapdragon 7s Gen 3 → Hexagon V73 HTP), `SM8735` (`tuna`), `SM7750`, `SM7435` (`garnet`), `SM6450`/`SM6475`/`SM6650` (`parrot`), `SM7450`/`SM7425` (`diwali`), `SM7325`/`SM7350`/`SM7315`, `SA8295` (V68), and `SM8845` (V81), and surfaced clear on-device NPU JIT readiness labels in Parakeet Ultra/V3 settings.
+- **Samsung Exynos NPU Support & ENN Dispatch Hardening (`ModelSettings`, `NpuHardwareManager`, `LiteRtNpuLibraryManager`, `enn_manager.cc`, `samsung_dispatch.cc`, `OnDeviceAotCompiler`):**
+  - Added pre-compiled **Exynos 2500 (`SAMSUNG_E9955`)** and **Exynos 2600 (`SAMSUNG_E9965`)** Parakeet V3 LiteRT NPU AOT binaries from `redenbacher/parakeet-tdt-0.6b-v3-litert-exynos2500` (`87d37130eb028c888c32db0be8a957afce3e96a5`) and `redenbacher/parakeet-tdt-0.6b-v3-litert-exynos2600` (`b66c9bf33c8de591d8cb84665c21c41aa5ba7665`) (`25` total AOT SoCs).
+  - Expanded Exynos SoC classification (`2600`, `2500`, `2400`, `2200`, `2100`, `1580`, `1480`, `1380`, `1280`, `1330`), gated JIT directories on actual compiler plugin presence so Exynos cleanly skips doomed JIT stalls and runs portable graphs on Xclipse GPU OpenCL + AoT cache while NNAPI-eligible models (`Nemotron 3.5 Live`, `Punct`, `MiniLM V2`, `Voz + Ear`) continue using Android NNAPI (`samsung-enn`), added `libenn_public_api_ndk.so` fallback and SoC-aware perf configuration in `enn_manager.cc`, and added memory-loader fallback in `samsung_dispatch.cc`.
+  - Bumped `OnDeviceAotCompiler.RUNTIME_VERSION_STAMP` to `litert_2.4.2_lm_0.19.1_qnn_2.52_exynos_v3_jit`.
+
 ## [2.57.0] - 2026-12-22
 
 ### Fixed

@@ -107,6 +107,8 @@ object NpuHardwareManager {
         "libQnnDsp.so",
         "libLiteRtDispatch_Qualcomm.so",
         "libLiteRtQualcommAccelerator.so",
+        "libQnnHtpV85Stub.so",
+        "libQnnHtpV81Stub.so",
         "libQnnHtpV79Stub.so",
         "libQnnHtpV75Stub.so",
         "libQnnHtpV73Stub.so",
@@ -137,6 +139,7 @@ object NpuHardwareManager {
 
     private val SAMSUNG_EXYNOS_LIBS = listOf(
         "libenn_public_api_cpp.so",
+        "libenn_public_api_ndk.so",
         "libenn_user.samsung_slsi.so",
         "libLiteRtDispatch_Samsung.so",
         "libenn_user.so",
@@ -158,7 +161,7 @@ object NpuHardwareManager {
     )
 
     private val QUALCOMM_SOC_REGEX = Regex(
-        "\\b(sm[4678]\\d{3}|sdm\\d{3}|qcs\\d{3,4}|lahaina|taro|kalama|pineapple|sun|crow|cliff|pakala|canoe)\\b"
+        "\\b(sm[4678]\\d{3}|sdm\\d{3}|qcs\\d{3,4}|sa\\d{4}|lahaina|taro|waipio|cape|kalama|pineapple|sun|pakala|crow|cliff|canoe|volcano|milos|tuna|parrot|diwali|garnet|ukee)\\b"
     )
 
     @Volatile
@@ -350,6 +353,7 @@ object NpuHardwareManager {
         val isExynos = norm.contains("exynos") ||
             norm.contains("s5e99") ||
             norm.contains("s5e88") ||
+            norm.contains("s5e85") ||
             norm.contains("s5e98") ||
             norm.contains("e9965") ||
             norm.contains("e9955") ||
@@ -363,6 +367,11 @@ object NpuHardwareManager {
                 norm.contains("9945") || norm.contains("2400") -> "Exynos 2400 Dual-NPU"
                 norm.contains("9925") || norm.contains("2200") -> "Exynos 2200 Dual-NPU"
                 norm.contains("9840") || norm.contains("2100") -> "Exynos 2100 Triple-NPU"
+                norm.contains("8855") || norm.contains("1580") -> "Exynos 1580 NPU"
+                norm.contains("8845") || norm.contains("1480") -> "Exynos 1480 NPU"
+                norm.contains("8835") || norm.contains("1380") -> "Exynos 1380 NPU"
+                norm.contains("8825") || norm.contains("1280") -> "Exynos 1280 NPU"
+                norm.contains("8535") || norm.contains("1330") -> "Exynos 1330 NPU"
                 else -> "Exynos AI LiteCore ENN NPU"
             }
             return NpuVendor.SAMSUNG_EXYNOS to arch
@@ -397,23 +406,38 @@ object NpuHardwareManager {
         return when {
             normSoc.contains("sm8975") || normSoc.contains("sm8950") || normSoc.contains("8 elite gen 6") ->
                 "Hexagon V85 HTP"
-            normSoc.contains("sm8850") || normSoc.contains("canoe") || normSoc.contains("8 elite gen 5") ->
+            normSoc.contains("sm8850") || normSoc.contains("sm8845") || normSoc.contains("canoe") ||
+                normSoc.contains("8 elite gen 5") || normSoc.contains("8s gen 5") ->
                 "Hexagon V81 HTP"
-            normSoc.contains("sm8750") || normSoc.contains("sun") || normSoc.contains("8 elite") ->
+            normSoc.contains("sm8750") || normSoc.contains("sun") || normSoc.contains("pakala") ||
+                normSoc.contains("8 elite") ->
                 "Hexagon V79 HTP"
             normSoc.contains("sm8650") || normSoc.contains("pineapple") || normSoc.contains("8 gen 3") ->
                 "Hexagon V75 HTP"
-            normSoc.contains("sm8635") || normSoc.contains("cliff") || normSoc.contains("8s gen 3") ->
+            normSoc.contains("sm8735") || normSoc.contains("tuna") || normSoc.contains("8s gen 4") ||
+                normSoc.contains("sm8635") || normSoc.contains("cliff") || normSoc.contains("8s gen 3") ||
+                normSoc.contains("sm8550") || normSoc.contains("kalama") || normSoc.contains("8 gen 2") ||
+                normSoc.contains("sm7750") || normSoc.contains("7 gen 4") ||
+                normSoc.contains("sm7675") || normSoc.contains("7+ gen 3") ||
+                normSoc.contains("sm7635") || normSoc.contains("volcano") || normSoc.contains("milos") ||
+                normSoc.contains("7s gen 3") ||
+                normSoc.contains("sm7550") || normSoc.contains("crow") || normSoc.contains("7 gen 3") ||
+                normSoc.contains("sm7435") || normSoc.contains("garnet") || normSoc.contains("7s gen 2") ||
+                normSoc.contains("sm6650") || normSoc.contains("sm6475") || normSoc.contains("sm6450") ||
+                normSoc.contains("parrot") || normSoc.contains("6 gen 4") || normSoc.contains("6 gen 3") ||
+                normSoc.contains("6 gen 1") ->
                 "Hexagon V73 HTP"
-            normSoc.contains("sm8550") || normSoc.contains("kalama") || normSoc.contains("8 gen 2") ->
-                "Hexagon V73 HTP"
-            normSoc.contains("sm7675") || normSoc.contains("7+ gen 3") || normSoc.contains("sm7550") ->
-                "Hexagon V73 HTP"
-            normSoc.contains("sm8475") || normSoc.contains("sm8450") || normSoc.contains("taro") || normSoc.contains("8 gen 1") ->
+            normSoc.contains("sm8475") || normSoc.contains("cape") ||
+                normSoc.contains("sm8450") || normSoc.contains("taro") || normSoc.contains("waipio") ||
+                normSoc.contains("8 gen 1") || normSoc.contains("8+ gen 1") ||
+                normSoc.contains("sm7475") || normSoc.contains("ukee") || normSoc.contains("7+ gen 2") ||
+                normSoc.contains("sm7450") || normSoc.contains("sm7425") || normSoc.contains("diwali") ||
+                normSoc.contains("7 gen 1") || normSoc.contains("sa8255") ->
                 "Hexagon V69 HTP"
-            normSoc.contains("sm7475") || normSoc.contains("7+ gen 2") ->
-                "Hexagon V69 HTP"
-            normSoc.contains("sm8350") || normSoc.contains("lahaina") || normSoc.contains("888") ->
+            normSoc.contains("sm8350") || normSoc.contains("lahaina") || normSoc.contains("888") ||
+                normSoc.contains("sm7325") || normSoc.contains("sm7350") || normSoc.contains("sm7315") ||
+                normSoc.contains("778g") || normSoc.contains("780g") || normSoc.contains("782g") ||
+                normSoc.contains("sa8295") ->
                 "Hexagon V68 HTP"
             normSoc.contains("sm8250") || normSoc.contains("865") || normSoc.contains("870") ->
                 "Hexagon V66 HTP"
@@ -506,22 +530,17 @@ object NpuHardwareManager {
                             includeCompilerPlugin = false
                         )
                     }.getOrNull()
-                    val isolatedJitDir = if (isolatedDir != null) {
-                        val spec = LiteRtNpuLibraryManager.vendorSpecFor(profile.vendor)
-                        val hasPlugin = spec != null && context.applicationInfo?.nativeLibraryDir
-                            ?.takeIf { it.isNotBlank() }
-                            ?.let { File(it, spec.compilerPluginLibName).isFile } == true
-                        if (hasPlugin) {
-                            runCatching {
-                                LiteRtNpuLibraryManager.resolveNpuDispatchDir(
-                                    context = context,
-                                    vendor = profile.vendor,
-                                    includeCompilerPlugin = true
-                                )
-                            }.getOrNull()
-                        } else {
-                            null
-                        }
+                    val isolatedJitDir = if (isolatedDir != null &&
+                        LiteRtNpuLibraryManager.hasOnDeviceCompilerPlugin(context, profile.vendor)
+                    ) {
+                        runCatching {
+                            LiteRtNpuLibraryManager.resolveNpuDispatchDir(
+                                context = context,
+                                vendor = profile.vendor,
+                                includeCompilerPlugin = true,
+                                includePrepareLib = profile.vendor == NpuVendor.QUALCOMM_HEXAGON
+                            )
+                        }.getOrNull()
                     } else {
                         null
                     }
@@ -853,7 +872,7 @@ object NpuHardwareManager {
         isAotBinary: Boolean,
         profile: NpuHardwareProfile,
         compilerCacheDir: File? = null,
-        includePrepareLib: Boolean = false
+        includePrepareLib: Boolean = !isAotBinary
     ): Environment? {
         val appContext = context.applicationContext
         cachedAppContext = appContext
@@ -895,7 +914,10 @@ object NpuHardwareManager {
                 override fun getCacheDir(): File = compilerCacheDir
             }
         } else if (!isAotBinary) {
-            appContext
+            val persistentJitCache = File(appContext.noBackupFilesDir, "litert_npu_jit_cache").apply { mkdirs() }
+            object : ContextWrapper(appContext) {
+                override fun getCacheDir(): File = persistentJitCache
+            }
         } else {
             null
         }

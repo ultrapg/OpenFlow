@@ -160,7 +160,7 @@ enum class DesertAntModel(
         displayName = "Cohere Transcribe 2 Nano",
         roleSummary = "14 langs · Verbatim & Clean",
         sizeMb = 613,
-        expectedBytes = 642_905_858L,
+        expectedBytes = 643_233_729L,
         isRequired = false,
         isExperimental = false,
         isLlmModel = false
@@ -204,7 +204,7 @@ enum class DesertAntModel(
         displayName = "Fluid Speech Pro by FluidVoice",
         roleSummary = "25 langs · Clean & verbatim",
         sizeMb = 765,
-        expectedBytes = 802_289_483L,
+        expectedBytes = 802_288_497L,
         isRequired = false,
         isExperimental = false,
         isLlmModel = false
@@ -691,8 +691,8 @@ enum class CohereTranscribeVariant(
         id = "onnx_fp16",
         shortLabel = "FP16",
         displayLabel = "ONNX FP16",
-        estimatedSizeMb = 1055,
-        approxSizeLabel = "~1.03 GB",
+        estimatedSizeMb = 839,
+        approxSizeLabel = "~839 MB",
         summary = "FP16 encoder"
     );
 
@@ -763,7 +763,8 @@ enum class ParakeetV3AotSoc(
     val fileName: String,
     val modelSizeBytes: Long,
     val modelSha256: String,
-    val repoId: String = "litert-community/parakeet-tdt-0.6b-v3"
+    val repoId: String = "litert-community/parakeet-tdt-0.6b-v3",
+    val revision: String = "main"
 ) {
     QUALCOMM_SM8450(
         socTag = "Qualcomm_SM8450",
@@ -927,10 +928,28 @@ enum class ParakeetV3AotSoc(
         fileName = "parakeet_tdt_0.6b_v3_5s_i8_stateful_Google_Tensor_G6.tflite",
         modelSizeBytes = 761_348_784L,
         modelSha256 = "d7d7721416903b475b7bee3f38827504c5627802864833239d8a49241a843516"
+    ),
+    SAMSUNG_E9955(
+        socTag = "Samsung_E9955",
+        chipDisplayName = "Exynos 2500",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_Samsung_E9955.tflite",
+        modelSizeBytes = 1_320_771_408L,
+        modelSha256 = "f9163bc6618bfdfbaa7a691a284c3e20fa0195028f271eecc95263f74d51e6d7",
+        repoId = "redenbacher/parakeet-tdt-0.6b-v3-litert-exynos2500",
+        revision = "87d37130eb028c888c32db0be8a957afce3e96a5"
+    ),
+    SAMSUNG_E9965(
+        socTag = "Samsung_E9965",
+        chipDisplayName = "Exynos 2600",
+        fileName = "parakeet_tdt_0.6b_v3_5s_f32_stateful_Samsung_E9965.tflite",
+        modelSizeBytes = 1_259_536_208L,
+        modelSha256 = "e52486dec9d3ea7bac011f369d26bb07f6b3b716c6cc58edd31c615343e2eb1f",
+        repoId = "redenbacher/parakeet-tdt-0.6b-v3-litert-exynos2600",
+        revision = "b66c9bf33c8de591d8cb84665c21c41aa5ba7665"
     );
 
     val downloadUrl: String
-        get() = "https://huggingface.co/$repoId/resolve/main/$fileName"
+        get() = "https://huggingface.co/$repoId/resolve/$revision/$fileName"
 
     companion object {
         fun detect(socSignature: String, sdkInt: Int): ParakeetV3AotSoc? {
@@ -968,6 +987,10 @@ enum class ParakeetV3AotSoc(
                     GOOGLE_TENSOR_G6
                 Regex("\\blaguna\\b").containsMatchIn(norm) || norm.contains("tensor g5") || Regex("\\bg5\\b").containsMatchIn(norm) ->
                     if (sdkInt >= 37) GOOGLE_TENSOR_G5 else null
+                norm.contains("9965") || norm.contains("e9965") || norm.contains("exynos 2600") ->
+                    SAMSUNG_E9965
+                norm.contains("9955") || norm.contains("e9955") || norm.contains("exynos 2500") ->
+                    SAMSUNG_E9955
                 else -> null
             }
         }
@@ -1009,8 +1032,8 @@ enum class ParakeetV3Variant(
         id = "onnx_int8",
         shortLabel = "ONNX I8",
         displayLabel = "ONNX INT8",
-        estimatedSizeMb = 640,
-        approxSizeLabel = "~640 MB",
+        estimatedSizeMb = 630,
+        approxSizeLabel = "~630 MB",
         summary = "NNAPI / CPU"
     );
 

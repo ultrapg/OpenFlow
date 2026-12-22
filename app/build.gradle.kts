@@ -39,8 +39,8 @@ android {
         applicationId = "com.voicebubble.openflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 99
-        versionName = "2.57.0"
+        versionCode = 100
+        versionName = "2.58.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -249,6 +249,7 @@ val extractLitertQnnArm64Libs = tasks.register<Sync>("extractLitertQnnArm64Libs"
             "jni/arm64-v8a/libQnnSystem.so",
             "jni/arm64-v8a/libQnnHtp.so",
             "jni/arm64-v8a/libQnnHtpPrepare.so",
+            "jni/arm64-v8a/libQnnHtpV68Stub.so",
             "jni/arm64-v8a/libQnnHtpV69Stub.so",
             "jni/arm64-v8a/libQnnHtpV73Stub.so",
             "jni/arm64-v8a/libQnnHtpV75Stub.so",
@@ -267,6 +268,7 @@ val extractLitertQnnArm64Libs = tasks.register<Sync>("extractLitertQnnArm64Libs"
 val extractLitertQnnLibs = tasks.register<Sync>("extractLitertQnnLibs") {
     from({ zipTree(litertQnnRuntime.singleFile) }) {
         include(
+            "jni/arm64-v8a/libQnnHtpV68Skel.so",
             "jni/arm64-v8a/libQnnHtpV69Skel.so",
             "jni/arm64-v8a/libQnnHtpV73Skel.so",
             "jni/arm64-v8a/libQnnHtpV75Skel.so",

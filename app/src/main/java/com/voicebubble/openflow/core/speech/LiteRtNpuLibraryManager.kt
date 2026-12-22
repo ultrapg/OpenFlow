@@ -52,7 +52,11 @@ object LiteRtNpuLibraryManager {
         "/vendor/lib64/libenn_public_api_cpp.so",
         "/odm/lib64/libenn_public_api_cpp.so",
         "/system/vendor/lib64/libenn_public_api_cpp.so",
-        "/system/lib64/libenn_public_api_cpp.so"
+        "/system/lib64/libenn_public_api_cpp.so",
+        "/vendor/lib64/libenn_public_api_ndk.so",
+        "/odm/lib64/libenn_public_api_ndk.so",
+        "/system/vendor/lib64/libenn_public_api_ndk.so",
+        "/system/lib64/libenn_public_api_ndk.so"
     )
 
     private val stagingLock = Any()
@@ -294,6 +298,19 @@ object LiteRtNpuLibraryManager {
         }
     }
 
+    internal fun isJitDirectoryReady(
+        targetDir: File,
+        vendor: NpuVendor,
+        spec: VendorDispatchSpec
+    ): Boolean {
+        if (!File(targetDir, spec.dispatchLibName).isFile) return false
+        if (!File(targetDir, spec.compilerPluginLibName).isFile) return false
+        if (vendor == NpuVendor.QUALCOMM_HEXAGON) {
+            return File(targetDir, QAIRT_PREPARE_LIB_NAME).isFile
+        }
+        return true
+    }
+
     /**
      * Resolves an isolated `DispatchLibraryDir` (and optional `CompilerPluginLibraryDir`) for
      * [vendor], containing symlinks to `nativeLibraryDir` (only [vendor]'s dispatch library plus
@@ -313,7 +330,9 @@ object LiteRtNpuLibraryManager {
 
         return synchronized(stagingLock) {
             try {
-                val needsPrepareDir = includeCompilerPlugin || includePrepareLib
+                val effectiveIncludePrepare = includePrepareLib ||
+                    (vendor == NpuVendor.QUALCOMM_HEXAGON && includeCompilerPlugin)
+                val needsPrepareDir = includeCompilerPlugin || effectiveIncludePrepare
                 val vendorDirName = spec.vendorName.lowercase() + if (needsPrepareDir) "_jit" else ""
                 val targetDir = File(appContext.noBackupFilesDir, "litert_npu_dispatch/$vendorDirName").apply {
                     mkdirs()
@@ -323,7 +342,7 @@ object LiteRtNpuLibraryManager {
                     targetDir = targetDir,
                     spec = spec,
                     includeCompilerPlugin = includeCompilerPlugin,
-                    includePrepareLib = includePrepareLib
+                    includePrepareLib = effectiveIncludePrepare
                 )
                 if (vendor == NpuVendor.QUALCOMM_HEXAGON) {
                     val skelDir = stageQairtRuntime(appContext)
@@ -335,11 +354,16 @@ object LiteRtNpuLibraryManager {
                             "QAIRT $QAIRT_VERSION Hexagon Skels missing from assets/$QAIRT_ASSET_DIR; Qualcomm NPU may fail"
                         )
                     }
-                    if (!includePrepareLib) {
+                    if (!effectiveIncludePrepare) {
                         runCatching { File(targetDir, QAIRT_PREPARE_LIB_NAME).delete() }
                     }
                 }
-                if (ready) targetDir else null
+                val fullyReady = if (includeCompilerPlugin) {
+                    ready && isJitDirectoryReady(targetDir, vendor, spec)
+                } else {
+                    ready
+                }
+                if (fullyReady) targetDir else null
             } catch (t: Throwable) {
                 DebugLogManager.logWarn(
                     TAG,

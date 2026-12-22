@@ -520,7 +520,7 @@ class ParakeetUltraLiteRtRecognizer(
                     isAotBinary = false,
                     profile = profile,
                     compilerCacheDir = cachedAot.second,
-                    includePrepareLib = false
+                    includePrepareLib = true
                 )
                 if (env != null) {
                     npuEnvironment = env

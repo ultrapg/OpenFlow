@@ -451,5 +451,23 @@ class ParakeetUltraTest {
         val (malibuVendor, malibuArch) = NpuHardwareManager.classifySocAndVendor(socSignature = "malibu")
         assertEquals(NpuVendor.GOOGLE_TENSOR, malibuVendor)
         assertTrue(malibuArch.contains("G6"))
+
+        for ((sig, expectedArch) in listOf(
+            "Nothing Phone 3a Pro SM7635" to "Hexagon V73 HTP",
+            "volcano" to "Hexagon V73 HTP",
+            "milos" to "Hexagon V73 HTP",
+            "SM8735 tuna" to "Hexagon V73 HTP",
+            "SM7750" to "Hexagon V73 HTP",
+            "SM7435 garnet" to "Hexagon V73 HTP",
+            "SM6450 parrot" to "Hexagon V73 HTP",
+            "SM7450 diwali" to "Hexagon V69 HTP",
+            "SM7325" to "Hexagon V68 HTP",
+            "SA8295" to "Hexagon V68 HTP",
+            "SM8845" to "Hexagon V81 HTP"
+        )) {
+            val (vendor, arch) = NpuHardwareManager.classifySocAndVendor(socSignature = sig)
+            assertEquals("Expected Qualcomm for '$sig'", NpuVendor.QUALCOMM_HEXAGON, vendor)
+            assertEquals("Unexpected arch for '$sig'", expectedArch, arch)
+        }
     }
 }
