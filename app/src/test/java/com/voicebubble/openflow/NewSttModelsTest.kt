@@ -87,10 +87,13 @@ class NewSttModelsTest {
             val switched = base.withSttEngine(engine)
             assertEquals(engine, switched.activeSttEngine)
             val enabledStt = switched.enabledModels().filter { !it.isPunctuationModel && !it.isLlmModel }
-            if (engine == SttEngine.VOZ_EAR) {
-                assertEquals(listOf(DesertAntModel.VOZ, DesertAntModel.EAR), enabledStt)
-            } else {
-                assertEquals(listOf(engine.desertAntModel), enabledStt)
+            when (engine) {
+                SttEngine.VOZ_EAR ->
+                    assertEquals(listOf(DesertAntModel.VOZ, DesertAntModel.EAR), enabledStt)
+                SttEngine.CANARY_1B_V2 ->
+                    assertEquals(listOf(DesertAntModel.CANARY_1B_V2, DesertAntModel.EAR), enabledStt)
+                else ->
+                    assertEquals(listOf(engine.desertAntModel), enabledStt)
             }
         }
     }

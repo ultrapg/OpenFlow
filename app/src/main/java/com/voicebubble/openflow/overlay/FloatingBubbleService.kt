@@ -1346,6 +1346,28 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                             }
                                             check
                                         }
+                                        if (isDownloaded &&
+                                            activeModelSettings.activeSttEngine == SttEngine.CANARY_1B_V2 &&
+                                            activeModelSettings.canaryAutoLanguage &&
+                                            !activeModelSettings.isEffectiveRemoteEarActive &&
+                                            recordingCycleId.get() == cycleId
+                                        ) {
+                                            val earReady = withContext(Dispatchers.IO) {
+                                                DesertAntModelStorage.isModelDownloaded(
+                                                    this@FloatingBubbleService,
+                                                    DesertAntModel.EAR
+                                                )
+                                            }
+                                            if (!earReady && recordingCycleId.get() == cycleId) {
+                                                withContext(Dispatchers.Main) {
+                                                    android.widget.Toast.makeText(
+                                                        this@FloatingBubbleService,
+                                                        "Canary Auto language needs Ear (10 MB) — tap Download in Settings",
+                                                        android.widget.Toast.LENGTH_LONG
+                                                    ).show()
+                                                }
+                                            }
+                                        }
                                         if (!isDownloaded && recordingCycleId.get() == cycleId) {
                                             startCancelled.set(true)
                                             recordingCycleId.incrementAndGet()

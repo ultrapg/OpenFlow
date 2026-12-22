@@ -332,6 +332,10 @@ class Canary1bV2Recognizer(
             pnc = true,
             itn = false
         )
+        DebugLogManager.logInfo(
+            TAG,
+            "Canary 1B v2 decode (src=$sourceLanguage, tgt=${targetLanguage ?: sourceLanguage}, chunks=${chunks.size})"
+        )
         val eosId = tokenizer.eosTokenId
         val chunkTexts = ArrayList<String>(chunks.size)
         for (chunk in chunks) {

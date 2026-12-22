@@ -75,28 +75,43 @@ class Canary1bV2Test {
     }
 
     @Test
-    fun `switching to Canary 1B v2 is exclusive and bypasses Punct`() {
-        val settings = ModelSettings(punctEnabled = true).withSttEngine(SttEngine.CANARY_1B_V2)
+    fun `switching to Canary 1B v2 is exclusive, bypasses Punct, and uses Ear when auto language is enabled`() {
+        val autoSettings = ModelSettings(punctEnabled = true).withSttEngine(SttEngine.CANARY_1B_V2)
 
-        assertEquals(SttEngine.CANARY_1B_V2, settings.activeSttEngine)
-        assertTrue(settings.activeSttEngine.hasNativePunctuation)
-        assertFalse(settings.isPunctEffectivelyActive)
-        assertFalse(settings.nemotronLiveModeEnabled)
-        assertFalse(settings.parakeetUltraModeEnabled)
-        assertFalse(settings.cohereTranscribeModeEnabled)
-        assertFalse(settings.parakeetReduxModeEnabled)
+        assertEquals(SttEngine.CANARY_1B_V2, autoSettings.activeSttEngine)
+        assertTrue(autoSettings.activeSttEngine.hasNativePunctuation)
+        assertFalse(autoSettings.isPunctEffectivelyActive)
+        assertFalse(autoSettings.nemotronLiveModeEnabled)
+        assertFalse(autoSettings.parakeetUltraModeEnabled)
+        assertFalse(autoSettings.cohereTranscribeModeEnabled)
+        assertFalse(autoSettings.parakeetReduxModeEnabled)
 
-        assertTrue(settings.isModelEnabled(DesertAntModel.CANARY_1B_V2))
-        assertFalse(settings.isModelEnabled(DesertAntModel.VOZ))
-        assertFalse(settings.isModelEnabled(DesertAntModel.EAR))
-        assertFalse(settings.canDeleteModel(DesertAntModel.CANARY_1B_V2))
-        assertTrue(settings.canDeleteModel(DesertAntModel.VOZ))
+        // Default: Auto language ON -> uses Ear (10 MB) for 25-language detection
+        assertTrue(autoSettings.canaryAutoLanguage)
+        assertTrue(autoSettings.usesEarLanguageId)
+        assertTrue(autoSettings.isModelEnabled(DesertAntModel.CANARY_1B_V2))
+        assertTrue(autoSettings.isModelEnabled(DesertAntModel.EAR))
+        assertFalse(autoSettings.isModelEnabled(DesertAntModel.VOZ))
+        assertFalse(autoSettings.canDeleteModel(DesertAntModel.CANARY_1B_V2))
+        assertFalse(autoSettings.canDeleteModel(DesertAntModel.EAR))
+        assertTrue(autoSettings.canDeleteModel(DesertAntModel.VOZ))
+        assertEquals(listOf(DesertAntModel.CANARY_1B_V2, DesertAntModel.EAR), autoSettings.enabledModels())
+        assertEquals(listOf(DesertAntModel.CANARY_1B_V2, DesertAntModel.EAR), autoSettings.plannedLocalModels())
+        assertEquals(1002 + 250 + 50, autoSettings.estimatedPeakRamMb)
+        assertEquals(1002 + 250 + 50, autoSettings.plannedPeakRamMb())
+        assertEquals(1002 + 10, autoSettings.activeDiskFootprintMb)
 
-        assertEquals(listOf(DesertAntModel.CANARY_1B_V2), settings.enabledModels())
-        assertEquals(listOf(DesertAntModel.CANARY_1B_V2), settings.plannedLocalModels())
-        assertEquals(1002 + 250, settings.estimatedPeakRamMb)
-        assertEquals(1002 + 250, settings.plannedPeakRamMb())
-        assertEquals(1002, settings.activeDiskFootprintMb)
+        // Manual language mode: Auto language OFF -> Ear disabled
+        val manualSettings = autoSettings.copy(canaryAutoLanguage = false)
+        assertFalse(manualSettings.usesEarLanguageId)
+        assertTrue(manualSettings.isModelEnabled(DesertAntModel.CANARY_1B_V2))
+        assertFalse(manualSettings.isModelEnabled(DesertAntModel.EAR))
+        assertTrue(manualSettings.canDeleteModel(DesertAntModel.EAR))
+        assertEquals(listOf(DesertAntModel.CANARY_1B_V2), manualSettings.enabledModels())
+        assertEquals(listOf(DesertAntModel.CANARY_1B_V2), manualSettings.plannedLocalModels())
+        assertEquals(1002 + 250, manualSettings.estimatedPeakRamMb)
+        assertEquals(1002 + 250, manualSettings.plannedPeakRamMb())
+        assertEquals(1002, manualSettings.activeDiskFootprintMb)
     }
 
     @Test

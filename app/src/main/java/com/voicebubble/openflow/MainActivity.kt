@@ -430,8 +430,7 @@ class MainActivity : ComponentActivity() {
                             Spacer(modifier = Modifier.height(16.dp))
 
                             DictationChunkingSettingsSection(
-                                earEnabled = modelSettings.earEnabled &&
-                                    modelSettings.activeSttEngine == com.voicebubble.openflow.settings.SttEngine.VOZ_EAR,
+                                earEnabled = modelSettings.usesEarLanguageId,
                                 isNemotronLiveMode = modelSettings.nemotronLiveModeEnabled,
                                 nemotronChunkSize = modelSettings.nemotronChunkSize,
                                 isParakeetUltraMode = modelSettings.parakeetUltraModeEnabled,

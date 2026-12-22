@@ -2081,6 +2081,7 @@ data class ModelSettings(
     val whisperSmallVariant: WhisperVariant = WhisperVariant.ONNX_Q4,
     val whisperAutoLanguage: Boolean = true,
     val whisperLanguage: String = defaultWhisperLanguage(),
+    val canaryAutoLanguage: Boolean = true,
     val canaryTargetLanguage: String? = null
 ) {
     /**
@@ -2166,6 +2167,15 @@ data class ModelSettings(
     /** `true` when language ID (`Ear`) is enabled and configured to call a remote transcription endpoint. */
     val isRemoteEarActive: Boolean
         get() = earEnabled && remoteEarEnabled && isRemoteEarConfigured
+
+    /** `true` when spoken language identification (`Ear`) is used by the active STT engine (`Voz + Ear` or `Canary 1B v2` with Auto language). */
+    val usesEarLanguageId: Boolean
+        get() = (activeSttEngine == SttEngine.VOZ_EAR && earEnabled) ||
+            (activeSttEngine == SttEngine.CANARY_1B_V2 && canaryAutoLanguage)
+
+    /** `true` when spoken language identification (`Ear`) is active for the current STT engine and routed via Remote Ear API. */
+    val isEffectiveRemoteEarActive: Boolean
+        get() = usesEarLanguageId && remoteEarEnabled && isRemoteEarConfigured
 
     /** Concise status badge text for the collapsible Remote Voz & Ear section in Audio Models settings. */
     val remoteAudioSummaryLabel: String
@@ -2303,6 +2313,7 @@ data class ModelSettings(
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
             SttEngine.CANARY_1B_V2 ->
                 DesertAntModel.CANARY_1B_V2.sizeMb +
+                    (if (canaryAutoLanguage && !isEffectiveRemoteEarActive) DesertAntModel.EAR.sizeMb else 0) +
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
@@ -2353,6 +2364,7 @@ data class ModelSettings(
                     (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
             SttEngine.CANARY_1B_V2 ->
                 DesertAntModel.CANARY_1B_V2.sizeMb + 250 +
+                    (if (canaryAutoLanguage && !isEffectiveRemoteEarActive) 50 else 0) +
                     (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
@@ -2396,6 +2408,7 @@ data class ModelSettings(
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
         SttEngine.CANARY_1B_V2 ->
             model == DesertAntModel.CANARY_1B_V2 ||
+                (model == DesertAntModel.EAR && canaryAutoLanguage && !isEffectiveRemoteEarActive) ||
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
         SttEngine.WHISPER_LARGE_V3_TURBO,
         SttEngine.WHISPER_LARGE_V3,
@@ -2512,9 +2525,13 @@ data class ModelSettings(
             if (punctEnabled) add(selectedPunctModel.desertAntModel)
             if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
         }
+        SttEngine.CANARY_1B_V2 -> buildList {
+            add(DesertAntModel.CANARY_1B_V2)
+            if (canaryAutoLanguage && !isEffectiveRemoteEarActive) add(DesertAntModel.EAR)
+            if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
+        }
         SttEngine.PARAKEET_V3,
         SttEngine.FLUID_SPEECH_PRO,
-        SttEngine.CANARY_1B_V2,
         SttEngine.WHISPER_LARGE_V3_TURBO,
         SttEngine.WHISPER_LARGE_V3,
         SttEngine.WHISPER_MEDIUM,
@@ -2561,9 +2578,15 @@ data class ModelSettings(
                 add(selectedLlmModel.desertAntModel)
             }
         }
+        SttEngine.CANARY_1B_V2 -> buildList {
+            add(DesertAntModel.CANARY_1B_V2)
+            if (canaryAutoLanguage && !remoteEarEnabled) add(DesertAntModel.EAR)
+            if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                add(selectedLlmModel.desertAntModel)
+            }
+        }
         SttEngine.PARAKEET_V3,
         SttEngine.FLUID_SPEECH_PRO,
-        SttEngine.CANARY_1B_V2,
         SttEngine.WHISPER_LARGE_V3_TURBO,
         SttEngine.WHISPER_LARGE_V3,
         SttEngine.WHISPER_MEDIUM,
@@ -2632,6 +2655,7 @@ data class ModelSettings(
                 }
         SttEngine.CANARY_1B_V2 ->
             DesertAntModel.CANARY_1B_V2.sizeMb + 250 +
+                (if (canaryAutoLanguage && !remoteEarEnabled) 50 else 0) +
                 if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                     selectedLlmModel.estimatedIncrementalRamMb
                 } else {
@@ -2726,6 +2750,7 @@ data class ModelSettings(
         const val KEY_WHISPER_SMALL_VARIANT = "whisper_small_variant"
         const val KEY_WHISPER_AUTO_LANGUAGE = "whisper_auto_language"
         const val KEY_WHISPER_LANGUAGE = "whisper_language"
+        const val KEY_CANARY_AUTO_LANGUAGE = "canary_auto_language"
         const val KEY_CANARY_TARGET_LANGUAGE = "canary_target_language"
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 
@@ -3087,6 +3112,7 @@ data class ModelSettings(
                 ),
                 whisperAutoLanguage = prefs.getBoolean(KEY_WHISPER_AUTO_LANGUAGE, true),
                 whisperLanguage = sanitizedWhisperLang,
+                canaryAutoLanguage = prefs.getBoolean(KEY_CANARY_AUTO_LANGUAGE, true),
                 canaryTargetLanguage = sanitizedCanaryTargetLang
             )
         }
@@ -3194,6 +3220,7 @@ data class ModelSettings(
                 .putString(KEY_WHISPER_SMALL_VARIANT, settings.whisperSmallVariant.id)
                 .putBoolean(KEY_WHISPER_AUTO_LANGUAGE, settings.whisperAutoLanguage)
                 .putString(KEY_WHISPER_LANGUAGE, validWhisperLang)
+                .putBoolean(KEY_CANARY_AUTO_LANGUAGE, settings.canaryAutoLanguage)
                 .putString(KEY_CANARY_TARGET_LANGUAGE, validCanaryTargetLang ?: "")
                 .apply()
         }

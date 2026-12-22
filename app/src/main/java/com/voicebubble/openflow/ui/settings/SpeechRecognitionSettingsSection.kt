@@ -1241,7 +1241,12 @@ fun SpeechRecognitionSettingsSection(
                         )
                     } else {
                         val updated = when (model) {
-                            DesertAntModel.EAR -> latest.copy(earEnabled = true)
+                            DesertAntModel.EAR ->
+                                if (latest.activeSttEngine == SttEngine.CANARY_1B_V2) {
+                                    latest.copy(canaryAutoLanguage = true)
+                                } else {
+                                    latest.copy(earEnabled = true)
+                                }
                             DesertAntModel.NEMOTRON_3_5_INT8 -> latest.withSttEngine(SttEngine.NEMOTRON_3_5_LIVE)
                             DesertAntModel.PARAKEET_ULTRA -> latest.withSttEngine(SttEngine.PARAKEET_ULTRA)
                             DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> latest.withSttEngine(SttEngine.COHERE_TRANSCRIBE_2_NANO)
@@ -1286,9 +1291,18 @@ fun SpeechRecognitionSettingsSection(
                         ModelDownloadManager.cancelAllPunctAutoEnables(keepModel = model)
                     }
                     // Settings Toggle-On Background Resumable Download Flow (supports queuing multiple models)
+                    val modelsToQueue = if (model == DesertAntModel.CANARY_1B_V2 &&
+                        latest.canaryAutoLanguage &&
+                        !latest.remoteEarEnabled &&
+                        !withContext(Dispatchers.IO) { DesertAntModelStorage.isModelDownloaded(context, DesertAntModel.EAR) }
+                    ) {
+                        listOf(DesertAntModel.EAR, DesertAntModel.CANARY_1B_V2)
+                    } else {
+                        listOf(model)
+                    }
                     ModelDownloadManager.startQueue(
                         context = context,
-                        models = listOf(model),
+                        models = modelsToQueue,
                         autoEnableOnComplete = true,
                         onAllCompleted = {
                             storageRefreshTick++
@@ -1341,6 +1355,9 @@ fun SpeechRecognitionSettingsSection(
                 downloadedStatusMap[DesertAntModel.VOZ] == true &&
                     (!settings.earEnabled || settings.remoteEarEnabled || downloadedStatusMap[DesertAntModel.EAR] == true)
             }
+            SttEngine.CANARY_1B_V2 ->
+                downloadedStatusMap[DesertAntModel.CANARY_1B_V2] == true &&
+                    (!settings.canaryAutoLanguage || settings.isEffectiveRemoteEarActive || downloadedStatusMap[DesertAntModel.EAR] == true)
             else -> downloadedStatusMap[activeEngine.desertAntModel] == true
         }
         Card(
@@ -1428,11 +1445,18 @@ fun SpeechRecognitionSettingsSection(
                                     SttEngine.FLUID_SPEECH_PRO ->
                                         "${settings.fluidSpeechProVariant.shortLabel} · ${settings.fluidSpeechProMode.label} · by FluidVoice"
                                     SttEngine.CANARY_1B_V2 -> {
-                                        val tgt = settings.canaryTargetLanguage
-                                        val modeLabel = if (tgt != null && !tgt.equals(settings.preferredLanguage, ignoreCase = true)) {
-                                            "${settings.preferredLanguage.uppercase(Locale.ROOT)}→${tgt.uppercase(Locale.ROOT)}"
+                                        val earReady = settings.isEffectiveRemoteEarActive ||
+                                            downloadedStatusMap[DesertAntModel.EAR] == true
+                                        val srcLabel = if (settings.canaryAutoLanguage) {
+                                            if (earReady) "Auto" else "${settings.preferredLanguage.uppercase(Locale.ROOT)} · Ear needed"
                                         } else {
                                             settings.preferredLanguage.uppercase(Locale.ROOT)
+                                        }
+                                        val tgt = settings.canaryTargetLanguage
+                                        val modeLabel = if (tgt != null && (settings.canaryAutoLanguage || !tgt.equals(settings.preferredLanguage, ignoreCase = true))) {
+                                            "$srcLabel→${tgt.uppercase(Locale.ROOT)}"
+                                        } else {
+                                            srcLabel
                                         }
                                         "INT8 · $modeLabel · 25 langs"
                                     }
@@ -2212,7 +2236,7 @@ fun SpeechRecognitionSettingsSection(
                         )
                     }
                 } else if (isCanarySelected) {
-                    val canaryDownloadState = if (downloadState.activeModel == DesertAntModel.CANARY_1B_V2 &&
+                    val canaryDownloadState = if (downloadState.activeModel in setOf(DesertAntModel.CANARY_1B_V2, DesertAntModel.EAR) &&
                         (downloadState.isRunning || downloadState.isPaused)
                     ) {
                         downloadState
@@ -2220,16 +2244,22 @@ fun SpeechRecognitionSettingsSection(
                         null
                     }
                     val canaryDownloaded = downloadedStatusMap[DesertAntModel.CANARY_1B_V2] == true
+                    val earDownloaded = downloadedStatusMap[DesertAntModel.EAR] == true
+                    val earReady = settings.isEffectiveRemoteEarActive || earDownloaded
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (canaryDownloadState != null) {
                             ModelDownloadProgressSection(
                                 activeDownloadState = canaryDownloadState,
                                 onPause = { ModelDownloadManager.pauseDownloads() },
-                                onResume = { handleOptionalToggle(DesertAntModel.CANARY_1B_V2, true) }
+                                onResume = {
+                                    val target = canaryDownloadState.activeModel ?: DesertAntModel.CANARY_1B_V2
+                                    handleOptionalToggle(target, true)
+                                }
                             )
                         }
                         if (!canaryDownloaded && canaryDownloadState == null) {
+                            val needsEarToo = settings.canaryAutoLanguage && !earDownloaded && !settings.remoteEarEnabled
                             OutlinedButton(
                                 onClick = { handleOptionalToggle(DesertAntModel.CANARY_1B_V2, true) },
                                 modifier = Modifier.fillMaxWidth()
@@ -2240,12 +2270,31 @@ fun SpeechRecognitionSettingsSection(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Download Canary 1B v2 (~1,002 MB)")
+                                Text(
+                                    if (needsEarToo) {
+                                        "Download Canary 1B v2 + Ear (~1,012 MB)"
+                                    } else {
+                                        "Download Canary 1B v2 (~1,002 MB)"
+                                    }
+                                )
+                            }
+                        } else if (canaryDownloaded && settings.canaryAutoLanguage && !earReady && canaryDownloadState == null) {
+                            Button(
+                                onClick = { handleOptionalToggle(DesertAntModel.EAR, true) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudDownload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Download Ear for Auto language (~10 MB)")
                             }
                         }
 
                         if (downloadState.errorMessage != null &&
-                            downloadState.activeModel == DesertAntModel.CANARY_1B_V2
+                            downloadState.activeModel in setOf(DesertAntModel.CANARY_1B_V2, DesertAntModel.EAR)
                         ) {
                             Text(
                                 text = downloadState.errorMessage ?: "",
@@ -2253,7 +2302,10 @@ fun SpeechRecognitionSettingsSection(
                                 color = MaterialTheme.colorScheme.error
                             )
                             Button(
-                                onClick = { handleOptionalToggle(DesertAntModel.CANARY_1B_V2, true) },
+                                onClick = {
+                                    val target = downloadState.activeModel ?: DesertAntModel.CANARY_1B_V2
+                                    handleOptionalToggle(target, true)
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(
@@ -2264,6 +2316,50 @@ fun SpeechRecognitionSettingsSection(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Resume")
                             }
+                        }
+
+                        HorizontalDivider()
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    persistAndReload(settings.copy(canaryAutoLanguage = !settings.canaryAutoLanguage))
+                                }
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
+                            ) {
+                                Text(
+                                    text = "Auto language",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = when {
+                                        settings.canaryAutoLanguage && earReady ->
+                                            "25 languages via Ear · fallback: ${ModelSettings.languageDisplayName(settings.preferredLanguage)}"
+                                        settings.canaryAutoLanguage ->
+                                            "Download Ear (10 MB) above · currently using ${ModelSettings.languageDisplayName(settings.preferredLanguage)}"
+                                        else ->
+                                            "Manual: ${ModelSettings.languageDisplayName(settings.preferredLanguage)}"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.canaryAutoLanguage,
+                                onCheckedChange = {
+                                    persistAndReload(settings.copy(canaryAutoLanguage = it))
+                                }
+                            )
                         }
 
                         HorizontalDivider()
@@ -3092,9 +3188,16 @@ fun SpeechRecognitionSettingsSection(
                         add(settings.selectedPunctModel.desertAntModel)
                         add(settings.selectedLlmModel.desertAntModel)
                     }
+                    SttEngine.CANARY_1B_V2 -> buildList {
+                        add(DesertAntModel.CANARY_1B_V2)
+                        if (settings.canaryAutoLanguage) add(DesertAntModel.EAR)
+                        val selectedLlmModel = settings.selectedLlmModel.desertAntModel
+                        if (settings.isLocalLlmEnabled || downloadedStatusMap[selectedLlmModel] == true) {
+                            add(selectedLlmModel)
+                        }
+                    }
                     SttEngine.PARAKEET_V3,
                     SttEngine.FLUID_SPEECH_PRO,
-                    SttEngine.CANARY_1B_V2,
                     SttEngine.WHISPER_LARGE_V3_TURBO,
                     SttEngine.WHISPER_LARGE_V3,
                     SttEngine.WHISPER_MEDIUM,
@@ -3294,7 +3397,9 @@ fun SpeechRecognitionSettingsSection(
                     .alpha(if (languageSelectorEnabled) 1f else DISABLED_SECTION_ALPHA),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val selectorTitle = if (activeEngine == SttEngine.VOZ_EAR && settings.earEnabled) {
+                val selectorTitle = if ((activeEngine == SttEngine.VOZ_EAR && settings.earEnabled) ||
+                    (isCanarySelected && settings.canaryAutoLanguage)
+                ) {
                     "Fallback Language"
                 } else {
                     "Language"
@@ -3308,6 +3413,15 @@ fun SpeechRecognitionSettingsSection(
                         "Auto-detected (disable above to pick)"
                     isParakeetSelected || isParakeetReduxSelected || isParakeetV3Selected || isFluidSpeechSelected ->
                         "Formatting & fallback hint"
+                    isCanarySelected && settings.canaryAutoLanguage -> {
+                        val earReady = settings.isEffectiveRemoteEarActive ||
+                            downloadedStatusMap[DesertAntModel.EAR] == true
+                        if (earReady) {
+                            "Fallback when Ear is unsure"
+                        } else {
+                            "Used until Ear (10 MB) is downloaded above"
+                        }
+                    }
                     isCanarySelected ->
                         "Spoken language (25 European langs)"
                     else ->
@@ -3341,6 +3455,12 @@ fun SpeechRecognitionSettingsSection(
                         isParakeetSelected || isParakeetReduxSelected || isParakeetV3Selected || isFluidSpeechSelected -> {
                             Spacer(modifier = Modifier.width(8.dp))
                             CapabilityBadge(text = "Auto · 25")
+                        }
+                        isCanarySelected && settings.canaryAutoLanguage -> {
+                            val earReady = settings.isEffectiveRemoteEarActive ||
+                                downloadedStatusMap[DesertAntModel.EAR] == true
+                            Spacer(modifier = Modifier.width(8.dp))
+                            CapabilityBadge(text = if (earReady) "Auto · 25" else "Ear needed")
                         }
                         isCanarySelected -> {
                             Spacer(modifier = Modifier.width(8.dp))

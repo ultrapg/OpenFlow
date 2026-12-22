@@ -1352,7 +1352,12 @@ object ModelDownloadManager {
         if (shouldEnable && isModelDownloadedForQueue(context, model)) {
             val current = ModelSettings.load(context)
             val updated = when {
-                model == DesertAntModel.EAR -> current.copy(earEnabled = true)
+                model == DesertAntModel.EAR ->
+                    if (current.activeSttEngine == SttEngine.CANARY_1B_V2) {
+                        current.copy(canaryAutoLanguage = true)
+                    } else {
+                        current.copy(earEnabled = true)
+                    }
                 model.isPunctuationModel -> {
                     val punctChoice = PunctuationModelChoice.fromDesertAntModel(model) ?: current.selectedPunctModel
                     current.copy(punctEnabled = true, selectedPunctModel = punctChoice)

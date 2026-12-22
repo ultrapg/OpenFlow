@@ -1035,7 +1035,9 @@ class SmartPipeline(
             val activeEngine = currentSettings.activeSttEngine
             if (activeEngine != SttEngine.VOZ_EAR) {
                 closeAllSttExceptLocked(activeEngine)
-                closeEarLocked()
+                if (!currentSettings.usesEarLanguageId || currentSettings.isEffectiveRemoteEarActive) {
+                    closeEarLocked()
+                }
                 closePunctLocked()
                 val alreadyReady = !forceReload &&
                     appliedAccelerator == currentSettings.hardwareAccelerator &&
@@ -1508,7 +1510,9 @@ class SmartPipeline(
                 }
                 val activeEngine = activeSnap.activeSttEngine
                 if (activeEngine != SttEngine.VOZ_EAR) {
-                    closeEarLocked()
+                    if (!activeSnap.usesEarLanguageId || activeSnap.isEffectiveRemoteEarActive) {
+                        closeEarLocked()
+                    }
                     closePunctLocked()
                     closeAllSttExceptLocked(activeEngine)
                     val effectiveSnap = if (!isActiveSttDownloadedRaw(activeSnap)) {
@@ -1528,6 +1532,21 @@ class SmartPipeline(
                     }
                     val mem = evaluateMemoryPressure()
                     applyHardwareAcceleratorSettingsLocked(effectiveSnap.hardwareAccelerator, mem.isAnyMemoryTight)
+                    if (effectiveSnap.usesEarLanguageId &&
+                        !effectiveSnap.remoteEarEnabled &&
+                        ear == null &&
+                        !mem.isCriticalPressure &&
+                        DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)
+                    ) {
+                        try {
+                            val earDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.EAR).absolutePath
+                            ear = Ear(appContext, earDir)
+                            earWarmedUp = false
+                        } catch (t: Throwable) {
+                            DebugLogManager.logWarn(TAG, "Deferred Ear overlap load: ${t.message}")
+                            closeEarLocked()
+                        }
+                    }
                     if (!isSttReadyForEngineLocked(effectiveSnap)) {
                         updateStatusSnapshot(
                             activeSettings = effectiveSnap,
@@ -1858,10 +1877,10 @@ class SmartPipeline(
         } else {
             ModelSettings.defaultPreferredLanguage()
         }
-        if (activeEngine != SttEngine.VOZ_EAR || !activeSnap.earEnabled) {
+        if (!activeSnap.usesEarLanguageId) {
             return@withContext fallbackLanguage
         }
-        val useRemoteEar = activeSnap.isRemoteEarActive
+        val useRemoteEar = activeSnap.isEffectiveRemoteEarActive
         if (!useRemoteEar && !DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)) {
             return@withContext fallbackLanguage
         }
@@ -1916,6 +1935,7 @@ class SmartPipeline(
             )
             earWarmedUp = true
             val detectedLang = detection.language?.lowercase(Locale.ROOT)
+            DebugLogManager.logInfo(TAG, "Ear detected '$detectedLang' (reliable=${detection.isReliable}, engine=${activeEngine.id})")
             if (detection.isReliable && detectedLang != null && detectedLang in Voz.supportedLanguages) {
                 DebugLogManager.logInfo(TAG, "Early live Ear pre-detected language '$detectedLang' while user was still speaking")
                 detectedLang
@@ -2457,6 +2477,7 @@ class SmartPipeline(
                 appliedSettingsSnapshot?.remoteEarUseSameEndpoint == snapshot.remoteEarUseSameEndpoint &&
                 appliedSettingsSnapshot?.isRemoteVozActive == snapshot.isRemoteVozActive &&
                 appliedSettingsSnapshot?.isRemoteEarActive == snapshot.isRemoteEarActive &&
+                appliedSettingsSnapshot?.isEffectiveRemoteEarActive == snapshot.isEffectiveRemoteEarActive &&
                 appliedSettingsSnapshot?.hardwareAccelerator == snapshot.hardwareAccelerator &&
                 appliedSettingsSnapshot?.nemotronLivePreviewInBubble == snapshot.nemotronLivePreviewInBubble
             val parakeetSelectionUnchanged = appliedSettingsSnapshot != null &&
@@ -2474,7 +2495,8 @@ class SmartPipeline(
                 appliedSettingsSnapshot?.whisperLargeV3TurboVariant == snapshot.whisperLargeV3TurboVariant &&
                 appliedSettingsSnapshot?.whisperLargeV3Variant == snapshot.whisperLargeV3Variant &&
                 appliedSettingsSnapshot?.whisperMediumVariant == snapshot.whisperMediumVariant &&
-                appliedSettingsSnapshot?.whisperSmallVariant == snapshot.whisperSmallVariant
+                appliedSettingsSnapshot?.whisperSmallVariant == snapshot.whisperSmallVariant &&
+                appliedSettingsSnapshot?.canaryAutoLanguage == snapshot.canaryAutoLanguage
             val selectionUnchanged = modelSelectionUnchanged && parakeetSelectionUnchanged && cohereSelectionUnchanged && extendedSelectionUnchanged
             if (busyWithDictation && !accelChanged && selectionUnchanged) {
                 appliedSettingsSnapshot = snapshot
@@ -2510,7 +2532,9 @@ class SmartPipeline(
                     return@withLock
                 }
                 applyHardwareAcceleratorSettingsLocked(snapshot.hardwareAccelerator, memReport.isAnyMemoryTight)
-                closeEarLocked()
+                if (!snapshot.usesEarLanguageId || snapshot.isEffectiveRemoteEarActive) {
+                    closeEarLocked()
+                }
                 closePunctLocked()
                 closeAllSttExceptLocked(SttEngine.NEMOTRON_3_5_LIVE)
                 val shouldCloseLocalGemma = !snapshot.isLocalLlmEnabled ||
@@ -2686,7 +2710,9 @@ class SmartPipeline(
                     return@withLock
                 }
                 applyHardwareAcceleratorSettingsLocked(snapshot.hardwareAccelerator, memReport.isAnyMemoryTight)
-                closeEarLocked()
+                if (!snapshot.usesEarLanguageId || snapshot.isEffectiveRemoteEarActive) {
+                    closeEarLocked()
+                }
                 closePunctLocked()
                 closeAllSttExceptLocked(SttEngine.COHERE_TRANSCRIBE_2_NANO)
                 if (accelChanged || (loadedCohereVariant != null && loadedCohereVariant != activeVariant)) {
@@ -2868,7 +2894,9 @@ class SmartPipeline(
                     return@withLock
                 }
                 applyHardwareAcceleratorSettingsLocked(snapshot.hardwareAccelerator, memReport.isAnyMemoryTight)
-                closeEarLocked()
+                if (!snapshot.usesEarLanguageId || snapshot.isEffectiveRemoteEarActive) {
+                    closeEarLocked()
+                }
                 closePunctLocked()
                 closeAllSttExceptLocked(reloadActiveEngine)
                 if (accelChanged || !isSttReadyForEngineLocked(snapshot)) {
@@ -3196,7 +3224,24 @@ class SmartPipeline(
                     activeEngine == SttEngine.COHERE_TRANSCRIBE_2_NANO ->
                         activeSettings.cohereLanguage
                     activeEngine == SttEngine.CANARY_1B_V2 ->
-                        activeSettings.preferredLanguage.takeIf { it in CANARY_SUPPORTED_LANGUAGES } ?: "en"
+                        if (activeSettings.canaryAutoLanguage) {
+                            languageHint?.takeIf { it in CANARY_SUPPORTED_LANGUAGES }
+                                ?: run {
+                                    val earSlice = if (firstRange.start == 0 && firstChunkEnd == initialTrimmed.size) {
+                                        initialTrimmed
+                                    } else {
+                                        initialTrimmed.copyOfRange(firstRange.start, firstChunkEnd)
+                                    }
+                                    resolveLanguageLocked(
+                                        samples = earSlice,
+                                        activeSettings = activeSettings,
+                                        onStageProgress = onStageProgress,
+                                        onProgress = onProgress
+                                    )
+                                }
+                        } else {
+                            activeSettings.preferredLanguage.takeIf { it in CANARY_SUPPORTED_LANGUAGES } ?: "en"
+                        }
                     activeEngine.whisperFamily != null ->
                         activeSettings.whisperLanguage
                     else ->
@@ -4778,8 +4823,8 @@ class SmartPipeline(
                 if (nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
         }
 
-        // Non-Voz engines do not keep Ear resident
-        if (activeEngine != SttEngine.VOZ_EAR && ear != null) return false
+        // Engines that do not use Ear (or use Remote Ear) do not keep local Ear resident
+        if ((!activeSettings.usesEarLanguageId || activeSettings.isEffectiveRemoteEarActive) && ear != null) return false
 
         // Local AI checks (either CleanupTagger V3.1 or GemmaTextProcessor)
         if (!activeSettings.isLocalLlmEnabled && (gemmaProcessor != null || cleanupTaggerProcessor != null)) {
@@ -4856,9 +4901,8 @@ class SmartPipeline(
 
         val mem = evaluateMemoryPressure()
         if (!mem.isCriticalPressure) {
-            if (activeEngine == SttEngine.VOZ_EAR) {
-                if (activeSettings.earEnabled &&
-                    !activeSettings.remoteEarEnabled &&
+            if (activeSettings.usesEarLanguageId) {
+                if (!activeSettings.remoteEarEnabled &&
                     DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR) &&
                     ear == null
                 ) {
@@ -4895,14 +4939,15 @@ class SmartPipeline(
         if (activeEngine.whisperFamily != null) {
             return activeSettings.whisperLanguage
         }
-        if (activeEngine != SttEngine.VOZ_EAR || !activeSettings.earEnabled) {
+        if (!activeSettings.usesEarLanguageId) {
             return fallbackLanguage
         }
-        // Very short utterances (< 0.9s) do not have enough acoustic context for reliable language ID
-        if (samples.size < 14_400) {
+        // Very short utterances do not have enough acoustic context for reliable language ID
+        val minEarSamples = if (activeEngine == SttEngine.CANARY_1B_V2) 9_600 else 14_400
+        if (samples.size < minEarSamples) {
             return fallbackLanguage
         }
-        if (activeSettings.isRemoteEarActive) {
+        if (activeSettings.isEffectiveRemoteEarActive) {
             return try {
                 setModelActiveStatusLocked(activeSettings, DesertAntModel.EAR, "Detecting language via Remote Ear...")
                 onProgress?.invoke(
@@ -4988,6 +5033,7 @@ class SmartPipeline(
             )
             earWarmedUp = true
             val detectedLang = detection.language?.lowercase(Locale.ROOT)
+            DebugLogManager.logInfo(TAG, "Ear detected '$detectedLang' (reliable=${detection.isReliable}, engine=${activeEngine.id})")
             if (detection.isReliable && detectedLang != null && detectedLang in Voz.supportedLanguages) {
                 detectedLang
             } else {
@@ -5431,12 +5477,10 @@ class SmartPipeline(
             )
         }
 
-        // Ear (skip native load when Ear runs remotely via API or non-Voz engine handles language natively)
-        if (activeSettings.remoteEarEnabled ||
-            activeSettings.activeSttEngine != SttEngine.VOZ_EAR
-        ) {
+        // Ear (skip native load when Ear runs remotely via API or active engine does not use Ear)
+        if (!activeSettings.usesEarLanguageId || activeSettings.remoteEarEnabled) {
             if (ear != null) closeEarLocked()
-        } else if (activeSettings.earEnabled && DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)) {
+        } else if (activeSettings.usesEarLanguageId && DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)) {
             if (ear == null && !mem.isCriticalPressure) {
                 try {
                     updateSingleModelStateLocked(
@@ -5477,7 +5521,7 @@ class SmartPipeline(
                     DebugLogManager.logWarn(TAG, "Ear warm-up deferred", t)
                 }
             }
-        } else if (!activeSettings.earEnabled) {
+        } else if (!activeSettings.usesEarLanguageId) {
             closeEarLocked()
         }
 
@@ -6192,6 +6236,10 @@ class SmartPipeline(
                 if (!activeSettings.isRemoteVozActive && voz != null) count++
                 if (activeSettings.earEnabled && !activeSettings.isRemoteEarActive && ear != null) count++
             }
+            SttEngine.CANARY_1B_V2 -> {
+                if (isSttReadyForEngineLocked(activeSettings)) count++
+                if (activeSettings.canaryAutoLanguage && !activeSettings.isEffectiveRemoteEarActive && ear != null) count++
+            }
             else -> {
                 if (isSttReadyForEngineLocked(activeSettings)) count++
             }
@@ -6261,15 +6309,13 @@ class SmartPipeline(
         val activeEngine = activeSettings.activeSttEngine
         val activeSttModel = activeEngine.desertAntModel
         for (model in DesertAntModel.entries) {
-            if (activeEngine == SttEngine.VOZ_EAR) {
-                if (model == DesertAntModel.VOZ && activeSettings.isRemoteVozActive) {
-                    result[model] = if (activeStageModel == model) ModelLoadState.ACTIVE else ModelLoadState.REMOTE
-                    continue
-                }
-                if (model == DesertAntModel.EAR && activeSettings.isRemoteEarActive) {
-                    result[model] = if (activeStageModel == model) ModelLoadState.ACTIVE else ModelLoadState.REMOTE
-                    continue
-                }
+            if (activeEngine == SttEngine.VOZ_EAR && model == DesertAntModel.VOZ && activeSettings.isRemoteVozActive) {
+                result[model] = if (activeStageModel == model) ModelLoadState.ACTIVE else ModelLoadState.REMOTE
+                continue
+            }
+            if (model == DesertAntModel.EAR && activeSettings.isEffectiveRemoteEarActive) {
+                result[model] = if (activeStageModel == model) ModelLoadState.ACTIVE else ModelLoadState.REMOTE
+                continue
             }
             if (!activeSettings.isModelEnabled(model)) {
                 result[model] = ModelLoadState.DISABLED
@@ -6290,7 +6336,7 @@ class SmartPipeline(
             }
             val instanceLoaded = when {
                 model == activeSttModel -> isSttReadyForEngineLocked(activeSettings)
-                model == DesertAntModel.EAR -> activeEngine == SttEngine.VOZ_EAR && ear != null
+                model == DesertAntModel.EAR -> activeSettings.usesEarLanguageId && ear != null
                 model.isPunctuationModel -> punctRestorer != null && loadedPunctModel?.desertAntModel == model
                 model.isLlmModel -> isActiveLlmLoadedLocked(activeSettings) && activeSettings.selectedLlmModel.desertAntModel == model
                 else -> false
