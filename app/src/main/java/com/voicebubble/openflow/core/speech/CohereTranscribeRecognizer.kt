@@ -73,6 +73,8 @@ object CohereTranscribeFeatureExtractor {
     const val DITHER = 1e-5f
     const val NORM_EPS = 1e-5
     const val MAX_CLIP_SAMPLES = 560_000 // 35s * 16_000 Hz
+    const val FIXED_NPU_MAX_CLIP_SAMPLES = 480_000 // 30s * 16_000 Hz
+    const val FIXED_NPU_ENCODER_FRAMES = 3_001 // validFrames=3000 + 1 trailing zero frame
     const val BOUNDARY_SEARCH_SAMPLES = 80_000 // 5s
     const val ENERGY_WINDOW_SAMPLES = 1_600 // 100ms
     private const val CENTER_OFFSET = FFT_SIZE / 2 // 256
@@ -169,14 +171,17 @@ object CohereTranscribeFeatureExtractor {
         }
     }
 
-    internal fun splitLongAudio(samples: FloatArray): List<FloatArray> {
-        if (samples.size <= MAX_CLIP_SAMPLES) {
+    internal fun splitLongAudio(
+        samples: FloatArray,
+        maxClipSamples: Int = MAX_CLIP_SAMPLES
+    ): List<FloatArray> {
+        if (samples.size <= maxClipSamples) {
             return if (samples.isEmpty()) emptyList() else listOf(samples)
         }
-        val chunks = ArrayList<FloatArray>((samples.size + MAX_CLIP_SAMPLES - 1) / MAX_CLIP_SAMPLES)
+        val chunks = ArrayList<FloatArray>((samples.size + maxClipSamples - 1) / maxClipSamples)
         var start = 0
         while (start < samples.size) {
-            var end = min(start + MAX_CLIP_SAMPLES, samples.size)
+            var end = min(start + maxClipSamples, samples.size)
             if (end < samples.size) {
                 val searchStart = max(start, end - BOUNDARY_SEARCH_SAMPLES)
                 var bestOffset = (searchStart + end) / 2
@@ -202,6 +207,17 @@ object CohereTranscribeFeatureExtractor {
             start = end
         }
         return chunks
+    }
+
+    internal fun padMelToFixedFrames(mel: CohereMelFeatures, targetFrames: Int): FloatArray {
+        val targetSize = targetFrames * NUM_MEL_BINS
+        if (mel.totalFrames == targetFrames && mel.features.size == targetSize) {
+            return mel.features
+        }
+        val out = FloatArray(targetSize)
+        val copyLen = min(mel.features.size, targetSize)
+        System.arraycopy(mel.features, 0, out, 0, copyLen)
+        return out
     }
 
     internal fun extract(
@@ -607,11 +623,13 @@ class CohereTranscribeRecognizer(
     }
 
     private val ortEnv: OrtEnvironment = OrtEnvironment.getEnvironment()
-    private val encOptions: OrtSession.SessionOptions
+    @Volatile
+    private var encOptions: OrtSession.SessionOptions
     private val auxOptions: OrtSession.SessionOptions?
     private val decOptions: OrtSession.SessionOptions
 
-    private val encSession: OrtSession
+    @Volatile
+    private var encSession: OrtSession
     private val cacheInitSession: OrtSession?
     private val decSession: OrtSession
     private val tokenizer: CohereTranscribeTokenizer
@@ -619,11 +637,21 @@ class CohereTranscribeRecognizer(
     private val melMatrix: FloatArray
 
     private val isThreeStage: Boolean = (variant == CohereTranscribeVariant.ONNX_W4A8)
+    private val encModelFile: File
+    private val encQnnCacheDir: File?
+    private val lowMemory: Boolean = lowMemoryPressure
+
+    @Volatile
+    private var fixedEncoderFrames: Int? = null
+    @Volatile
+    private var encoderBackend: NpuHardwareManager.OnnxAcceleratorBackend =
+        NpuHardwareManager.OnnxAcceleratorBackend.CPU
 
     @Volatile
     private var closed = false
 
-    val activeBackendSummary: String
+    @Volatile
+    var activeBackendSummary: String
 
     init {
         val startedMs = SystemClock.elapsedRealtime()
@@ -658,9 +686,50 @@ class CohereTranscribeRecognizer(
         require(encFile.isFile && decFile.isFile && (cacheFile == null || cacheFile.isFile)) {
             "Missing Cohere Transcribe 2 Nano ONNX files in ${modelDir.absolutePath} for ${variant.shortLabel}"
         }
+        encModelFile = encFile
 
-        val allowEncoderNnapi = variant != CohereTranscribeVariant.ONNX_W4A8 &&
-            NpuHardwareManager.shouldAttemptOnnxNnapi(accelerator, hasDynamicShapes = true)
+        val profile = NpuHardwareManager.detectHardwareProfile()
+        val encSymbolicDims: Map<String, Long>
+        val allowEncoderQnn: Boolean
+        val allowEncoderNnapi: Boolean
+        when (variant) {
+            CohereTranscribeVariant.ONNX_FP16 -> {
+                allowEncoderQnn = NpuHardwareManager.shouldAttemptOnnxQnn(
+                    requested = accelerator,
+                    vendor = profile.vendor,
+                    hasDynamicShapes = false
+                )
+                allowEncoderNnapi = profile.vendor != NpuVendor.QUALCOMM_HEXAGON &&
+                    NpuHardwareManager.shouldAttemptOnnxNnapi(accelerator, hasDynamicShapes = false)
+                encSymbolicDims = mapOf(
+                    "frames" to CohereTranscribeFeatureExtractor.FIXED_NPU_ENCODER_FRAMES.toLong()
+                )
+                encQnnCacheDir = NpuHardwareManager.resolveQnnContextCacheDir(
+                    "cohere_${variant.id}_enc_${CohereTranscribeFeatureExtractor.FIXED_NPU_ENCODER_FRAMES}"
+                )
+            }
+            CohereTranscribeVariant.ONNX_INT8 -> {
+                allowEncoderQnn = NpuHardwareManager.shouldAttemptOnnxQnn(
+                    requested = accelerator,
+                    vendor = profile.vendor,
+                    hasDynamicShapes = false
+                )
+                allowEncoderNnapi = false
+                encSymbolicDims = mapOf(
+                    "frames" to CohereTranscribeFeatureExtractor.FIXED_NPU_ENCODER_FRAMES.toLong()
+                )
+                encQnnCacheDir = NpuHardwareManager.resolveQnnContextCacheDir(
+                    "cohere_${variant.id}_enc_${CohereTranscribeFeatureExtractor.FIXED_NPU_ENCODER_FRAMES}"
+                )
+            }
+            CohereTranscribeVariant.ONNX_W4A8 -> {
+                allowEncoderQnn = false
+                allowEncoderNnapi = false
+                encSymbolicDims = emptyMap()
+                encQnnCacheDir = null
+            }
+        }
+
         var encManaged: NpuHardwareManager.ManagedOnnxSession? = null
         var cacheManaged: NpuHardwareManager.ManagedOnnxSession? = null
         var decManaged: NpuHardwareManager.ManagedOnnxSession? = null
@@ -671,7 +740,11 @@ class CohereTranscribeRecognizer(
                 requested = accelerator,
                 lowMemoryPressure = lowMemoryPressure,
                 intraThreadsOverride = if (lowMemoryPressure) 2 else null,
-                allowNnapi = allowEncoderNnapi
+                allowNnapi = allowEncoderNnapi,
+                allowQnn = allowEncoderQnn,
+                allowQnnFp16 = true,
+                symbolicDimOverrides = encSymbolicDims,
+                qnnContextCacheDir = encQnnCacheDir
             )
             if (cacheFile != null) {
                 cacheManaged = NpuHardwareManager.createAcceleratedOnnxSession(
@@ -680,7 +753,8 @@ class CohereTranscribeRecognizer(
                     requested = accelerator,
                     lowMemoryPressure = lowMemoryPressure,
                     intraThreadsOverride = 2,
-                    allowNnapi = false
+                    allowNnapi = false,
+                    allowQnn = false
                 )
             }
             decManaged = NpuHardwareManager.createAcceleratedOnnxSession(
@@ -689,10 +763,17 @@ class CohereTranscribeRecognizer(
                 requested = accelerator,
                 lowMemoryPressure = lowMemoryPressure,
                 intraThreadsOverride = 2,
-                allowNnapi = false
+                allowNnapi = false,
+                allowQnn = false
             )
             encSession = encManaged.session
             encOptions = encManaged.options
+            encoderBackend = encManaged.backend
+            fixedEncoderFrames = if (encManaged.usesHardwareNpu) {
+                CohereTranscribeFeatureExtractor.FIXED_NPU_ENCODER_FRAMES
+            } else {
+                null
+            }
             cacheInitSession = cacheManaged?.session
             auxOptions = cacheManaged?.options
             decSession = decManaged.session
@@ -720,7 +801,12 @@ class CohereTranscribeRecognizer(
         if (closed) {
             throw IllegalStateException("CohereTranscribeRecognizer is closed.")
         }
-        val audioChunks = CohereTranscribeFeatureExtractor.splitLongAudio(samples)
+        val maxSamples = if (fixedEncoderFrames != null) {
+            CohereTranscribeFeatureExtractor.FIXED_NPU_MAX_CLIP_SAMPLES
+        } else {
+            CohereTranscribeFeatureExtractor.MAX_CLIP_SAMPLES
+        }
+        val audioChunks = CohereTranscribeFeatureExtractor.splitLongAudio(samples, maxSamples)
         if (audioChunks.isEmpty()) {
             return Transcription(text = "", words = emptyList(), duration = 0.0)
         }
@@ -744,19 +830,62 @@ class CohereTranscribeRecognizer(
         return buildProportionalWordTimestamps(joined, samples.size)
     }
 
+    private fun fallbackEncoderToCpuLocked(reason: String, failedFixedFrames: Int?) {
+        if (encoderBackend == NpuHardwareManager.OnnxAcceleratorBackend.QNN_HTP && failedFixedFrames != null) {
+            NpuHardwareManager.markQnnContextBlocked(
+                cacheDir = encQnnCacheDir,
+                modelPath = encModelFile.absolutePath,
+                symbolicDims = mapOf("frames" to failedFixedFrames.toLong())
+            )
+        }
+        DebugLogManager.logWarn(
+            TAG,
+            "Cohere encoder runtime failure on $encoderBackend ($reason); falling back to XNNPACK/CPU"
+        )
+        runCatching { encSession.close() }
+        runCatching { encOptions.close() }
+        val cpuManaged = NpuHardwareManager.createAcceleratedOnnxSession(
+            env = ortEnv,
+            modelPath = encModelFile.absolutePath,
+            requested = HardwareAccelerator.CPU,
+            lowMemoryPressure = lowMemory,
+            intraThreadsOverride = if (lowMemory) 2 else null,
+            allowNnapi = false,
+            allowQnn = false
+        )
+        encSession = cpuManaged.session
+        encOptions = cpuManaged.options
+        encoderBackend = cpuManaged.backend
+        fixedEncoderFrames = null
+        activeBackendSummary = "${variant.shortLabel} · ${cpuManaged.providerSummary}"
+    }
+
     private fun decodeMergedChunk(
         mel: CohereMelFeatures,
         promptIds: LongArray,
-        eosId: Int
+        eosId: Int,
+        allowRuntimeFallback: Boolean = true
     ): List<Int> {
+        val activeFixedFrames = fixedEncoderFrames
+        val effectiveFrames = activeFixedFrames ?: mel.totalFrames
+        val effectiveFeatures = if (activeFixedFrames != null) {
+            CohereTranscribeFeatureExtractor.padMelToFixedFrames(mel, activeFixedFrames)
+        } else {
+            mel.features
+        }
+        val effectiveValidFrames = if (activeFixedFrames != null) {
+            mel.validFrames.coerceAtMost(activeFixedFrames)
+        } else {
+            mel.validFrames
+        }
         val featTensor = OnnxTensor.createTensor(
             ortEnv,
-            FloatBuffer.wrap(mel.features),
-            longArrayOf(1L, mel.totalFrames.toLong(), CohereTranscribeFeatureExtractor.NUM_MEL_BINS.toLong())
+            FloatBuffer.wrap(effectiveFeatures),
+            longArrayOf(1L, effectiveFrames.toLong(), CohereTranscribeFeatureExtractor.NUM_MEL_BINS.toLong())
         )
         val lenTensor = OnnxTensor.createTensor(
             ortEnv,
-            LongBuffer.wrap(longArrayOf(mel.validFrames.toLong())),
+            LongBuffer.wrap(longArrayOf(effectiveValidFrames.toLong())),
             longArrayOf(1L)
         )
         var encResult: OrtSession.Result? = null
@@ -765,12 +894,22 @@ class CohereTranscribeRecognizer(
         val emptyPastTensors = ArrayList<OnnxTensor>()
 
         try {
-            encResult = encSession.run(
-                mapOf(
-                    "input_features" to featTensor,
-                    "input_lengths" to lenTensor
+            encResult = try {
+                encSession.run(
+                    mapOf(
+                        "input_features" to featTensor,
+                        "input_lengths" to lenTensor
+                    )
                 )
-            )
+            } catch (t: Throwable) {
+                if (allowRuntimeFallback && activeFixedFrames != null) {
+                    runCatching { featTensor.close() }
+                    runCatching { lenTensor.close() }
+                    fallbackEncoderToCpuLocked(t.message ?: t.javaClass.simpleName, activeFixedFrames)
+                    return decodeMergedChunk(mel, promptIds, eosId, allowRuntimeFallback = false)
+                }
+                throw t
+            }
             val hiddenTensor = encResult["last_hidden_state"].orElse(null) as? OnnxTensor
                 ?: throw IllegalStateException("Missing last_hidden_state from Cohere encoder")
             val sEnc = hiddenTensor.info.shape[1]
@@ -785,7 +924,7 @@ class CohereTranscribeRecognizer(
             }
 
             // Compute valid encoder frame count: (v - 1) / 2 + 1 applied 3 times (subsampling factor 8)
-            var validEnc = mel.validFrames.toLong()
+            var validEnc = effectiveValidFrames.toLong()
             repeat(3) {
                 if (validEnc > 0L) validEnc = (validEnc - 1L) / 2L + 1L
             }

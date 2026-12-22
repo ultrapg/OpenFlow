@@ -677,7 +677,7 @@ enum class CohereTranscribeVariant(
         displayLabel = "ONNX INT8",
         estimatedSizeMb = 613,
         approxSizeLabel = "~613 MB",
-        summary = "Balanced · default"
+        summary = "Balanced · NPU/CPU"
     ),
     ONNX_W4A8(
         id = "onnx_w4a8",
@@ -693,7 +693,7 @@ enum class CohereTranscribeVariant(
         displayLabel = "ONNX FP16",
         estimatedSizeMb = 839,
         approxSizeLabel = "~839 MB",
-        summary = "FP16 encoder"
+        summary = "FP16 · Best NPU"
     );
 
     companion object {
@@ -4221,6 +4221,9 @@ object DesertAntModelStorage {
             aotRoot.listFiles()?.filter { it.isDirectory && it.name.startsWith("stt_parakeet_v3_") }?.let { result.addAll(it) }
             result.add(File(npuCacheRoot, "parakeet_v3_xnn"))
             result.add(File(npuCacheRoot, "parakeet_v3_gpu"))
+        } else if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) {
+            val ortQnnRoot = File(appCtx.noBackupFilesDir, NpuHardwareManager.ORT_QNN_CTX_CACHE_DIR_NAME)
+            ortQnnRoot.listFiles()?.filter { it.isDirectory && it.name.startsWith("cohere_") }?.let { result.addAll(it) }
         } else {
             val family = WhisperModelFamily.fromDesertAntModel(model)
             if (family != null) {
@@ -4787,7 +4790,21 @@ object DesertAntModelStorage {
     ): Long {
         val root = modelCacheRoot(context, DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
         val revisionDir = modelRevisionDir(context, DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
-        return deleteCohereVariantInDir(root, revisionDir, variant)
+        var freed = deleteCohereVariantInDir(root, revisionDir, variant)
+        val ortQnnRoot = File(context.applicationContext.noBackupFilesDir, NpuHardwareManager.ORT_QNN_CTX_CACHE_DIR_NAME)
+        val prefix = "cohere_${variant.id}_"
+        ortQnnRoot.listFiles()
+            ?.filter { it.isDirectory && it.name.startsWith(prefix) }
+            ?.forEach { cacheDir ->
+                val cacheBytes = computeDirectoryBytes(cacheDir)
+                if (deleteModelDirectoryTree(cacheDir)) {
+                    freed += cacheBytes
+                }
+            }
+        if (freed > 0L) {
+            notifyStorageChanged()
+        }
+        return freed
     }
 
     /**

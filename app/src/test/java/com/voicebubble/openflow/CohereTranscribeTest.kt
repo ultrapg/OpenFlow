@@ -92,6 +92,38 @@ class CohereTranscribeTest {
         assertEquals(CohereTranscribeVariant.ONNX_FP16, CohereTranscribeVariant.fromId("onnx_fp16"))
         assertEquals(CohereTranscribeVariant.ONNX_INT8, CohereTranscribeVariant.fromId("unknown"))
 
+        // Fixed 30s NPU chunking and mel zero-padding
+        val longAudio = FloatArray(1_100_000) { idx ->
+            (0.1 * sin(2.0 * PI * 440.0 * idx / CohereTranscribeFeatureExtractor.SAMPLE_RATE)).toFloat()
+        }
+        val npuChunks = CohereTranscribeFeatureExtractor.splitLongAudio(
+            longAudio,
+            CohereTranscribeFeatureExtractor.FIXED_NPU_MAX_CLIP_SAMPLES
+        )
+        assertTrue(npuChunks.size >= 3)
+        for (chunk in npuChunks) {
+            assertTrue(
+                "Chunk exceeded FIXED_NPU_MAX_CLIP_SAMPLES: ${chunk.size}",
+                chunk.size <= CohereTranscribeFeatureExtractor.FIXED_NPU_MAX_CLIP_SAMPLES
+            )
+        }
+        val shortMel = CohereTranscribeFeatureExtractor.extract(FloatArray(16_000) { 0.05f })
+        assertTrue(shortMel.totalFrames < CohereTranscribeFeatureExtractor.FIXED_NPU_ENCODER_FRAMES)
+        val padded = CohereTranscribeFeatureExtractor.padMelToFixedFrames(
+            shortMel,
+            CohereTranscribeFeatureExtractor.FIXED_NPU_ENCODER_FRAMES
+        )
+        assertEquals(
+            CohereTranscribeFeatureExtractor.FIXED_NPU_ENCODER_FRAMES * CohereTranscribeFeatureExtractor.NUM_MEL_BINS,
+            padded.size
+        )
+        for (i in shortMel.features.indices) {
+            assertEquals(shortMel.features[i], padded[i], 0.0f)
+        }
+        for (i in shortMel.features.size until padded.size) {
+            assertEquals(0.0f, padded[i], 0.0f)
+        }
+
         assertEquals(CohereTranscriptMode.CLEAN, CohereTranscriptMode.fromId("clean"))
         assertEquals(CohereTranscriptMode.VERBATIM, CohereTranscriptMode.fromId("verbatim"))
         assertEquals(CohereTranscriptMode.VERBATIM, CohereTranscriptMode.fromId(null))

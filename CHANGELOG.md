@@ -2,6 +2,18 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.59.0] - 2026-12-22
+
+### Added
+- **NPU Acceleration for Cohere Transcribe 2 Nano (`app/build.gradle.kts`, `NpuHardwareManager`, `CohereTranscribeRecognizer`, `ModelSettings`, `SpeechRecognitionSettingsSection`):**
+  - Switched ONNX Runtime to **`onnxruntime-android-qnn:1.27.0`** (excluding transitive `qnn-runtime:2.42.0` so OpenFlow reuses its bundled QAIRT `2.52.0` `libQnnHtp.so`, `libQnnHtpPrepare.so`, `libQnnSystem.so`, and `V68–V85` stubs/skels with zero duplicate QNN binaries).
+  - Enabled fixed `30s` (`3001`-frame) padded encoder execution **strictly for Cohere Transcribe 2 Nano** (leaving Nemotron, Punct, MiniLM, CleanupTagger, Fluid Speech Pro, Whisper, and Parakeet ONNX unchanged):
+    - **`ONNX_FP16`:** Qualcomm **QNN HTP EP** (`enable_htp_fp16_precision=1`) on Snapdragon NPUs and **Android NNAPI** (`samsung-enn` / Neuron / EdgeTPU) on Exynos/MediaTek/Tensor devices, with automatic XNNPACK CPU fallback.
+    - **`ONNX_INT8`:** Qualcomm **QNN HTP EP** on Snapdragon NPUs (XNNPACK CPU on non-Qualcomm devices since Android NNAPI rejects `DynamicQuantizeLinear`).
+    - **`ONNX_W4A8`:** stays on CPU XNNPACK (`4-bit MatMulNBits`).
+    - Decoder and `cache_init` stages remain on XNNPACK CPU.
+  - Added crash-safe QNN context caching (`noBackupFilesDir/ort_qnn_ctx_cache/cohere_*`) with lockfile crash-loop blocking, single-shot runtime failure fallback to XNNPACK/CPU, accurate storage accounting/cleanup in `DesertAntModelStorage`, and NPU status indicators inside `CohereTranscribeVariantSelector`.
+
 ## [2.58.0] - 2026-12-22
 
 ### Fixed

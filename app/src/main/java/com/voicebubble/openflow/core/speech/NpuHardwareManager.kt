@@ -28,8 +28,10 @@ import com.google.ai.edge.litert.Environment
 import com.voicebubble.openflow.core.debug.DebugLogManager
 import com.voicebubble.openflow.settings.HardwareAccelerator
 import java.io.File
+import java.io.FileOutputStream
 import java.util.EnumSet
 import java.util.Locale
+import org.json.JSONObject
 
 enum class NpuVendor(val displayName: String, val runtimeName: String) {
     QUALCOMM_HEXAGON("Qualcomm Hexagon NPU", "QNN HTP / FastRPC CDSP"),
@@ -81,6 +83,11 @@ data class NpuHardwareProfile(
 object NpuHardwareManager {
 
     private const val TAG = "NpuHardwareManager"
+    const val ORT_QNN_CTX_CACHE_DIR_NAME = "ort_qnn_ctx_cache"
+    internal const val ORT_QNN_LOCK_FILE = "_qnn_compile.lock"
+    internal const val ORT_QNN_BLOCKED_FILE = "_qnn_blocked.stamp"
+    internal const val ORT_QNN_META_FILE = "_qnn_ctx_meta.json"
+    internal const val ORT_QNN_CTX_MODEL_FILE = "model_ctx.onnx"
 
     private val VENDOR_LIB_DIRS = listOf(
         "/vendor/lib64",
@@ -677,6 +684,13 @@ object NpuHardwareManager {
         }
     }
 
+    enum class OnnxAcceleratorBackend {
+        QNN_HTP,
+        NNAPI,
+        XNNPACK,
+        CPU
+    }
+
     /**
      * Owns an initialized [OrtSession] together with its [OrtSession.SessionOptions] and a
      * concise human-readable summary of the active ONNX Runtime execution provider cascade.
@@ -684,13 +698,33 @@ object NpuHardwareManager {
     data class ManagedOnnxSession(
         val session: OrtSession,
         val options: OrtSession.SessionOptions,
-        val providerSummary: String
+        val providerSummary: String,
+        val backend: OnnxAcceleratorBackend = OnnxAcceleratorBackend.CPU
     ) : AutoCloseable {
+        val usesHardwareNpu: Boolean
+            get() = backend == OnnxAcceleratorBackend.QNN_HTP || backend == OnnxAcceleratorBackend.NNAPI
+
         override fun close() {
             runCatching { session.close() }
             runCatching { options.close() }
         }
     }
+
+    internal enum class QnnCacheInspectState {
+        BLOCKED,
+        READY_CACHED,
+        NEEDS_COMPILE
+    }
+
+    internal fun shouldAttemptOnnxQnn(
+        requested: HardwareAccelerator,
+        vendor: NpuVendor,
+        hasDynamicShapes: Boolean = false
+    ): Boolean =
+        !hasDynamicShapes &&
+            vendor == NpuVendor.QUALCOMM_HEXAGON &&
+            requested != HardwareAccelerator.CPU &&
+            requested != HardwareAccelerator.GPU
 
     internal fun shouldAttemptOnnxNnapi(
         requested: HardwareAccelerator,
@@ -699,6 +733,101 @@ object NpuHardwareManager {
         !hasDynamicShapes &&
             requested != HardwareAccelerator.CPU &&
             requested != HardwareAccelerator.GPU
+
+    fun resolveQnnContextCacheDir(cacheKey: String): File? {
+        val appCtx = cachedAppContext ?: return null
+        return File(File(appCtx.noBackupFilesDir, ORT_QNN_CTX_CACHE_DIR_NAME), cacheKey)
+    }
+
+    internal fun computeOnnxModelFingerprint(
+        modelFile: File,
+        symbolicDims: Map<String, Long>
+    ): String {
+        val sidecarBytes = listOf(
+            File(modelFile.parentFile, "${modelFile.name}_data"),
+            File(modelFile.parentFile, "${modelFile.name}.data")
+        ).firstOrNull { it.isFile }?.length() ?: 0L
+        val dimsPart = symbolicDims.entries
+            .sortedBy { it.key }
+            .joinToString(",") { "${it.key}=${it.value}" }
+        return "${modelFile.name}:${modelFile.length()}:${modelFile.lastModified()}:$sidecarBytes:qnn_${LiteRtNpuLibraryManager.QAIRT_VERSION}:$dimsPart"
+    }
+
+    private fun clearQnnCacheArtifacts(cacheDir: File, keepBlockedStamp: Boolean = false) {
+        if (!cacheDir.exists()) return
+        cacheDir.listFiles()?.forEach { child ->
+            if (keepBlockedStamp && child.name == ORT_QNN_BLOCKED_FILE) return@forEach
+            runCatching {
+                if (child.isDirectory) child.deleteRecursively() else child.delete()
+            }
+        }
+    }
+
+    private fun syncWriteQnnText(target: File, content: String) {
+        target.parentFile?.mkdirs()
+        FileOutputStream(target, false).use { out ->
+            out.write(content.toByteArray(Charsets.UTF_8))
+            out.flush()
+            runCatching { out.fd.sync() }
+        }
+    }
+
+    internal fun markQnnContextCacheBlocked(
+        cacheDir: File,
+        expectedSourceFp: String,
+        buildFingerprint: String
+    ) {
+        cacheDir.mkdirs()
+        clearQnnCacheArtifacts(cacheDir, keepBlockedStamp = false)
+        runCatching {
+            syncWriteQnnText(File(cacheDir, ORT_QNN_BLOCKED_FILE), "$expectedSourceFp|$buildFingerprint")
+        }
+    }
+
+    fun markQnnContextBlocked(
+        cacheDir: File?,
+        modelPath: String,
+        symbolicDims: Map<String, Long>
+    ) {
+        val dir = cacheDir ?: return
+        val buildFp = runCatching { Build.FINGERPRINT?.takeIf { it.isNotBlank() } }.getOrNull() ?: "unknown"
+        val sourceFp = computeOnnxModelFingerprint(File(modelPath), symbolicDims)
+        markQnnContextCacheBlocked(dir, sourceFp, buildFp)
+    }
+
+    internal fun inspectQnnContextCacheDir(
+        cacheDir: File,
+        expectedSourceFp: String,
+        buildFingerprint: String
+    ): QnnCacheInspectState {
+        if (!cacheDir.exists()) return QnnCacheInspectState.NEEDS_COMPILE
+        val stampValue = "$expectedSourceFp|$buildFingerprint"
+        val lockFile = File(cacheDir, ORT_QNN_LOCK_FILE)
+        val blockedFile = File(cacheDir, ORT_QNN_BLOCKED_FILE)
+        if (lockFile.exists()) {
+            runCatching { lockFile.delete() }
+            markQnnContextCacheBlocked(cacheDir, expectedSourceFp, buildFingerprint)
+            return QnnCacheInspectState.BLOCKED
+        }
+        if (blockedFile.isFile) {
+            val saved = runCatching { blockedFile.readText(Charsets.UTF_8).trim() }.getOrNull()
+            if (saved == stampValue) {
+                return QnnCacheInspectState.BLOCKED
+            }
+            runCatching { blockedFile.delete() }
+        }
+        val ctxModel = File(cacheDir, ORT_QNN_CTX_MODEL_FILE)
+        val metaFile = File(cacheDir, ORT_QNN_META_FILE)
+        if (ctxModel.isFile && ctxModel.length() > 0L && metaFile.isFile) {
+            val matched = runCatching {
+                val obj = JSONObject(metaFile.readText(Charsets.UTF_8))
+                obj.optString("sourceFp") == expectedSourceFp &&
+                    obj.optString("buildFp") == buildFingerprint
+            }.getOrDefault(false)
+            if (matched) return QnnCacheInspectState.READY_CACHED
+        }
+        return QnnCacheInspectState.NEEDS_COMPILE
+    }
 
     /**
      * Configures an ONNX Runtime [OrtSession.SessionOptions] instance to maximize NPU/GPU/SIMD
@@ -784,9 +913,10 @@ object NpuHardwareManager {
 
     /**
      * Creates an [OrtSession] using [requested] hardware acceleration with an automatic safe cascade:
-     * 1. NPU/GPU + XNNPACK + CPU (when [allowNnapi] is true and [requested] permits NPU/GPU acceleration)
-     * 2. XNNPACK SIMD + CPU fallback if NNAPI session compilation rejects graph ops
-     * 3. Pure ONNX Runtime CPU fallback
+     * 1. Opt-in Qualcomm QNN HTP NPU (with crash-safe context caching when [qnnContextCacheDir] is provided)
+     * 2. Android NNAPI NPU/GPU + XNNPACK + CPU (when [allowNnapi] is true and [requested] permits NPU/GPU)
+     * 3. XNNPACK SIMD + CPU fallback
+     * 4. Pure ONNX Runtime CPU fallback
      */
     fun createAcceleratedOnnxSession(
         env: OrtEnvironment,
@@ -796,11 +926,166 @@ object NpuHardwareManager {
         intraThreadsOverride: Int? = null,
         allowNnapi: Boolean = true,
         allowNnapiFp16: Boolean = true,
-        disablePrepacking: Boolean = false
+        disablePrepacking: Boolean = false,
+        allowQnn: Boolean = false,
+        allowQnnFp16: Boolean = true,
+        symbolicDimOverrides: Map<String, Long> = emptyMap(),
+        qnnContextCacheDir: File? = null,
+        minContextCacheFreeBytes: Long = 2_000_000_000L
     ): ManagedOnnxSession {
+        val profile = detectHardwareProfile()
+        val threads = (intraThreadsOverride ?: profile.recommendedCpuThreads).let { base ->
+            if (lowMemoryPressure) base.coerceAtMost(3) else base
+        }.coerceAtLeast(1)
+
+        // Stage 1: Opt-in Qualcomm QNN HTP EP (static symbolic dims + crash-safe EPContext caching)
+        if (allowQnn &&
+            !lowMemoryPressure &&
+            shouldAttemptOnnxQnn(requested, profile.vendor, hasDynamicShapes = false)
+        ) {
+            val appCtx = cachedAppContext
+            val nativeLibDir = appCtx?.applicationInfo?.nativeLibraryDir
+                ?.takeIf { it.isNotBlank() }
+                ?.let { File(it) }
+            val qnnHtpLib = nativeLibDir?.let { File(it, "libQnnHtp.so") }?.takeIf { it.isFile }
+            val qnnPrepareLib = nativeLibDir?.let { File(it, LiteRtNpuLibraryManager.QAIRT_PREPARE_LIB_NAME) }
+                ?.takeIf { it.isFile }
+
+            if (appCtx != null && qnnHtpLib != null && qnnPrepareLib != null) {
+                val skelDir = runCatching { LiteRtNpuLibraryManager.stageQairtRuntime(appCtx) }.getOrNull()
+                if (skelDir != null) {
+                    val baseDspPath = profile.dspLibraryPath
+                        ?: "/vendor/lib/rfsa/adsp;/system/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp"
+                    val existingAdsp = runCatching { Os.getenv("ADSP_LIBRARY_PATH") }.getOrNull()
+                    val existingCdsp = runCatching { Os.getenv("CDSP_LIBRARY_PATH") }.getOrNull()
+                    val dspPath = mergeDspLibraryPath(
+                        prependDir = skelDir.absolutePath,
+                        existingEnv = listOfNotNull(existingAdsp, existingCdsp).joinToString(";"),
+                        fallbackBase = baseDspPath
+                    )
+                    runCatching {
+                        Os.setenv("ADSP_LIBRARY_PATH", dspPath, true)
+                        Os.setenv("CDSP_LIBRARY_PATH", dspPath, true)
+                        Os.setenv("QNN_LIBRARY_PATH", nativeLibDir.absolutePath, true)
+                    }
+                }
+
+                val buildFp = runCatching { Build.FINGERPRINT?.takeIf { it.isNotBlank() } }.getOrNull() ?: "unknown"
+                val sourceFp = computeOnnxModelFingerprint(File(modelPath), symbolicDimOverrides)
+                val cacheState = if (qnnContextCacheDir != null) {
+                    inspectQnnContextCacheDir(qnnContextCacheDir, sourceFp, buildFp)
+                } else {
+                    QnnCacheInspectState.NEEDS_COMPILE
+                }
+                val qnnOptionsMap = linkedMapOf(
+                    "backend_path" to qnnHtpLib.absolutePath,
+                    "htp_performance_mode" to if (lowMemoryPressure) "balanced" else "sustained_high_performance",
+                    "enable_htp_fp16_precision" to if (allowQnnFp16) "1" else "0",
+                    "htp_graph_finalization_optimization_mode" to "2"
+                )
+                val summary = "QNN HTP (${profile.npuArchitecture}) -> XNNPACK"
+
+                if (cacheState == QnnCacheInspectState.BLOCKED) {
+                    DebugLogManager.logInfo(
+                        TAG,
+                        "Skipping QNN HTP for ${File(modelPath).name} (blocked after prior crash/failure on this build)"
+                    )
+                } else {
+                    if (cacheState == QnnCacheInspectState.READY_CACHED && qnnContextCacheDir != null) {
+                        val ctxFile = File(qnnContextCacheDir, ORT_QNN_CTX_MODEL_FILE)
+                        val cachedOpts = OrtSession.SessionOptions()
+                        try {
+                            cachedOpts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                            cachedOpts.setIntraOpNumThreads(threads)
+                            cachedOpts.setInterOpNumThreads(1)
+                            cachedOpts.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+                            cachedOpts.addQnn(qnnOptionsMap)
+                            runCatching { cachedOpts.addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
+                            runCatching { cachedOpts.addCPU(true) }
+                            val session = env.createSession(ctxFile.absolutePath, cachedOpts)
+                            DebugLogManager.logInfo(TAG, "Loaded cached QNN HTP context for ${File(modelPath).name}")
+                            return ManagedOnnxSession(session, cachedOpts, "$summary (cached)", OnnxAcceleratorBackend.QNN_HTP)
+                        } catch (t: Throwable) {
+                            runCatching { cachedOpts.close() }
+                            clearQnnCacheArtifacts(qnnContextCacheDir, keepBlockedStamp = false)
+                            DebugLogManager.logWarn(
+                                TAG,
+                                "Cached QNN HTP context load failed for ${File(modelPath).name} (${t.message}); recompiling"
+                            )
+                        }
+                    }
+
+                    val compileOpts = OrtSession.SessionOptions()
+                    val lockFile = qnnContextCacheDir?.let { File(it, ORT_QNN_LOCK_FILE) }
+                    val ctxFile = qnnContextCacheDir?.let { File(it, ORT_QNN_CTX_MODEL_FILE) }
+                    val dumpContext = qnnContextCacheDir != null && run {
+                        qnnContextCacheDir.mkdirs()
+                        clearQnnCacheArtifacts(qnnContextCacheDir, keepBlockedStamp = false)
+                        qnnContextCacheDir.usableSpace >= minContextCacheFreeBytes
+                    }
+                    try {
+                        compileOpts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                        compileOpts.setIntraOpNumThreads(threads)
+                        compileOpts.setInterOpNumThreads(1)
+                        compileOpts.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+                        for ((dimName, dimVal) in symbolicDimOverrides) {
+                            compileOpts.setSymbolicDimensionValue(dimName, dimVal)
+                        }
+                        if (dumpContext && lockFile != null && ctxFile != null) {
+                            syncWriteQnnText(lockFile, System.currentTimeMillis().toString())
+                            compileOpts.addConfigEntry("ep.context_enable", "1")
+                            compileOpts.addConfigEntry("ep.context_embed_mode", "0")
+                            compileOpts.addConfigEntry("ep.context_file_path", ctxFile.absolutePath)
+                            compileOpts.addConfigEntry(
+                                "ep.context_model_external_initializers_file_name",
+                                "${ctxFile.name}.data"
+                            )
+                        }
+                        compileOpts.addQnn(qnnOptionsMap)
+                        runCatching { compileOpts.addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
+                        runCatching { compileOpts.addCPU(true) }
+                        val session = env.createSession(modelPath, compileOpts)
+                        if (dumpContext && qnnContextCacheDir != null && ctxFile != null &&
+                            ctxFile.isFile && ctxFile.length() > 0L
+                        ) {
+                            val meta = JSONObject()
+                                .put("sourceFp", sourceFp)
+                                .put("buildFp", buildFp)
+                                .put("qairtVersion", LiteRtNpuLibraryManager.QAIRT_VERSION)
+                            runCatching {
+                                syncWriteQnnText(File(qnnContextCacheDir, ORT_QNN_META_FILE), meta.toString())
+                            }
+                        }
+                        DebugLogManager.logInfo(
+                            TAG,
+                            "Created QNN HTP session for ${File(modelPath).name} (contextCached=$dumpContext, dims=$symbolicDimOverrides)"
+                        )
+                        return ManagedOnnxSession(session, compileOpts, summary, OnnxAcceleratorBackend.QNN_HTP)
+                    } catch (t: Throwable) {
+                        runCatching { compileOpts.close() }
+                        if (qnnContextCacheDir != null) {
+                            clearQnnCacheArtifacts(qnnContextCacheDir, keepBlockedStamp = false)
+                        }
+                        DebugLogManager.logWarn(
+                            TAG,
+                            "ONNX QNN HTP session creation failed for ${File(modelPath).name} (${t.message}); falling back"
+                        )
+                    } finally {
+                        if (lockFile != null) {
+                            runCatching { lockFile.delete() }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Stage 2: Android NNAPI NPU/GPU + XNNPACK + CPU
         val attemptNnapi = allowNnapi && !lowMemoryPressure && requested != HardwareAccelerator.CPU
         if (attemptNnapi) {
             val nnapiOptions = OrtSession.SessionOptions()
+            for ((dimName, dimVal) in symbolicDimOverrides) {
+                runCatching { nnapiOptions.setSymbolicDimensionValue(dimName, dimVal) }
+            }
             val nnapiSummary = configureOnnxSessionForNpu(
                 sessionOptions = nnapiOptions,
                 requested = requested,
@@ -813,7 +1098,7 @@ object NpuHardwareManager {
             )
             try {
                 val session = env.createSession(modelPath, nnapiOptions)
-                return ManagedOnnxSession(session, nnapiOptions, nnapiSummary)
+                return ManagedOnnxSession(session, nnapiOptions, nnapiSummary, OnnxAcceleratorBackend.NNAPI)
             } catch (t: Throwable) {
                 runCatching { nnapiOptions.close() }
                 DebugLogManager.logWarn(
@@ -823,6 +1108,7 @@ object NpuHardwareManager {
             }
         }
 
+        // Stage 3: XNNPACK SIMD + CPU (keep dynamic shapes unpadded for fast variable-length CPU runs)
         val xnnOptions = OrtSession.SessionOptions()
         val xnnSummary = configureOnnxSessionForNpu(
             sessionOptions = xnnOptions,
@@ -835,7 +1121,7 @@ object NpuHardwareManager {
         )
         try {
             val session = env.createSession(modelPath, xnnOptions)
-            return ManagedOnnxSession(session, xnnOptions, xnnSummary)
+            return ManagedOnnxSession(session, xnnOptions, xnnSummary, OnnxAcceleratorBackend.XNNPACK)
         } catch (t: Throwable) {
             runCatching { xnnOptions.close() }
             DebugLogManager.logWarn(
@@ -844,6 +1130,7 @@ object NpuHardwareManager {
             )
         }
 
+        // Stage 4: Pure CPU
         val cpuOptions = OrtSession.SessionOptions()
         val cpuSummary = configureOnnxSessionForNpu(
             sessionOptions = cpuOptions,
@@ -856,7 +1143,7 @@ object NpuHardwareManager {
         )
         return try {
             val session = env.createSession(modelPath, cpuOptions)
-            ManagedOnnxSession(session, cpuOptions, cpuSummary)
+            ManagedOnnxSession(session, cpuOptions, cpuSummary, OnnxAcceleratorBackend.CPU)
         } catch (t: Throwable) {
             runCatching { cpuOptions.close() }
             throw t

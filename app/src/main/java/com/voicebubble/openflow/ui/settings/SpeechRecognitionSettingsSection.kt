@@ -7046,6 +7046,28 @@ internal fun CohereTranscribeVariantSelector(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        val npuProfile = remember { NpuHardwareManager.detectHardwareProfile() }
+        val isQualcomm = npuProfile.vendor == NpuVendor.QUALCOMM_HEXAGON
+        val hasNnapiNpu = npuProfile.vendor == NpuVendor.SAMSUNG_EXYNOS ||
+            npuProfile.vendor == NpuVendor.MEDIATEK_NEUROPILOT ||
+            npuProfile.vendor == NpuVendor.GOOGLE_TENSOR
+        val (npuStatusText, isNpuHighlight) = when (selectedVariant) {
+            CohereTranscribeVariant.ONNX_FP16 -> when {
+                isQualcomm -> "NPU ready: ${npuProfile.npuArchitecture} (QNN HTP FP16)" to true
+                hasNnapiNpu -> "NPU / NNAPI (${npuProfile.npuArchitecture}) · XNNPACK fallback" to false
+                else -> "CPU XNNPACK" to false
+            }
+            CohereTranscribeVariant.ONNX_INT8 -> when {
+                isQualcomm -> "NPU ready: ${npuProfile.npuArchitecture} (QNN HTP INT8)" to true
+                else -> "CPU XNNPACK (switch to FP16 for NNAPI NPU)" to false
+            }
+            CohereTranscribeVariant.ONNX_W4A8 -> "CPU XNNPACK (4-bit MatMulNBits)" to false
+        }
+        Text(
+            text = npuStatusText,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isNpuHighlight) statusGreenText() else MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

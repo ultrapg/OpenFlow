@@ -808,6 +808,76 @@ class ExynosAndAotCompilerTest {
     }
 
     @Test
+    fun `shouldAttemptOnnxQnn gates QNN HTP to static Qualcomm AUTO or NPU only`() {
+        assertTrue(NpuHardwareManager.shouldAttemptOnnxQnn(HardwareAccelerator.AUTO, NpuVendor.QUALCOMM_HEXAGON))
+        assertTrue(NpuHardwareManager.shouldAttemptOnnxQnn(HardwareAccelerator.NPU, NpuVendor.QUALCOMM_HEXAGON))
+        assertFalse(NpuHardwareManager.shouldAttemptOnnxQnn(HardwareAccelerator.GPU, NpuVendor.QUALCOMM_HEXAGON))
+        assertFalse(NpuHardwareManager.shouldAttemptOnnxQnn(HardwareAccelerator.CPU, NpuVendor.QUALCOMM_HEXAGON))
+        assertFalse(
+            NpuHardwareManager.shouldAttemptOnnxQnn(
+                HardwareAccelerator.AUTO,
+                NpuVendor.QUALCOMM_HEXAGON,
+                hasDynamicShapes = true
+            )
+        )
+        for (vendor in listOf(NpuVendor.SAMSUNG_EXYNOS, NpuVendor.MEDIATEK_NEUROPILOT, NpuVendor.GOOGLE_TENSOR, NpuVendor.NONE)) {
+            assertFalse(NpuHardwareManager.shouldAttemptOnnxQnn(HardwareAccelerator.AUTO, vendor))
+        }
+    }
+
+    @Test
+    fun `inspectQnnContextCacheDir manages cached, stale, crash-lock blocked, and unblocked states`() {
+        val tempRoot = Files.createTempDirectory("ort_qnn_cache_test").toFile()
+        try {
+            val cacheDir = File(tempRoot, "cohere_onnx_fp16_enc_3001")
+            val srcFp = "encoder_model_fp16.onnx:959736:1700000000:733889024:qnn_2.52:frames=3001"
+            val buildFp = "nothing/pong/15/AP3A"
+
+            assertEquals(
+                NpuHardwareManager.QnnCacheInspectState.NEEDS_COMPILE,
+                NpuHardwareManager.inspectQnnContextCacheDir(cacheDir, srcFp, buildFp)
+            )
+
+            cacheDir.mkdirs()
+            File(cacheDir, NpuHardwareManager.ORT_QNN_CTX_MODEL_FILE).writeBytes(ByteArray(128))
+            File(cacheDir, NpuHardwareManager.ORT_QNN_META_FILE).writeText(
+                """{"sourceFp":"$srcFp","buildFp":"$buildFp"}"""
+            )
+            assertEquals(
+                NpuHardwareManager.QnnCacheInspectState.READY_CACHED,
+                NpuHardwareManager.inspectQnnContextCacheDir(cacheDir, srcFp, buildFp)
+            )
+            assertEquals(
+                NpuHardwareManager.QnnCacheInspectState.NEEDS_COMPILE,
+                NpuHardwareManager.inspectQnnContextCacheDir(cacheDir, srcFp, "nothing/pong/16/BP2A")
+            )
+
+            // Lingering compile lockfile simulates a native crash -> clears cache and marks BLOCKED
+            File(cacheDir, NpuHardwareManager.ORT_QNN_LOCK_FILE).writeText("1")
+            assertEquals(
+                NpuHardwareManager.QnnCacheInspectState.BLOCKED,
+                NpuHardwareManager.inspectQnnContextCacheDir(cacheDir, srcFp, buildFp)
+            )
+            assertFalse(File(cacheDir, NpuHardwareManager.ORT_QNN_LOCK_FILE).exists())
+            assertFalse(File(cacheDir, NpuHardwareManager.ORT_QNN_CTX_MODEL_FILE).exists())
+            assertTrue(File(cacheDir, NpuHardwareManager.ORT_QNN_BLOCKED_FILE).isFile)
+
+            // Same build stays BLOCKED; newer build fingerprint unblocks
+            assertEquals(
+                NpuHardwareManager.QnnCacheInspectState.BLOCKED,
+                NpuHardwareManager.inspectQnnContextCacheDir(cacheDir, srcFp, buildFp)
+            )
+            assertEquals(
+                NpuHardwareManager.QnnCacheInspectState.NEEDS_COMPILE,
+                NpuHardwareManager.inspectQnnContextCacheDir(cacheDir, srcFp, "nothing/pong/16/BP2A")
+            )
+            assertFalse(File(cacheDir, NpuHardwareManager.ORT_QNN_BLOCKED_FILE).exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `isServiceListedInEnabledSetting matches full short and multi-service entries only`() {
         val pkg = "com.voicebubble.openflow"
         val cls = "com.voicebubble.openflow.core.accessibility.TextInjectionAccessibilityService"
