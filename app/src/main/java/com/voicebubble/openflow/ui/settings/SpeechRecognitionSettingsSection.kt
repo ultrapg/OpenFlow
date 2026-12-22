@@ -1095,6 +1095,7 @@ fun SpeechRecognitionSettingsSection(
                     DesertAntModel.PARAKEET_ULTRA -> settings.copy(parakeetUltraModeEnabled = false)
                     DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> settings.copy(cohereTranscribeModeEnabled = false)
                     DesertAntModel.PARAKEET_REDUX -> settings.copy(parakeetReduxModeEnabled = false)
+                    DesertAntModel.CANARY_1B_V2 -> settings.withSttEngine(SttEngine.VOZ_EAR)
                     else -> settings
                 }
                 persistAndReload(updated)
@@ -1103,6 +1104,7 @@ fun SpeechRecognitionSettingsSection(
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
+            ModelDownloadManager.cancelAutoEnable(DesertAntModel.CANARY_1B_V2)
             triggerNemotronChunkSelection(
                 context = context,
                 scope = scope,
@@ -1120,6 +1122,7 @@ fun SpeechRecognitionSettingsSection(
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
+            ModelDownloadManager.cancelAutoEnable(DesertAntModel.CANARY_1B_V2)
             startParakeetVariantDownload(
                 context = context,
                 scope = scope,
@@ -1137,6 +1140,7 @@ fun SpeechRecognitionSettingsSection(
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
             ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
+            ModelDownloadManager.cancelAutoEnable(DesertAntModel.CANARY_1B_V2)
             startCohereVariantDownload(
                 context = context,
                 scope = scope,
@@ -1242,6 +1246,7 @@ fun SpeechRecognitionSettingsSection(
                             DesertAntModel.PARAKEET_ULTRA -> latest.withSttEngine(SttEngine.PARAKEET_ULTRA)
                             DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> latest.withSttEngine(SttEngine.COHERE_TRANSCRIBE_2_NANO)
                             DesertAntModel.PARAKEET_REDUX -> latest.withSttEngine(SttEngine.PARAKEET_REDUX)
+                            DesertAntModel.CANARY_1B_V2 -> latest.withSttEngine(SttEngine.CANARY_1B_V2)
                             else -> latest
                         }
                         if (updated.activeSttEngine != latest.activeSttEngine) {
@@ -1254,6 +1259,11 @@ fun SpeechRecognitionSettingsSection(
                         ModelDownloadManager.cancelAllSttAutoEnables(keepModel = DesertAntModel.PARAKEET_REDUX)
                         if (latest.activeSttEngine != SttEngine.PARAKEET_REDUX) {
                             persistAndReload(latest.withSttEngine(SttEngine.PARAKEET_REDUX))
+                        }
+                    } else if (model == DesertAntModel.CANARY_1B_V2) {
+                        ModelDownloadManager.cancelAllSttAutoEnables(keepModel = DesertAntModel.CANARY_1B_V2)
+                        if (latest.activeSttEngine != SttEngine.CANARY_1B_V2) {
+                            persistAndReload(latest.withSttEngine(SttEngine.CANARY_1B_V2))
                         }
                     } else if (model.isLlmModel) {
                         val llmChoice = LlmModelChoice.fromDesertAntModel(model) ?: latest.selectedLlmModel
@@ -1308,6 +1318,7 @@ fun SpeechRecognitionSettingsSection(
     val isParakeetReduxSelected = activeEngine == SttEngine.PARAKEET_REDUX
     val isParakeetV3Selected = activeEngine == SttEngine.PARAKEET_V3
     val isFluidSpeechSelected = activeEngine == SttEngine.FLUID_SPEECH_PRO
+    val isCanarySelected = activeEngine == SttEngine.CANARY_1B_V2
     val isWhisperSelected = activeWhisperFamily != null
 
     Column(
@@ -1416,6 +1427,15 @@ fun SpeechRecognitionSettingsSection(
                                         "${settings.parakeetV3Variant.displayLabel} · 25 langs"
                                     SttEngine.FLUID_SPEECH_PRO ->
                                         "${settings.fluidSpeechProVariant.shortLabel} · ${settings.fluidSpeechProMode.label} · by FluidVoice"
+                                    SttEngine.CANARY_1B_V2 -> {
+                                        val tgt = settings.canaryTargetLanguage
+                                        val modeLabel = if (tgt != null && !tgt.equals(settings.preferredLanguage, ignoreCase = true)) {
+                                            "${settings.preferredLanguage.uppercase(Locale.ROOT)}→${tgt.uppercase(Locale.ROOT)}"
+                                        } else {
+                                            settings.preferredLanguage.uppercase(Locale.ROOT)
+                                        }
+                                        "INT8 · $modeLabel · 25 langs"
+                                    }
                                     SttEngine.WHISPER_LARGE_V3_TURBO,
                                     SttEngine.WHISPER_LARGE_V3,
                                     SttEngine.WHISPER_MEDIUM,
@@ -1513,7 +1533,7 @@ fun SpeechRecognitionSettingsSection(
                                         nextSettings
                                     }
                                 }
-                                SttEngine.VOZ_EAR, SttEngine.PARAKEET_REDUX -> nextSettings
+                                SttEngine.VOZ_EAR, SttEngine.PARAKEET_REDUX, SttEngine.CANARY_1B_V2 -> nextSettings
                             }
                             if (nextSettings != settings) {
                                 persistAndReload(nextSettings)
@@ -2091,7 +2111,7 @@ fun SpeechRecognitionSettingsSection(
                         }
 
                         Text(
-                            text = "Cohere Transcribe 2 Nano by Cohere Labs (Apache-2.0) · ONNX CPU",
+                            text = "Cohere Transcribe 2 Nano by Cohere Labs (Apache-2.0) · ONNX QNN/NNAPI/CPU",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2189,6 +2209,112 @@ fun SpeechRecognitionSettingsSection(
                                 handleOptionalToggle(model, true)
                             },
                             onPauseDownload = { ModelDownloadManager.pauseDownloads() }
+                        )
+                    }
+                } else if (isCanarySelected) {
+                    val canaryDownloadState = if (downloadState.activeModel == DesertAntModel.CANARY_1B_V2 &&
+                        (downloadState.isRunning || downloadState.isPaused)
+                    ) {
+                        downloadState
+                    } else {
+                        null
+                    }
+                    val canaryDownloaded = downloadedStatusMap[DesertAntModel.CANARY_1B_V2] == true
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (canaryDownloadState != null) {
+                            ModelDownloadProgressSection(
+                                activeDownloadState = canaryDownloadState,
+                                onPause = { ModelDownloadManager.pauseDownloads() },
+                                onResume = { handleOptionalToggle(DesertAntModel.CANARY_1B_V2, true) }
+                            )
+                        }
+                        if (!canaryDownloaded && canaryDownloadState == null) {
+                            OutlinedButton(
+                                onClick = { handleOptionalToggle(DesertAntModel.CANARY_1B_V2, true) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudDownload,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Download Canary 1B v2 (~1,002 MB)")
+                            }
+                        }
+
+                        if (downloadState.errorMessage != null &&
+                            downloadState.activeModel == DesertAntModel.CANARY_1B_V2
+                        ) {
+                            Text(
+                                text = downloadState.errorMessage ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Button(
+                                onClick = { handleOptionalToggle(DesertAntModel.CANARY_1B_V2, true) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Resume")
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Translate output",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            CapabilityBadge(
+                                text = settings.canaryTargetLanguage?.let { "→ ${it.uppercase(Locale.ROOT)}" } ?: "Same lang",
+                                emphasized = settings.canaryTargetLanguage != null
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = settings.canaryTargetLanguage == null,
+                                onClick = {
+                                    if (settings.canaryTargetLanguage != null) {
+                                        persistAndReload(settings.copy(canaryTargetLanguage = null))
+                                    }
+                                },
+                                label = { Text("Off (Same language)") }
+                            )
+                            ModelSettings.CANARY_SUPPORTED_LANGUAGES.forEach { langCode ->
+                                FilterChip(
+                                    selected = settings.canaryTargetLanguage == langCode,
+                                    onClick = {
+                                        if (settings.canaryTargetLanguage != langCode) {
+                                            persistAndReload(settings.copy(canaryTargetLanguage = langCode))
+                                        }
+                                    },
+                                    label = { Text(ModelSettings.languageDisplayName(langCode)) }
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Canary 1B v2 by NVIDIA (CC-BY-4.0) · 25 langs · ONNX INT8",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 } else if (isParakeetV3Selected) {
@@ -2854,6 +2980,7 @@ fun SpeechRecognitionSettingsSection(
                     SttEngine.COHERE_TRANSCRIBE_2_NANO -> settings.cohereTranscribeVariant in cachedCohereVariants
                     SttEngine.NEMOTRON_3_5_LIVE -> downloadedStatusMap[DesertAntModel.NEMOTRON_3_5_INT8] == true
                     SttEngine.PARAKEET_REDUX -> downloadedStatusMap[DesertAntModel.PARAKEET_REDUX] == true
+                    SttEngine.CANARY_1B_V2 -> downloadedStatusMap[DesertAntModel.CANARY_1B_V2] == true
                     SttEngine.WHISPER_LARGE_V3_TURBO,
                     SttEngine.WHISPER_LARGE_V3,
                     SttEngine.WHISPER_MEDIUM,
@@ -2967,6 +3094,7 @@ fun SpeechRecognitionSettingsSection(
                     }
                     SttEngine.PARAKEET_V3,
                     SttEngine.FLUID_SPEECH_PRO,
+                    SttEngine.CANARY_1B_V2,
                     SttEngine.WHISPER_LARGE_V3_TURBO,
                     SttEngine.WHISPER_LARGE_V3,
                     SttEngine.WHISPER_MEDIUM,
@@ -3180,6 +3308,8 @@ fun SpeechRecognitionSettingsSection(
                         "Auto-detected (disable above to pick)"
                     isParakeetSelected || isParakeetReduxSelected || isParakeetV3Selected || isFluidSpeechSelected ->
                         "Formatting & fallback hint"
+                    isCanarySelected ->
+                        "Spoken language (25 European langs)"
                     else ->
                         null
                 }
@@ -3211,6 +3341,10 @@ fun SpeechRecognitionSettingsSection(
                         isParakeetSelected || isParakeetReduxSelected || isParakeetV3Selected || isFluidSpeechSelected -> {
                             Spacer(modifier = Modifier.width(8.dp))
                             CapabilityBadge(text = "Auto · 25")
+                        }
+                        isCanarySelected -> {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            CapabilityBadge(text = "25 langs")
                         }
                     }
                 }
@@ -3269,6 +3403,7 @@ fun SpeechRecognitionSettingsSection(
                 } else {
                     val availableLanguages = when {
                         isCohereSelected -> ModelSettings.COHERE_SUPPORTED_LANGUAGES
+                        isCanarySelected -> ModelSettings.CANARY_SUPPORTED_LANGUAGES
                         else -> Voz.supportedLanguages
                     }
                     Row(
@@ -5761,13 +5896,6 @@ fun SpeechRecognitionSettingsSection(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-
-                Text(
-                    text = "Powered by Desert Ant Labs",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                )
             }
         }
     }
@@ -6551,6 +6679,7 @@ internal fun triggerNemotronChunkSelection(
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
+        ModelDownloadManager.cancelAutoEnable(DesertAntModel.CANARY_1B_V2)
         val chunkDownloaded = withContext(Dispatchers.IO) {
             DesertAntModelStorage.isNemotronChunkDownloaded(context, targetChunk)
         }
@@ -6583,6 +6712,7 @@ internal fun startParakeetVariantDownload(
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.COHERE_TRANSCRIBE_2_NANO)
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
+        ModelDownloadManager.cancelAutoEnable(DesertAntModel.CANARY_1B_V2)
         val variantDownloaded = withContext(Dispatchers.IO) {
             DesertAntModelStorage.isParakeetVariantDownloaded(context, targetVariant)
         }
@@ -6623,6 +6753,7 @@ internal fun startCohereVariantDownload(
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.NEMOTRON_3_5_INT8)
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_ULTRA)
         ModelDownloadManager.cancelAutoEnable(DesertAntModel.PARAKEET_REDUX)
+        ModelDownloadManager.cancelAutoEnable(DesertAntModel.CANARY_1B_V2)
         val variantDownloaded = withContext(Dispatchers.IO) {
             DesertAntModelStorage.isCohereVariantDownloaded(context, targetVariant)
         }
@@ -8272,6 +8403,7 @@ private fun clearAotCachesForDesertModel(context: Context, model: DesertAntModel
         DesertAntModel.WHISPER_MEDIUM,
         DesertAntModel.WHISPER_SMALL -> OnDeviceAotCompiler.clearCachesForModelPrefix(context, "stt_${model.id}_")
         DesertAntModel.PARAKEET_REDUX -> OnDeviceAotCompiler.clearCompiledCache(context, "stt_parakeet_redux")
+        DesertAntModel.CANARY_1B_V2 -> OnDeviceAotCompiler.clearCompiledCache(context, "stt_canary_1b_v2")
         DesertAntModel.NEMOTRON_3_5_INT8 -> OnDeviceAotCompiler.clearCachesForModelPrefix(context, "stt_nemotron_")
         DesertAntModel.CLEANUP_TAGGER_V3_1,
         DesertAntModel.S1_MINI,

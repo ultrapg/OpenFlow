@@ -2,6 +2,18 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.60.0] - 2026-12-22
+
+### Added
+- **Canary 1B v2 (`nvidia/canary-1b-v2`, ONNX INT8):**
+  - Added **`Canary 1B v2`** (`~1,002 MB`, `1,050,266,509` bytes) to the Speech Recognition engine catalog with pinned immutable Hugging Face downloads (`istupakov/canary-1b-v2-onnx` commit `dde2d9c2f15edb274b8751790c1437e361594838` + shared `nemo128.onnx` from `istupakov/parakeet-tdt-0.6b-v3-onnx` commit `2b137ccbd5ba5421c1e1391a227af0ab94a9beb5`) and verified SHA-256 checksums.
+  - Implemented `Canary1bV2Tokenizer` and `Canary1bV2Recognizer` (KV-cached FastConformer AED decoder on XNNPACK CPU with 10-token multitask prompt, native punctuation & casing, chunking for long clips, and repetition-loop detection) supporting **25 European languages** for both speech transcription and optional **Translate output** speech-to-text translation.
+  - Added download/progress/pause/resume controls, **Translate output** language chip selector, and `modelId` telemetry (`canary-1b-v2-int8` / `canary-1b-v2-int8-><target>`).
+  - Updated Cohere Transcribe 2 Nano's inline attribution label in Settings to reflect `ONNX QNN/NNAPI/CPU`.
+
+### Removed
+- Removed `"Powered by Desert Ant Labs"` branding text from Onboarding, Settings, and `README.md` while keeping the required Desert Ant Labs legal license attribution intact.
+
 ## [2.59.0] - 2026-12-22
 
 ### Added

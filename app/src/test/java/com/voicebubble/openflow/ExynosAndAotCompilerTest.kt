@@ -452,10 +452,11 @@ class ExynosAndAotCompilerTest {
             }
         }
 
-        // Voz + Ear, Cohere Transcribe 2 Nano, Parakeet Redux, Nemotron 3.5 Live -> false
+        // Voz + Ear, Cohere Transcribe 2 Nano, Canary 1B v2, Parakeet Redux, Nemotron 3.5 Live -> false
         for (engine in listOf(
             SttEngine.VOZ_EAR,
             SttEngine.COHERE_TRANSCRIBE_2_NANO,
+            SttEngine.CANARY_1B_V2,
             SttEngine.PARAKEET_REDUX,
             SttEngine.NEMOTRON_3_5_LIVE
         )) {

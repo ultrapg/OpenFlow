@@ -95,6 +95,8 @@ fun DictationChunkingSettingsSection(
                         "Parakeet V3 · ${(modelSettings?.parakeetV3Variant?.shortLabel ?: "LRT I8")}"
                     activeSttEngine == SttEngine.FLUID_SPEECH_PRO ->
                         "Fluid · ${(modelSettings?.fluidSpeechProVariant?.shortLabel ?: "INT8")}"
+                    activeSttEngine == SttEngine.CANARY_1B_V2 ->
+                        "Canary 1B · INT8"
                     activeSttEngine.whisperFamily != null -> {
                         val wf = activeSttEngine.whisperFamily!!
                         "${wf.shortLabel} · ${(modelSettings?.activeWhisperVariant(wf)?.shortLabel ?: "Q4")}"

@@ -27,6 +27,7 @@ import android.os.Debug
 import android.os.SystemClock
 import android.util.Log
 import com.voicebubble.openflow.core.debug.DebugLogManager
+import com.voicebubble.openflow.settings.CANARY_SUPPORTED_LANGUAGES
 import com.voicebubble.openflow.settings.CohereTranscribeVariant
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.DesertAntModelStorage
@@ -286,7 +287,9 @@ data class PipelineStatus(
             modelStates[DesertAntModel.WHISPER_MEDIUM] == ModelLoadState.LOADED ||
             modelStates[DesertAntModel.WHISPER_MEDIUM] == ModelLoadState.ACTIVE ||
             modelStates[DesertAntModel.WHISPER_SMALL] == ModelLoadState.LOADED ||
-            modelStates[DesertAntModel.WHISPER_SMALL] == ModelLoadState.ACTIVE
+            modelStates[DesertAntModel.WHISPER_SMALL] == ModelLoadState.ACTIVE ||
+            modelStates[DesertAntModel.CANARY_1B_V2] == ModelLoadState.LOADED ||
+            modelStates[DesertAntModel.CANARY_1B_V2] == ModelLoadState.ACTIVE
 }
 
 /**
@@ -371,6 +374,7 @@ class SmartPipeline(
                 SttEngine.PARAKEET_REDUX -> "Loading Redux"
                 SttEngine.PARAKEET_V3 -> "Loading Parakeet V3"
                 SttEngine.FLUID_SPEECH_PRO -> "Loading Fluid Speech"
+                SttEngine.CANARY_1B_V2 -> "Loading Canary 1B"
                 SttEngine.WHISPER_LARGE_V3_TURBO,
                 SttEngine.WHISPER_LARGE_V3,
                 SttEngine.WHISPER_MEDIUM,
@@ -509,6 +513,12 @@ class SmartPipeline(
     private var loadedWhisperAccelerator: HardwareAccelerator? = null
     @Volatile
     private var lastWhisperLoadError: String? = null
+    @Volatile
+    private var canary1bV2Recognizer: Canary1bV2Recognizer? = null
+    @Volatile
+    private var loadedCanaryAccelerator: HardwareAccelerator? = null
+    @Volatile
+    private var lastCanaryLoadError: String? = null
 
     private var vozWarmedUp: Boolean = false
     private var earWarmedUp: Boolean = false
@@ -558,6 +568,10 @@ class SmartPipeline(
                 loadedWhisperVariant == settings.activeWhisperVariant(wf)
         }
 
+    /** `true` when Canary 1B v2 is loaded in RAM (lock-free check). */
+    val isCanary1bV2Ready: Boolean
+        get() = canary1bV2Recognizer != null
+
     /** `true` when the active batch STT engine is ready in RAM (lock-free check). */
     val isActiveBatchSttReady: Boolean
         get() {
@@ -569,6 +583,7 @@ class SmartPipeline(
                 SttEngine.PARAKEET_REDUX -> isParakeetReduxReady
                 SttEngine.PARAKEET_V3 -> isParakeetV3Ready
                 SttEngine.FLUID_SPEECH_PRO -> isFluidSpeechReady
+                SttEngine.CANARY_1B_V2 -> isCanary1bV2Ready
                 SttEngine.WHISPER_LARGE_V3_TURBO,
                 SttEngine.WHISPER_LARGE_V3,
                 SttEngine.WHISPER_MEDIUM,
@@ -675,6 +690,7 @@ class SmartPipeline(
                     !isParakeetV3LoadedLocked() &&
                     fluidSpeechRecognizer == null &&
                     !isWhisperLoadedLocked() &&
+                    canary1bV2Recognizer == null &&
                     (loadedNemotronAccelerator == null || loadedNemotronAccelerator == currentSettings.hardwareAccelerator) &&
                     (!currentSettings.isLocalLlmEnabled || isActiveLlmLoadedLocked(currentSettings))
                 if (nemotronAlreadyReady) {
@@ -2391,6 +2407,12 @@ class SmartPipeline(
                 ) {
                     lastWhisperLoadError = null
                 }
+                if (snapshot.activeSttEngine != SttEngine.CANARY_1B_V2 ||
+                    appliedSettingsSnapshot?.activeSttEngine != snapshot.activeSttEngine ||
+                    appliedSettingsSnapshot?.hardwareAccelerator != snapshot.hardwareAccelerator
+                ) {
+                    lastCanaryLoadError = null
+                }
                 applyHardwareAcceleratorSettingsLocked(snapshot.hardwareAccelerator, memReport.isAnyMemoryTight)
                 appliedSettingsSnapshot = snapshot
                 idleEvictionJob?.cancel()
@@ -3173,6 +3195,8 @@ class SmartPipeline(
                 val resolvedLanguage = when {
                     activeEngine == SttEngine.COHERE_TRANSCRIBE_2_NANO ->
                         activeSettings.cohereLanguage
+                    activeEngine == SttEngine.CANARY_1B_V2 ->
+                        activeSettings.preferredLanguage.takeIf { it in CANARY_SUPPORTED_LANGUAGES } ?: "en"
                     activeEngine.whisperFamily != null ->
                         activeSettings.whisperLanguage
                     else ->
@@ -3218,6 +3242,10 @@ class SmartPipeline(
                     val chunkSuffix = if (totalChunks > 1) " ($chunkNumber/$totalChunks)" else ""
                     val langDetail = when {
                         activeEngine == SttEngine.COHERE_TRANSCRIBE_2_NANO && activeSettings.cohereAutoLanguage -> "AUTO"
+                        activeEngine == SttEngine.CANARY_1B_V2 &&
+                            !activeSettings.canaryTargetLanguage.isNullOrBlank() &&
+                            !activeSettings.canaryTargetLanguage.equals(resolvedLanguage, ignoreCase = true) ->
+                            "${resolvedLanguage.uppercase(Locale.ROOT)}→${activeSettings.canaryTargetLanguage.uppercase(Locale.ROOT)}"
                         activeEngine.whisperFamily != null && activeSettings.whisperAutoLanguage -> "AUTO"
                         else -> resolvedLanguage.uppercase(Locale.ROOT)
                     }
@@ -3455,6 +3483,46 @@ class SmartPipeline(
                             )
                         )
                         DebugLogManager.logMemorySnapshot("Before FluidSpeechPro.transcribe (${activeVariant.shortLabel})$chunkSuffix")
+                    } else if (activeEngine == SttEngine.CANARY_1B_V2) {
+                        ensureMemoryHeadroomForFfiLocked(conditionedChunk.size)
+                        if (canary1bV2Recognizer == null) {
+                            updateSingleModelStateLocked(
+                                activeSettings = activeSettings,
+                                model = DesertAntModel.CANARY_1B_V2,
+                                state = ModelLoadState.LOADING,
+                                message = "Loading Canary 1B v2..."
+                            )
+                            onStageProgress?.invoke("Loading Canary 1B...")
+                            onProgress?.invoke(
+                                ProcessingProgress(
+                                    label = "Loading Canary 1B",
+                                    detail = "INT8",
+                                    stage = ProcessingStageKind.LOADING_MODEL,
+                                    chunkCurrent = if (totalChunks > 1) chunkNumber else null,
+                                    chunkTotal = if (totalChunks > 1) totalChunks else null
+                                )
+                            )
+                            if (!ensureCanary1bV2Locked(activeSettings)) {
+                                val errDetail = lastCanaryLoadError?.let { ": $it" } ?: "."
+                                throw IllegalStateException("Failed to load Canary 1B v2$errDetail")
+                            }
+                        }
+                        setModelActiveStatusLocked(
+                            activeSettings,
+                            DesertAntModel.CANARY_1B_V2,
+                            "Transcribing with Canary 1B v2 ($langDetail)$chunkSuffix..."
+                        )
+                        onStageProgress?.invoke("Canary 1B v2 ($langDetail)$chunkSuffix")
+                        onProgress?.invoke(
+                            ProcessingProgress(
+                                label = "Transcribing",
+                                detail = "INT8 · $langDetail",
+                                stage = ProcessingStageKind.TRANSCRIBING,
+                                chunkCurrent = if (totalChunks > 1) chunkNumber else null,
+                                chunkTotal = if (totalChunks > 1) totalChunks else null
+                            )
+                        )
+                        DebugLogManager.logMemorySnapshot("Before Canary1bV2.transcribe ($langDetail)$chunkSuffix")
                     } else if (activeEngine.whisperFamily != null) {
                         val wf = activeEngine.whisperFamily!!
                         val activeVariant = activeSettings.activeWhisperVariant(wf)
@@ -3580,6 +3648,12 @@ class SmartPipeline(
                             customVocabulary = activeSettings.customVocabulary,
                             activeSettings = activeSettings
                         )
+                        SttEngine.CANARY_1B_V2 -> runCanary1bV2WithRetryLocked(
+                            samples = conditionedChunk,
+                            sourceLanguage = resolvedLanguage,
+                            targetLanguage = activeSettings.canaryTargetLanguage,
+                            activeSettings = activeSettings
+                        )
                         SttEngine.WHISPER_LARGE_V3_TURBO,
                         SttEngine.WHISPER_LARGE_V3,
                         SttEngine.WHISPER_MEDIUM,
@@ -3606,6 +3680,7 @@ class SmartPipeline(
                     val rangeCutKindBefore = if (chunkIdx == 0) cutKindBefore else range.cutKindBefore
                     val engineEmitsPhysicalWordTimestamps = when (activeEngine) {
                         SttEngine.COHERE_TRANSCRIBE_2_NANO,
+                        SttEngine.CANARY_1B_V2,
                         SttEngine.WHISPER_LARGE_V3_TURBO,
                         SttEngine.WHISPER_LARGE_V3,
                         SttEngine.WHISPER_MEDIUM,
@@ -4236,6 +4311,10 @@ class SmartPipeline(
                     closeFluidSpeechLocked()
                     closedAny = true
                 }
+                model == DesertAntModel.CANARY_1B_V2 && canary1bV2Recognizer != null -> {
+                    closeCanary1bV2Locked()
+                    closedAny = true
+                }
                 WhisperModelFamily.fromDesertAntModel(model)?.let { wf ->
                     wf == loadedWhisperFamily && isWhisperLoadedLocked()
                 } == true -> {
@@ -4677,24 +4756,26 @@ class SmartPipeline(
         // Ensure no other STT engine remains loaded in RAM
         when (activeEngine) {
             SttEngine.NEMOTRON_3_5_LIVE ->
-                if (voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || isWhisperLoadedLocked()) return false
+                if (voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
             SttEngine.PARAKEET_ULTRA ->
-                if (voz != null || nemotronRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || isWhisperLoadedLocked()) return false
+                if (voz != null || nemotronRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
             SttEngine.COHERE_TRANSCRIBE_2_NANO ->
-                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || isWhisperLoadedLocked()) return false
+                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
             SttEngine.PARAKEET_REDUX ->
-                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || isWhisperLoadedLocked()) return false
+                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
             SttEngine.PARAKEET_V3 ->
-                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || fluidSpeechRecognizer != null || isWhisperLoadedLocked()) return false
+                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
             SttEngine.FLUID_SPEECH_PRO ->
-                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || isWhisperLoadedLocked()) return false
+                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
+            SttEngine.CANARY_1B_V2 ->
+                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || isWhisperLoadedLocked()) return false
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
             SttEngine.WHISPER_MEDIUM,
             SttEngine.WHISPER_SMALL ->
-                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null) return false
+                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null) return false
             SttEngine.VOZ_EAR ->
-                if (nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || isWhisperLoadedLocked()) return false
+                if (nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
         }
 
         // Non-Voz engines do not keep Ear resident
@@ -4752,6 +4833,10 @@ class SmartPipeline(
                 if (loadedFluidSpeechMode != null && loadedFluidSpeechMode != activeSettings.fluidSpeechProMode) return false
                 if (loadedFluidSpeechAccelerator != null && loadedFluidSpeechAccelerator != accel) return false
                 if (DesertAntModelStorage.isFluidSpeechProVariantDownloaded(appContext, activeSettings.fluidSpeechProVariant) && fluidSpeechRecognizer == null) return false
+            }
+            SttEngine.CANARY_1B_V2 -> {
+                if (loadedCanaryAccelerator != null && loadedCanaryAccelerator != accel) return false
+                if (DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.CANARY_1B_V2) && canary1bV2Recognizer == null) return false
             }
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
@@ -6127,6 +6212,7 @@ class SmartPipeline(
                 ?: activeSettings.parakeetV3Variant.displayLabel
             SttEngine.FLUID_SPEECH_PRO -> fluidSpeechRecognizer?.activeBackendSummary
                 ?: "${activeSettings.fluidSpeechProVariant.shortLabel} · ${activeSettings.fluidSpeechProMode.label}"
+            SttEngine.CANARY_1B_V2 -> canary1bV2Recognizer?.activeBackendSummary ?: "INT8"
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
             SttEngine.WHISPER_MEDIUM,
@@ -6686,6 +6772,119 @@ class SmartPipeline(
         }
     }
 
+    private fun ensureCanary1bV2Locked(
+        activeSettings: ModelSettings,
+        forceLowMemory: Boolean = false
+    ): Boolean {
+        val targetAccel = activeSettings.hardwareAccelerator
+        if (canary1bV2Recognizer != null && loadedCanaryAccelerator == targetAccel && !forceLowMemory) {
+            lastCanaryLoadError = null
+            return true
+        }
+        if (canary1bV2Recognizer != null) {
+            closeCanary1bV2Locked()
+        }
+        if (!DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.CANARY_1B_V2)) {
+            lastCanaryLoadError = null
+            return false
+        }
+        return try {
+            val mem = evaluateMemoryPressure()
+            val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.CANARY_1B_V2)
+            val created = Canary1bV2Recognizer(
+                modelDir = modelDir,
+                lowMemoryPressure = forceLowMemory || mem.isAnyMemoryTight || mem.systemTotalMb <= 4_500L,
+                accelerator = targetAccel
+            )
+            canary1bV2Recognizer = created
+            loadedCanaryAccelerator = targetAccel
+            lastCanaryLoadError = null
+            DebugLogManager.logInfo(
+                TAG,
+                "Loaded Canary 1B v2 [${created.activeBackendSummary}]",
+                includeMemory = true
+            )
+            true
+        } catch (t: Throwable) {
+            val errSummary = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+            lastCanaryLoadError = errSummary
+            Log.e(TAG, "Failed to load Canary 1B v2: $errSummary", t)
+            DebugLogManager.logError(TAG, "Failed to load Canary 1B v2", t)
+            closeCanary1bV2Locked(clearLastError = false)
+            false
+        }
+    }
+
+    private fun closeCanary1bV2Locked(clearLastError: Boolean = true) {
+        val instance = canary1bV2Recognizer
+        canary1bV2Recognizer = null
+        loadedCanaryAccelerator = null
+        if (clearLastError) {
+            lastCanaryLoadError = null
+        }
+        if (instance != null) {
+            try {
+                instance.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private suspend fun runCanary1bV2WithRetryLocked(
+        samples: FloatArray,
+        sourceLanguage: String,
+        targetLanguage: String?,
+        activeSettings: ModelSettings
+    ): Transcription {
+        val firstRecognizer = canary1bV2Recognizer ?: run {
+            ensureCanary1bV2Locked(activeSettings)
+            canary1bV2Recognizer
+        } ?: throw IllegalStateException(
+            "Canary 1B v2 could not be initialized" +
+                (lastCanaryLoadError?.let { ": $it" } ?: ".")
+        )
+
+        return try {
+            firstRecognizer.transcribe(
+                samples = samples,
+                sourceLanguage = sourceLanguage,
+                targetLanguage = targetLanguage
+            )
+        } catch (firstError: Throwable) {
+            if (firstError is CancellationException) throw firstError
+            Log.w(
+                TAG,
+                "Canary 1B v2 inference failed (${firstError.message}); freeing auxiliary RAM and retrying."
+            )
+            DebugLogManager.logWarn(
+                TAG,
+                "Canary 1B v2 inference failed on first attempt; shedding sessions and retrying in safe memory mode",
+                firstError
+            )
+            closeEarLocked()
+            closePunctLocked()
+            closeAllLlmLocked()
+            closeAllSttExceptLocked(null)
+            System.gc()
+            System.runFinalization()
+
+            if (!ensureCanary1bV2Locked(activeSettings, forceLowMemory = true)) {
+                val retryDetail = lastCanaryLoadError?.let { " ($it)" } ?: ""
+                throw IllegalStateException(
+                    "Canary 1B v2 transcription failed after re-initialization$retryDetail: ${firstError.message}",
+                    firstError
+                )
+            }
+            val retryRecognizer = canary1bV2Recognizer
+                ?: throw IllegalStateException("Canary 1B v2 unavailable on retry.", firstError)
+            retryRecognizer.transcribe(
+                samples = samples,
+                sourceLanguage = sourceLanguage,
+                targetLanguage = targetLanguage
+            )
+        }
+    }
+
     private fun isParakeetV3LoadedLocked(): Boolean =
         parakeetV3LiteRtRecognizer != null || parakeetV3OnnxRecognizer != null
 
@@ -6700,6 +6899,7 @@ class SmartPipeline(
             parakeetReduxRecognizer != null ||
             isParakeetV3LoadedLocked() ||
             fluidSpeechRecognizer != null ||
+            canary1bV2Recognizer != null ||
             isWhisperLoadedLocked()
 
     private fun activeLlmLoadErrorLocked(activeSettings: ModelSettings): String? {
@@ -6756,6 +6956,7 @@ class SmartPipeline(
         if (keepEngine != SttEngine.PARAKEET_REDUX) closeParakeetReduxLocked()
         if (keepEngine != SttEngine.PARAKEET_V3) closeParakeetV3Locked()
         if (keepEngine != SttEngine.FLUID_SPEECH_PRO) closeFluidSpeechLocked()
+        if (keepEngine != SttEngine.CANARY_1B_V2) closeCanary1bV2Locked()
         if (keepEngine?.whisperFamily == null) closeWhisperLocked()
     }
 
@@ -6767,6 +6968,7 @@ class SmartPipeline(
             SttEngine.PARAKEET_REDUX -> "Parakeet Redux"
             SttEngine.PARAKEET_V3 -> "Parakeet V3 (${snap.parakeetV3Variant.shortLabel})"
             SttEngine.FLUID_SPEECH_PRO -> "Fluid Speech Pro (${snap.fluidSpeechProVariant.shortLabel})"
+            SttEngine.CANARY_1B_V2 -> "Canary 1B v2"
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
             SttEngine.WHISPER_MEDIUM,
@@ -6785,6 +6987,7 @@ class SmartPipeline(
             SttEngine.PARAKEET_REDUX -> lastParakeetReduxLoadError
             SttEngine.PARAKEET_V3 -> lastParakeetV3LoadError
             SttEngine.FLUID_SPEECH_PRO -> lastFluidSpeechLoadError
+            SttEngine.CANARY_1B_V2 -> lastCanaryLoadError
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
             SttEngine.WHISPER_MEDIUM,
@@ -6809,6 +7012,8 @@ class SmartPipeline(
                 fluidSpeechRecognizer != null &&
                     loadedFluidSpeechVariant == snap.fluidSpeechProVariant &&
                     loadedFluidSpeechMode == snap.fluidSpeechProMode
+            SttEngine.CANARY_1B_V2 ->
+                canary1bV2Recognizer != null
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
             SttEngine.WHISPER_MEDIUM,
@@ -6852,6 +7057,8 @@ class SmartPipeline(
                 DesertAntModelStorage.isParakeetV3VariantDownloaded(appContext, snap.parakeetV3Variant)
             SttEngine.FLUID_SPEECH_PRO ->
                 DesertAntModelStorage.isFluidSpeechProVariantDownloaded(appContext, snap.fluidSpeechProVariant)
+            SttEngine.CANARY_1B_V2 ->
+                DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.CANARY_1B_V2)
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
             SttEngine.WHISPER_MEDIUM,
@@ -6880,6 +7087,7 @@ class SmartPipeline(
             SttEngine.PARAKEET_REDUX -> ensureParakeetReduxLocked(effectiveSettings)
             SttEngine.PARAKEET_V3 -> ensureParakeetV3Locked(effectiveSettings)
             SttEngine.FLUID_SPEECH_PRO -> ensureFluidSpeechLocked(effectiveSettings)
+            SttEngine.CANARY_1B_V2 -> ensureCanary1bV2Locked(effectiveSettings)
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
             SttEngine.WHISPER_MEDIUM,

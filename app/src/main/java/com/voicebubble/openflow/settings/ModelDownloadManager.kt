@@ -612,6 +612,30 @@ object ModelDownloadManager {
         downloadUrl = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/2b137ccbd5ba5421c1e1391a227af0ab94a9beb5/nemo128.onnx"
     )
 
+    private const val CANARY_1B_V2_ONNX_COMMIT = "dde2d9c2f15edb274b8751790c1437e361594838"
+
+    private val CANARY_1B_V2_ARTIFACTS: List<ModelFileArtifact> = listOf(
+        SHARED_NEMO128_ONNX,
+        ModelFileArtifact(
+            relativePath = "encoder-model.int8.onnx",
+            sizeBytes = 859_612_949L,
+            sha256 = "4d3fe1b34237036de8d59f22376a2f769b17db968eb5852b189987fe9e02f436",
+            downloadUrl = "https://huggingface.co/istupakov/canary-1b-v2-onnx/resolve/$CANARY_1B_V2_ONNX_COMMIT/encoder-model.int8.onnx"
+        ),
+        ModelFileArtifact(
+            relativePath = "decoder-model.int8.onnx",
+            sizeBytes = 190_306_760L,
+            sha256 = "feb2cf414fd7f791cc54d5921adea8121aa1cf07f1114de604b0ce186891d427",
+            downloadUrl = "https://huggingface.co/istupakov/canary-1b-v2-onnx/resolve/$CANARY_1B_V2_ONNX_COMMIT/decoder-model.int8.onnx"
+        ),
+        ModelFileArtifact(
+            relativePath = "vocab.txt",
+            sizeBytes = 208_022L,
+            sha256 = "2c9efe6104fd29522ea27ce0e3aef5d37c690af4e5a4232e643e23ca403ffea3",
+            downloadUrl = "https://huggingface.co/istupakov/canary-1b-v2-onnx/resolve/$CANARY_1B_V2_ONNX_COMMIT/vocab.txt"
+        )
+    )
+
     private val PARAKEET_V3_ONNX_ARTIFACTS: List<ModelFileArtifact> = listOf(
         SHARED_NEMO128_ONNX,
         ModelFileArtifact(
@@ -1018,6 +1042,9 @@ object ModelDownloadManager {
             ),
         DesertAntModel.WHISPER_SMALL to (
             "v1.0.0" to artifactsForWhisper(WhisperModelFamily.SMALL, WhisperVariant.ONNX_Q4)
+            ),
+        DesertAntModel.CANARY_1B_V2 to (
+            "v1.0.0" to CANARY_1B_V2_ARTIFACTS
             )
     )
 
@@ -1341,6 +1368,8 @@ object ModelDownloadManager {
                     .copy(cohereTranscribeVariant = cohereVariant ?: current.cohereTranscribeVariant)
                 model == DesertAntModel.PARAKEET_REDUX -> current
                     .withSttEngine(SttEngine.PARAKEET_REDUX)
+                model == DesertAntModel.CANARY_1B_V2 -> current
+                    .withSttEngine(SttEngine.CANARY_1B_V2)
                 model == DesertAntModel.PARAKEET_V3 -> current
                     .withSttEngine(SttEngine.PARAKEET_V3)
                     .copy(parakeetV3Variant = parakeetV3Variant ?: current.parakeetV3Variant)

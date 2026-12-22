@@ -819,6 +819,9 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
             SttEngine.FLUID_SPEECH_PRO ->
                 DesertAntModelStorage.isFluidSpeechProVariantDownloaded(this, activeSettings.fluidSpeechProVariant) to
                     "Please download Fluid Speech Pro (${activeSettings.fluidSpeechProVariant.shortLabel}) in OpenFlow Settings first."
+            SttEngine.CANARY_1B_V2 ->
+                DesertAntModelStorage.isModelDownloaded(this, DesertAntModel.CANARY_1B_V2) to
+                    "Please download Canary 1B v2 in OpenFlow Settings first."
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
             SttEngine.WHISPER_MEDIUM,
@@ -1803,6 +1806,12 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                             append("parakeet-v3-${activeModelSettings.parakeetV3Variant.id}")
                         SttEngine.FLUID_SPEECH_PRO ->
                             append("fluid-speech-pro-${activeModelSettings.fluidSpeechProVariant.id}-${activeModelSettings.fluidSpeechProMode.id}")
+                        SttEngine.CANARY_1B_V2 -> {
+                            append("canary-1b-v2-int8")
+                            activeModelSettings.canaryTargetLanguage?.takeIf { it.isNotBlank() }?.let { tgt ->
+                                append("->$tgt")
+                            }
+                        }
                         SttEngine.WHISPER_LARGE_V3_TURBO,
                         SttEngine.WHISPER_LARGE_V3,
                         SttEngine.WHISPER_MEDIUM,

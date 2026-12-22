@@ -55,8 +55,8 @@ class NewSttModelsTest {
     private val sha256Regex = Regex("^[0-9a-f]{64}$")
 
     @Test
-    fun `SttEngine catalog exposes all 11 engines grouped cleanly with exclusive switching`() {
-        assertEquals(11, SttEngine.entries.size)
+    fun `SttEngine catalog exposes all 12 engines grouped cleanly with exclusive switching`() {
+        assertEquals(12, SttEngine.entries.size)
         assertEquals(
             listOf(SttEngine.VOZ_EAR, SttEngine.PARAKEET_ULTRA, SttEngine.FLUID_SPEECH_PRO),
             SttEngine.entries.filter { it.category == SttEngineCategory.RECOMMENDED }
@@ -75,6 +75,7 @@ class NewSttModelsTest {
                 SttEngine.PARAKEET_V3,
                 SttEngine.PARAKEET_REDUX,
                 SttEngine.COHERE_TRANSCRIBE_2_NANO,
+                SttEngine.CANARY_1B_V2,
                 SttEngine.NEMOTRON_3_5_LIVE
             ),
             SttEngine.entries.filter { it.category == SttEngineCategory.OTHER }
@@ -516,6 +517,10 @@ class NewSttModelsTest {
         assertEquals(
             DesertAntModel.PARAKEET_REDUX.sizeMb,
             defaultSettings.estimatedSttEngineSizeMb(SttEngine.PARAKEET_REDUX)
+        )
+        assertEquals(
+            DesertAntModel.CANARY_1B_V2.sizeMb,
+            defaultSettings.estimatedSttEngineSizeMb(SttEngine.CANARY_1B_V2)
         )
         for (engine in listOf(
             SttEngine.WHISPER_LARGE_V3_TURBO,

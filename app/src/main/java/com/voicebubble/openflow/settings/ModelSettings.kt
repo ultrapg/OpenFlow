@@ -252,6 +252,17 @@ enum class DesertAntModel(
         isRequired = false,
         isExperimental = false,
         isLlmModel = false
+    ),
+    CANARY_1B_V2(
+        id = "canary_1b_v2",
+        shortLabel = "Canary 1B v2",
+        displayName = "Canary 1B v2 by NVIDIA",
+        roleSummary = "25 langs · ASR & translation",
+        sizeMb = 1002,
+        expectedBytes = 1_050_266_509L,
+        isRequired = false,
+        isExperimental = false,
+        isLlmModel = false
     );
 
     val sizeGbLabel: String
@@ -733,6 +744,16 @@ fun defaultCohereLanguage(): String {
     val sys = Locale.getDefault().language.lowercase(Locale.ROOT)
     return if (sys in COHERE_SUPPORTED_LANGUAGES) sys else "en"
 }
+
+/**
+ * The 25 European languages supported for speech transcription and speech-to-text translation by
+ * `nvidia/canary-1b-v2`.
+ */
+val CANARY_SUPPORTED_LANGUAGES: List<String> = listOf(
+    "en", "de", "es", "fr", "it", "pt", "nl", "pl", "ru", "uk",
+    "bg", "hr", "cs", "da", "et", "fi", "el", "hu", "lv", "lt",
+    "mt", "ro", "sk", "sl", "sv"
+)
 
 /**
  * Styling control option for **CleanupTagger V3.1 by Anomaly** (`<style:prose|casual>`).
@@ -1387,6 +1408,15 @@ enum class SttEngine(
         badgeText = "14 langs",
         category = SttEngineCategory.OTHER,
         desertAntModel = DesertAntModel.COHERE_TRANSCRIBE_2_NANO,
+        hasNativePunctuation = true
+    ),
+    CANARY_1B_V2(
+        id = "canary_1b_v2",
+        title = "Canary 1B v2",
+        shortSummary = "25 langs · ASR & translate",
+        badgeText = "1B · 25 langs",
+        category = SttEngineCategory.OTHER,
+        desertAntModel = DesertAntModel.CANARY_1B_V2,
         hasNativePunctuation = true
     ),
     NEMOTRON_3_5_LIVE(
@@ -2050,7 +2080,8 @@ data class ModelSettings(
     val whisperMediumVariant: WhisperVariant = WhisperVariant.ONNX_Q4,
     val whisperSmallVariant: WhisperVariant = WhisperVariant.ONNX_Q4,
     val whisperAutoLanguage: Boolean = true,
-    val whisperLanguage: String = defaultWhisperLanguage()
+    val whisperLanguage: String = defaultWhisperLanguage(),
+    val canaryTargetLanguage: String? = null
 ) {
     /**
      * Resolved active speech recognition engine across both legacy boolean flags and [sttEngineOverride].
@@ -2073,6 +2104,7 @@ data class ModelSettings(
         sttEngineOverride = when (engine) {
             SttEngine.PARAKEET_V3,
             SttEngine.FLUID_SPEECH_PRO,
+            SttEngine.CANARY_1B_V2,
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
             SttEngine.WHISPER_MEDIUM,
@@ -2235,6 +2267,7 @@ data class ModelSettings(
         SttEngine.PARAKEET_REDUX -> DesertAntModel.PARAKEET_REDUX.sizeMb
         SttEngine.PARAKEET_V3 -> parakeetV3Variant.estimatedSizeMb
         SttEngine.FLUID_SPEECH_PRO -> fluidSpeechProVariant.estimatedSizeMb
+        SttEngine.CANARY_1B_V2 -> DesertAntModel.CANARY_1B_V2.sizeMb
         SttEngine.WHISPER_LARGE_V3_TURBO,
         SttEngine.WHISPER_LARGE_V3,
         SttEngine.WHISPER_MEDIUM,
@@ -2267,6 +2300,9 @@ data class ModelSettings(
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
             SttEngine.FLUID_SPEECH_PRO ->
                 fluidSpeechProVariant.estimatedSizeMb +
+                    (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
+            SttEngine.CANARY_1B_V2 ->
+                DesertAntModel.CANARY_1B_V2.sizeMb +
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
@@ -2315,6 +2351,9 @@ data class ModelSettings(
             SttEngine.FLUID_SPEECH_PRO ->
                 fluidSpeechProVariant.estimatedSizeMb + 200 +
                     (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
+            SttEngine.CANARY_1B_V2 ->
+                DesertAntModel.CANARY_1B_V2.sizeMb + 250 +
+                    (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
             SttEngine.WHISPER_MEDIUM,
@@ -2355,6 +2394,9 @@ data class ModelSettings(
         SttEngine.FLUID_SPEECH_PRO ->
             model == DesertAntModel.FLUID_SPEECH_PRO ||
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
+        SttEngine.CANARY_1B_V2 ->
+            model == DesertAntModel.CANARY_1B_V2 ||
+                (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
         SttEngine.WHISPER_LARGE_V3_TURBO,
         SttEngine.WHISPER_LARGE_V3,
         SttEngine.WHISPER_MEDIUM,
@@ -2379,7 +2421,8 @@ data class ModelSettings(
             DesertAntModel.WHISPER_LARGE_V3_TURBO,
             DesertAntModel.WHISPER_LARGE_V3,
             DesertAntModel.WHISPER_MEDIUM,
-            DesertAntModel.WHISPER_SMALL -> false
+            DesertAntModel.WHISPER_SMALL,
+            DesertAntModel.CANARY_1B_V2 -> false
         }
     }
 
@@ -2471,6 +2514,7 @@ data class ModelSettings(
         }
         SttEngine.PARAKEET_V3,
         SttEngine.FLUID_SPEECH_PRO,
+        SttEngine.CANARY_1B_V2,
         SttEngine.WHISPER_LARGE_V3_TURBO,
         SttEngine.WHISPER_LARGE_V3,
         SttEngine.WHISPER_MEDIUM,
@@ -2519,6 +2563,7 @@ data class ModelSettings(
         }
         SttEngine.PARAKEET_V3,
         SttEngine.FLUID_SPEECH_PRO,
+        SttEngine.CANARY_1B_V2,
         SttEngine.WHISPER_LARGE_V3_TURBO,
         SttEngine.WHISPER_LARGE_V3,
         SttEngine.WHISPER_MEDIUM,
@@ -2580,6 +2625,13 @@ data class ModelSettings(
                 }
         SttEngine.FLUID_SPEECH_PRO ->
             fluidSpeechProVariant.estimatedSizeMb + 200 +
+                if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                    selectedLlmModel.estimatedIncrementalRamMb
+                } else {
+                    0
+                }
+        SttEngine.CANARY_1B_V2 ->
+            DesertAntModel.CANARY_1B_V2.sizeMb + 250 +
                 if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                     selectedLlmModel.estimatedIncrementalRamMb
                 } else {
@@ -2674,6 +2726,7 @@ data class ModelSettings(
         const val KEY_WHISPER_SMALL_VARIANT = "whisper_small_variant"
         const val KEY_WHISPER_AUTO_LANGUAGE = "whisper_auto_language"
         const val KEY_WHISPER_LANGUAGE = "whisper_language"
+        const val KEY_CANARY_TARGET_LANGUAGE = "canary_target_language"
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 
         const val DEFAULT_MODEL_AUTO_UNLOAD_MINUTES = 5
@@ -2901,6 +2954,7 @@ data class ModelSettings(
                 when (storedEngine) {
                     SttEngine.PARAKEET_V3,
                     SttEngine.FLUID_SPEECH_PRO,
+                    SttEngine.CANARY_1B_V2,
                     SttEngine.WHISPER_LARGE_V3_TURBO,
                     SttEngine.WHISPER_LARGE_V3,
                     SttEngine.WHISPER_MEDIUM,
@@ -2914,6 +2968,10 @@ data class ModelSettings(
             val sanitizedCohereLang = if (rawCohereLang in COHERE_SUPPORTED_LANGUAGES) rawCohereLang else defaultCohereLanguage()
             val rawWhisperLang = prefs.getString(KEY_WHISPER_LANGUAGE, defaultWhisperLanguage()) ?: defaultWhisperLanguage()
             val sanitizedWhisperLang = if (rawWhisperLang in WHISPER_SUPPORTED_LANGUAGES) rawWhisperLang else defaultWhisperLanguage()
+            val sanitizedCanaryTargetLang = prefs.getString(KEY_CANARY_TARGET_LANGUAGE, null)
+                ?.trim()
+                ?.lowercase(Locale.ROOT)
+                ?.takeIf { it in CANARY_SUPPORTED_LANGUAGES }
             val cohereTranscriptMode = if (!prefs.getBoolean(KEY_COHERE_VERBATIM_DEFAULT_MIGRATED, false)) {
                 prefs.edit()
                     .putString(KEY_COHERE_TRANSCRIPT_MODE, CohereTranscriptMode.VERBATIM.id)
@@ -3028,7 +3086,8 @@ data class ModelSettings(
                     WhisperModelFamily.SMALL
                 ),
                 whisperAutoLanguage = prefs.getBoolean(KEY_WHISPER_AUTO_LANGUAGE, true),
-                whisperLanguage = sanitizedWhisperLang
+                whisperLanguage = sanitizedWhisperLang,
+                canaryTargetLanguage = sanitizedCanaryTargetLang
             )
         }
 
@@ -3059,6 +3118,10 @@ data class ModelSettings(
             } else {
                 defaultWhisperLanguage()
             }
+            val validCanaryTargetLang = settings.canaryTargetLanguage
+                ?.trim()
+                ?.lowercase(Locale.ROOT)
+                ?.takeIf { it in CANARY_SUPPORTED_LANGUAGES }
             val validAutoUnload = sanitizeAutoUnloadMinutes(settings.modelAutoUnloadMinutes)
             val resolvedEngine = settings.activeSttEngine
             val nemotronActive = resolvedEngine == SttEngine.NEMOTRON_3_5_LIVE
@@ -3131,6 +3194,7 @@ data class ModelSettings(
                 .putString(KEY_WHISPER_SMALL_VARIANT, settings.whisperSmallVariant.id)
                 .putBoolean(KEY_WHISPER_AUTO_LANGUAGE, settings.whisperAutoLanguage)
                 .putString(KEY_WHISPER_LANGUAGE, validWhisperLang)
+                .putString(KEY_CANARY_TARGET_LANGUAGE, validCanaryTargetLang ?: "")
                 .apply()
         }
 
@@ -3166,6 +3230,9 @@ data class ModelSettings(
 
         val WHISPER_SUPPORTED_LANGUAGES: List<String>
             get() = com.voicebubble.openflow.settings.WHISPER_SUPPORTED_LANGUAGES
+
+        val CANARY_SUPPORTED_LANGUAGES: List<String>
+            get() = com.voicebubble.openflow.settings.CANARY_SUPPORTED_LANGUAGES
 
         fun languageDisplayName(isoCode: String): String {
             val locale = Locale(isoCode)
@@ -3206,7 +3273,8 @@ object DesertAntModelStorage {
         DesertAntModel.WHISPER_LARGE_V3_TURBO to "v1.0.0",
         DesertAntModel.WHISPER_LARGE_V3 to "v1.0.0",
         DesertAntModel.WHISPER_MEDIUM to "v1.0.0",
-        DesertAntModel.WHISPER_SMALL to "v1.0.0"
+        DesertAntModel.WHISPER_SMALL to "v1.0.0",
+        DesertAntModel.CANARY_1B_V2 to "v1.0.0"
     )
 
     // In-memory cache of (targetDir.absolutePath -> (lastModifiedSum, sizeSum)) for verified model directories
@@ -4176,7 +4244,8 @@ object DesertAntModelStorage {
                 if (next != current) settings.withWhisperVariant(wf, next) else settings
             }
             SttEngine.VOZ_EAR,
-            SttEngine.PARAKEET_REDUX -> settings
+            SttEngine.PARAKEET_REDUX,
+            SttEngine.CANARY_1B_V2 -> settings
         }
     }
 
