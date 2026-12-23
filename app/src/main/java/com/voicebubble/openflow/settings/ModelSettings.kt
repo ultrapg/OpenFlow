@@ -66,8 +66,8 @@ enum class DesertAntModel(
         shortLabel = "Voz",
         displayName = "Voz — Speech Recognition",
         roleSummary = "Offline speech · 25 langs",
-        sizeMb = 1187,
-        expectedBytes = 1_244_258_225L,
+        sizeMb = 380,
+        expectedBytes = 398_441_126L,
         isRequired = true
     ),
     EAR(
@@ -75,8 +75,8 @@ enum class DesertAntModel(
         shortLabel = "Ear",
         displayName = "Ear — Language Detection",
         roleSummary = "Auto language detection",
-        sizeMb = 10,
-        expectedBytes = 10_738_698L,
+        sizeMb = 13,
+        expectedBytes = 14_058_288L,
         isRequired = false
     ),
     PUNCT(
@@ -1021,6 +1021,45 @@ enum class ParakeetV3AotSoc(
                 val profile = NpuHardwareManager.detectHardwareProfile()
                 detect(profile.socModel, Build.VERSION.SDK_INT)
             }.getOrNull()
+        }
+    }
+}
+
+enum class VozVariant(
+    val id: String,
+    val revision: String,
+    val shortLabel: String,
+    val displayLabel: String,
+    val description: String,
+    val sizeMb: Int,
+    val expectedBytes: Long,
+    val supportsAot: Boolean
+) {
+    ANT_INT8(
+        id = "ant_int8",
+        revision = "v0.7.0",
+        shortLabel = "INT8",
+        displayLabel = "INT8 (Fast)",
+        description = "Ant Kernels · Fast load · 380 MB",
+        sizeMb = 380,
+        expectedBytes = 398_441_126L,
+        supportsAot = false
+    ),
+    LITERT_FP16(
+        id = "litert_fp16",
+        revision = "v0.4.0",
+        shortLabel = "FP16 · AoT",
+        displayLabel = "FP16 LiteRT (AoT)",
+        description = "LiteRT · AoT & persistent cache · 1.16 GB",
+        sizeMb = 1187,
+        expectedBytes = 1_244_258_225L,
+        supportsAot = true
+    );
+
+    companion object {
+        fun fromId(id: String?): VozVariant {
+            if (id.isNullOrBlank()) return ANT_INT8
+            return entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: ANT_INT8
         }
     }
 }
@@ -2082,7 +2121,8 @@ data class ModelSettings(
     val whisperAutoLanguage: Boolean = true,
     val whisperLanguage: String = defaultWhisperLanguage(),
     val canaryAutoLanguage: Boolean = true,
-    val canaryTargetLanguage: String? = null
+    val canaryTargetLanguage: String? = null,
+    val vozVariant: VozVariant = VozVariant.ANT_INT8
 ) {
     /**
      * Resolved active speech recognition engine across both legacy boolean flags and [sttEngineOverride].
@@ -2286,7 +2326,7 @@ data class ModelSettings(
             wf.estimatedSizeMb(activeWhisperVariant(wf))
         }
         SttEngine.VOZ_EAR ->
-            DesertAntModel.VOZ.sizeMb + (if (earEnabled) DesertAntModel.EAR.sizeMb else 0)
+            vozVariant.sizeMb + (if (earEnabled) DesertAntModel.EAR.sizeMb else 0)
     }
 
     val activeDiskFootprintMb: Int
@@ -2324,7 +2364,7 @@ data class ModelSettings(
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
             }
             SttEngine.VOZ_EAR ->
-                (if (isRemoteVozActive) 0 else DesertAntModel.VOZ.sizeMb) +
+                (if (isRemoteVozActive) 0 else vozVariant.sizeMb) +
                     (if (earEnabled && !isRemoteEarActive) DesertAntModel.EAR.sizeMb else 0) +
                     (if (punctEnabled) selectedPunctModel.desertAntModel.sizeMb else 0) +
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
@@ -2459,6 +2499,9 @@ data class ModelSettings(
 
     fun canDeleteNemotronChunk(chunkSize: NemotronChunkSize): Boolean =
         !nemotronLiveModeEnabled || nemotronChunkSize != chunkSize
+
+    fun canDeleteVozVariant(variant: VozVariant): Boolean =
+        activeSttEngine != SttEngine.VOZ_EAR || isRemoteVozActive || vozVariant != variant
 
     fun canDeleteParakeetVariant(
         variant: ParakeetUltraVariant,
@@ -2752,6 +2795,7 @@ data class ModelSettings(
         const val KEY_WHISPER_LANGUAGE = "whisper_language"
         const val KEY_CANARY_AUTO_LANGUAGE = "canary_auto_language"
         const val KEY_CANARY_TARGET_LANGUAGE = "canary_target_language"
+        const val KEY_VOZ_VARIANT = "voz_variant"
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 
         const val DEFAULT_MODEL_AUTO_UNLOAD_MINUTES = 5
@@ -3023,6 +3067,13 @@ data class ModelSettings(
             val cleanup1Tone = Cleanup1Tone.fromId(
                 prefs.getString(KEY_CLEANUP_1_TONE, Cleanup1Tone.AUTO.id)
             )
+            val resolvedVozVariant = if (prefs.contains(KEY_VOZ_VARIANT)) {
+                VozVariant.fromId(prefs.getString(KEY_VOZ_VARIANT, VozVariant.ANT_INT8.id))
+            } else {
+                val hasLegacyFp16 = DesertAntModelStorage.isVozVariantDownloaded(context, VozVariant.LITERT_FP16)
+                val hasInt8 = DesertAntModelStorage.isVozVariantDownloaded(context, VozVariant.ANT_INT8)
+                if (hasLegacyFp16 && !hasInt8) VozVariant.LITERT_FP16 else VozVariant.ANT_INT8
+            }
 
             return ModelSettings(
                 earEnabled = prefs.getBoolean(KEY_EAR_ENABLED, true),
@@ -3113,7 +3164,8 @@ data class ModelSettings(
                 whisperAutoLanguage = prefs.getBoolean(KEY_WHISPER_AUTO_LANGUAGE, true),
                 whisperLanguage = sanitizedWhisperLang,
                 canaryAutoLanguage = prefs.getBoolean(KEY_CANARY_AUTO_LANGUAGE, true),
-                canaryTargetLanguage = sanitizedCanaryTargetLang
+                canaryTargetLanguage = sanitizedCanaryTargetLang,
+                vozVariant = resolvedVozVariant
             )
         }
 
@@ -3222,6 +3274,7 @@ data class ModelSettings(
                 .putString(KEY_WHISPER_LANGUAGE, validWhisperLang)
                 .putBoolean(KEY_CANARY_AUTO_LANGUAGE, settings.canaryAutoLanguage)
                 .putString(KEY_CANARY_TARGET_LANGUAGE, validCanaryTargetLang ?: "")
+                .putString(KEY_VOZ_VARIANT, settings.vozVariant.id)
                 .apply()
         }
 
@@ -3283,8 +3336,8 @@ object DesertAntModelStorage {
     private const val VERIFIED_STAMP_FILE = ".openflow_verified"
 
     private val MODEL_REVISIONS = mapOf(
-        DesertAntModel.VOZ to "v0.4.0",
-        DesertAntModel.EAR to "v0.2.0",
+        DesertAntModel.VOZ to "v0.7.0",
+        DesertAntModel.EAR to "v0.2.1",
         DesertAntModel.PUNCT to "v1.0.0",
         DesertAntModel.MINILM_V2 to "v1.0.0",
         DesertAntModel.CLEANUP_TAGGER_V3_1 to "v1.0.0",
@@ -3673,6 +3726,12 @@ object DesertAntModelStorage {
         return removedCount
     }
 
+    internal fun cleanupLegacyEarV020InDir(earModelRoot: File): Int {
+        val obsolete = File(earModelRoot, "v0.2.0")
+        if (!obsolete.exists()) return 0
+        return if (deleteModelDirectoryTree(obsolete)) 1 else 0
+    }
+
     /**
      * Automatically removes any leftover deprecated model directories, orphaned Gemma 4 E2B NPU AoT
      * bundles, obsolete S1-mini LiteRT-LM files, and compiled caches from previous releases.
@@ -3689,6 +3748,8 @@ object DesertAntModelStorage {
         removed += cleanupLegacyRemovedModelsInDirectory(File(cacheDir, "desert-ant-models"))
         removed += cleanupLegacyRemovedModelsInDirectory(File(cacheDir, "litert_llm_cache"))
         removed += cleanupLegacyRemovedModelsInDirectory(File(noBackupDir, "litert_llm_cache"))
+        removed += cleanupLegacyEarV020InDir(File(noBackupDir, "desert-ant-models/ear"))
+        removed += cleanupLegacyEarV020InDir(File(cacheDir, "desert-ant-models/ear"))
         removed += cleanupOrphanedGemma4AotFilesInDir(
             gemmaModelRoot = modelCacheRoot(appContext, DesertAntModel.GEMMA_4_E2B),
             revision = modelRevision(DesertAntModel.GEMMA_4_E2B),
@@ -3904,6 +3965,9 @@ object DesertAntModelStorage {
     fun isModelDownloaded(context: Context, model: DesertAntModel): Boolean {
         val appContext = context.applicationContext
         ensureBundledModelsExtracted(appContext)
+        if (model == DesertAntModel.VOZ) {
+            return isVozVariantDownloaded(appContext, ModelSettings.load(appContext).vozVariant)
+        }
         return try {
             val revision = modelRevision(model)
             val artifacts = diskVerificationArtifacts(model) ?: return false
@@ -3922,6 +3986,9 @@ object DesertAntModelStorage {
     fun isModelVerified(context: Context, model: DesertAntModel): Boolean {
         val appContext = context.applicationContext
         ensureBundledModelsExtracted(appContext)
+        if (model == DesertAntModel.VOZ) {
+            return isVozVariantVerified(appContext, ModelSettings.load(appContext).vozVariant)
+        }
         return try {
             val revision = modelRevision(model)
             val artifacts = diskVerificationArtifacts(model) ?: return false
@@ -4095,6 +4162,8 @@ object DesertAntModelStorage {
     fun areAllEnabledModelsDownloaded(context: Context, settings: ModelSettings = ModelSettings.load(context)): Boolean {
         return settings.enabledModels().all { model ->
             when (model) {
+                DesertAntModel.VOZ ->
+                    isVozVariantDownloaded(context, settings.vozVariant)
                 DesertAntModel.NEMOTRON_3_5_INT8 ->
                     isNemotronChunkDownloaded(context, settings.nemotronChunkSize)
                 DesertAntModel.PARAKEET_ULTRA ->
@@ -4116,6 +4185,91 @@ object DesertAntModelStorage {
                     isModelDownloaded(context, model)
             }
         }
+    }
+
+    // --- Voz (v0.7.0 INT8 Ant Kernels / v0.4.0 FP16 LiteRT) ---
+
+    fun vozRevisionDir(context: Context, variant: VozVariant): File {
+        return File(modelCacheRoot(context, DesertAntModel.VOZ), variant.revision)
+    }
+
+    fun isVozVariantDownloaded(context: Context, variant: VozVariant): Boolean {
+        val appContext = context.applicationContext
+        ensureBundledModelsExtracted(appContext)
+        return try {
+            val targetDir = vozRevisionDir(appContext, variant)
+            val artifacts = ModelDownloadManager.artifactsForVoz(variant)
+            maybeHealOrphanedPartFiles(targetDir, artifacts)
+            isModelDirectoryComplete(targetDir, artifacts)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun isVozVariantVerified(context: Context, variant: VozVariant): Boolean {
+        val appContext = context.applicationContext
+        ensureBundledModelsExtracted(appContext)
+        return try {
+            val targetDir = vozRevisionDir(appContext, variant)
+            areAllArtifactsVerified(targetDir, ModelDownloadManager.artifactsForVoz(variant))
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun downloadedVozVariants(context: Context): Set<VozVariant> {
+        return VozVariant.entries.filterTo(LinkedHashSet()) { variant ->
+            isVozVariantDownloaded(context, variant)
+        }
+    }
+
+    fun vozVariantDiskBytes(context: Context, variant: VozVariant): Long {
+        return computeDirectoryBytes(vozRevisionDir(context, variant))
+    }
+
+    fun cachedOrPartialVozVariants(context: Context): Set<VozVariant> {
+        return VozVariant.entries.filterTo(LinkedHashSet()) { variant ->
+            vozVariantDiskBytes(context, variant) > 0L
+        }
+    }
+
+    fun unusedVozVariantFilesDiskBytes(
+        context: Context,
+        unusedVariants: Collection<VozVariant>,
+        keptVariants: Collection<VozVariant>
+    ): Long {
+        val kept = keptVariants.toSet()
+        return unusedVariants
+            .filterNot { it in kept }
+            .distinct()
+            .sumOf { vozVariantDiskBytes(context, it) }
+    }
+
+    fun deleteVozVariantCache(context: Context, variant: VozVariant): Long {
+        val appCtx = context.applicationContext
+        val root = modelCacheRoot(appCtx, DesertAntModel.VOZ)
+        val revDir = vozRevisionDir(appCtx, variant)
+        val extraDirs = if (variant == VozVariant.LITERT_FP16) {
+            listOf(
+                File(appCtx.noBackupFilesDir, "openflow_aot_compiled/stt_voz_litert_fp16"),
+                File(appCtx.noBackupFilesDir, "litert_persistent_cache/voz_litert_fp16")
+            )
+        } else {
+            listOf(File(appCtx.noBackupFilesDir, "desertant_cache/voz_gpu"))
+        }
+        val bytesBefore = computeDirectoryBytes(revDir) + extraDirs.sumOf { computeDirectoryBytes(it) }
+        val remaining = cachedOrPartialVozVariants(appCtx).filterNot { it == variant }
+        val deleted = if (remaining.isEmpty()) {
+            deleteModelDirectoryTree(root, extraCacheDirs = extraDirs)
+        } else {
+            deleteModelDirectoryTree(revDir, extraCacheDirs = extraDirs)
+        }
+        if (deleted) {
+            invalidateDirectoryCache(revDir)
+            notifyStorageChanged()
+            return bytesBefore
+        }
+        return 0L
     }
 
     /**
@@ -4176,6 +4330,7 @@ object DesertAntModelStorage {
 
     fun isAnyVariantDownloaded(context: Context, model: DesertAntModel): Boolean {
         return when (model) {
+            DesertAntModel.VOZ -> downloadedVozVariants(context).isNotEmpty()
             DesertAntModel.NEMOTRON_3_5_INT8 -> downloadedNemotronChunks(context).isNotEmpty()
             DesertAntModel.PARAKEET_ULTRA -> downloadedParakeetVariants(context).isNotEmpty()
             DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> downloadedCohereVariants(context).isNotEmpty()
@@ -4198,6 +4353,8 @@ object DesertAntModelStorage {
         settings: ModelSettings
     ): Boolean {
         return when (model) {
+            DesertAntModel.VOZ ->
+                isVozVariantDownloaded(context, settings.vozVariant)
             DesertAntModel.NEMOTRON_3_5_INT8 ->
                 isNemotronChunkDownloaded(context, settings.nemotronChunkSize)
             DesertAntModel.PARAKEET_ULTRA ->
@@ -4270,7 +4427,12 @@ object DesertAntModelStorage {
                 val next = selectFallbackVariant(current, downloadedWhisperVariants(context, wf))
                 if (next != current) settings.withWhisperVariant(wf, next) else settings
             }
-            SttEngine.VOZ_EAR,
+            SttEngine.VOZ_EAR -> {
+                if (settings.isRemoteVozActive) return settings
+                if (isVozVariantDownloaded(context, settings.vozVariant)) return settings
+                val next = selectFallbackVariant(settings.vozVariant, downloadedVozVariants(context))
+                if (next != settings.vozVariant) settings.copy(vozVariant = next) else settings
+            }
             SttEngine.PARAKEET_REDUX,
             SttEngine.CANARY_1B_V2 -> settings
         }
@@ -4310,6 +4472,10 @@ object DesertAntModelStorage {
                 result.add(File(appCtx.cacheDir, "litert_llm_cache/${llmChoice.id}"))
                 result.add(File(aotRoot, "llm_${llmChoice.id}"))
             }
+        } else if (model == DesertAntModel.VOZ) {
+            result.add(File(aotRoot, "stt_voz_litert_fp16"))
+            result.add(File(appCtx.noBackupFilesDir, "litert_persistent_cache/voz_litert_fp16"))
+            result.add(File(appCtx.noBackupFilesDir, "desertant_cache/voz_gpu"))
         } else if (model == DesertAntModel.PARAKEET_ULTRA) {
             aotRoot.listFiles()?.filter { it.isDirectory && it.name.startsWith("stt_parakeet_ultra_") }?.let { result.addAll(it) }
             npuCacheRoot.listFiles()?.filter { it.isDirectory && (it.name.startsWith("parakeet_xnn_") || it.name == "parakeet_gpu") }?.let { result.addAll(it) }

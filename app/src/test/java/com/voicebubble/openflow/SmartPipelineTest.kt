@@ -98,13 +98,21 @@ class SmartPipelineTest {
     @Test
     fun `ModelSettings toggle state matrix calculates RAM and disk accurately`() {
         assertEquals(1450, ModelSettings(earEnabled = true, punctEnabled = false).estimatedPeakRamMb)
-        assertEquals(1197, ModelSettings(earEnabled = true, punctEnabled = false).activeDiskFootprintMb)
+        assertEquals(393, ModelSettings(earEnabled = true, punctEnabled = false).activeDiskFootprintMb)
 
         assertEquals(1400, ModelSettings(earEnabled = false, punctEnabled = false).estimatedPeakRamMb)
-        assertEquals(1187, ModelSettings(earEnabled = false, punctEnabled = false).activeDiskFootprintMb)
+        assertEquals(380, ModelSettings(earEnabled = false, punctEnabled = false).activeDiskFootprintMb)
+        assertEquals(
+            1187,
+            ModelSettings(
+                earEnabled = false,
+                punctEnabled = false,
+                vozVariant = com.voicebubble.openflow.settings.VozVariant.LITERT_FP16
+            ).activeDiskFootprintMb
+        )
 
         assertEquals(1570, ModelSettings(earEnabled = true, punctEnabled = true).estimatedPeakRamMb)
-        assertEquals(1479, ModelSettings(earEnabled = true, punctEnabled = true).activeDiskFootprintMb)
+        assertEquals(675, ModelSettings(earEnabled = true, punctEnabled = true).activeDiskFootprintMb)
 
         val defaultSettings = ModelSettings()
         assertTrue(defaultSettings.vozEnabled)
@@ -129,11 +137,11 @@ class SmartPipelineTest {
             defaultSettings.gemmaPromptPreset
         )
         assertEquals(1450, defaultSettings.estimatedPeakRamMb)
-        assertEquals(1197, defaultSettings.activeDiskFootprintMb)
+        assertEquals(393, defaultSettings.activeDiskFootprintMb)
 
         // Default LLM (CleanupTagger V3.1 by Anomaly: 26 MB disk, +90 MB incremental RAM)
         assertEquals(1540, ModelSettings(earEnabled = true, punctEnabled = false, gemmaEnabled = true).estimatedPeakRamMb)
-        assertEquals(1223, ModelSettings(earEnabled = true, punctEnabled = false, gemmaEnabled = true).activeDiskFootprintMb)
+        assertEquals(419, ModelSettings(earEnabled = true, punctEnabled = false, gemmaEnabled = true).activeDiskFootprintMb)
 
         // Explicit Gemma 4 E2B (2,468 MB disk, +850 MB incremental RAM)
         assertEquals(
@@ -146,7 +154,7 @@ class SmartPipelineTest {
             ).estimatedPeakRamMb
         )
         assertEquals(
-            3665,
+            2861,
             ModelSettings(
                 earEnabled = true,
                 punctEnabled = false,
@@ -157,7 +165,7 @@ class SmartPipelineTest {
 
         // Punct is never loaded into RAM alongside an active LLM (zero double-loading)
         assertEquals(1540, ModelSettings(earEnabled = true, punctEnabled = true, gemmaEnabled = true).estimatedPeakRamMb)
-        assertEquals(1505, ModelSettings(earEnabled = true, punctEnabled = true, gemmaEnabled = true).activeDiskFootprintMb)
+        assertEquals(701, ModelSettings(earEnabled = true, punctEnabled = true, gemmaEnabled = true).activeDiskFootprintMb)
         assertEquals(
             2300,
             ModelSettings(
@@ -168,7 +176,7 @@ class SmartPipelineTest {
             ).estimatedPeakRamMb
         )
         assertEquals(
-            3947,
+            3143,
             ModelSettings(
                 earEnabled = true,
                 punctEnabled = true,
@@ -287,7 +295,10 @@ class SmartPipelineTest {
 
             // Create files with wrong sizes -> not complete
             for (artifact in earArtifacts) {
-                java.io.File(tempRoot, artifact.relativePath).writeBytes(ByteArray(16))
+                java.io.File(tempRoot, artifact.relativePath).apply {
+                    parentFile?.mkdirs()
+                    writeBytes(ByteArray(16))
+                }
             }
             assertFalse(com.voicebubble.openflow.settings.DesertAntModelStorage.isModelDirectoryComplete(tempRoot, earArtifacts))
 

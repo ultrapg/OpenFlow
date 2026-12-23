@@ -46,6 +46,7 @@ import com.voicebubble.openflow.settings.ParakeetUltraVariant
 import com.voicebubble.openflow.settings.ParakeetV3AotSoc
 import com.voicebubble.openflow.settings.ParakeetV3Variant
 import com.voicebubble.openflow.settings.SttEngine
+import com.voicebubble.openflow.settings.VozVariant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,7 +77,8 @@ enum class AotArtifactKind(val label: String) {
     PRECOMPILED_NPU_AOT("Pre-compiled NPU AoT"),
     LITERT_NPU_AOT("LiteRT NPU AoT"),
     LITERT_LM_NPU_AOT("LiteRT-LM NPU AoT"),
-    LITERT_GPU_CACHE("GPU OpenCL AoT Cache");
+    LITERT_GPU_CACHE("GPU OpenCL AoT Cache"),
+    LITERT_CPU_CACHE("CPU XNNPACK Cache");
 
     companion object {
         fun fromName(name: String?): AotArtifactKind? {
@@ -136,15 +138,17 @@ sealed class AotCompileTarget(
 object OnDeviceAotCompiler {
 
     private const val TAG = "OnDeviceAotCompiler"
-    const val RUNTIME_VERSION_STAMP = "litert_2.4.2_lm_0.19.1_qnn_2.52_exynos_v3_jit"
+    const val RUNTIME_VERSION_STAMP = "litert_2.4.2_lm_0.19.1_qnn_2.52_exynos_v4_voz_aot"
     private const val COMPILED_ROOT_DIR = "openflow_aot_compiled"
     internal const val META_FILE = "_openflow_aot_meta.json"
     internal const val LOCK_FILE = "_openflow_aot_compile.lock"
     internal const val LITERT_NPU_SUBDIR = "litert_npu"
     internal const val LITERT_GPU_SUBDIR = "litert_gpu"
+    internal const val LITERT_CPU_SUBDIR = "litert_cpu"
     internal const val LITERT_LM_NPU_SUBDIR = "litertlm_npu"
 
     internal val SUPPORTED_AOT_TARGET_KEYS: Set<String> = setOf(
+        "stt_voz_litert_fp16",
         "stt_parakeet_ultra_litert_npu",
         "stt_parakeet_ultra_litert_fp16",
         "stt_parakeet_v3_litert_npu",
@@ -425,6 +429,8 @@ object OnDeviceAotCompiler {
     }
 
     internal fun supportsSttAotCompilation(engine: SttEngine, settings: ModelSettings): Boolean = when (engine) {
+        SttEngine.VOZ_EAR ->
+            !settings.remoteVozEnabled && settings.vozVariant == VozVariant.LITERT_FP16
         SttEngine.PARAKEET_ULTRA ->
             settings.parakeetUltraVariant == ParakeetUltraVariant.LITERT_NPU ||
                 settings.parakeetUltraVariant == ParakeetUltraVariant.LITERT_FP16
@@ -448,6 +454,17 @@ object OnDeviceAotCompiler {
         if (!supportsSttAotCompilation(settings.activeSttEngine, settings)) return null
         val appContext = context.applicationContext
         return when (settings.activeSttEngine) {
+            SttEngine.VOZ_EAR -> {
+                val modelDir = DesertAntModelStorage.vozRevisionDir(appContext, VozVariant.LITERT_FP16)
+                AotCompileTarget.SttLiteRt(
+                    targetKey = "stt_voz_litert_fp16",
+                    displayName = "Voz (FP16 LiteRT)",
+                    sourceFile = File(modelDir, "encoder.tflite"),
+                    precompiledSocLabel = null,
+                    cacheKeyPrefix = "voz_litert_f16",
+                    preferredGpuPrecision = CompiledModel.GpuOptions.Precision.FP16
+                )
+            }
             SttEngine.PARAKEET_ULTRA -> {
                 val modelDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.PARAKEET_ULTRA)
                 when (val variant = settings.parakeetUltraVariant) {
@@ -683,6 +700,7 @@ object OnDeviceAotCompiler {
         val subDir = when (info.artifactKind) {
             AotArtifactKind.LITERT_NPU_AOT -> File(compiledDir, LITERT_NPU_SUBDIR)
             AotArtifactKind.LITERT_GPU_CACHE -> File(compiledDir, LITERT_GPU_SUBDIR)
+            AotArtifactKind.LITERT_CPU_CACHE -> File(compiledDir, LITERT_CPU_SUBDIR)
             else -> null
         } ?: return null
         return if (subDir.isDirectory && computeCompiledCacheBytes(subDir) > 0L) {
@@ -962,6 +980,52 @@ object OnDeviceAotCompiler {
                 }
             } catch (t: Throwable) {
                 DebugLogManager.logWarn(TAG, "GPU OpenCL AoT cache failed for ${target.displayName}: ${t.message}")
+            }
+            runCatching { DesertAntModelStorage.deleteModelDirectoryTree(gpuCacheDir) }
+
+            // Path C: Persistent CPU XNNPACK packed weight cache
+            _compileState.value = _compileState.value.copy(
+                statusMessage = "Building ${target.displayName} CPU XNNPACK cache..."
+            )
+            val cpuCacheDir = File(compiledDir, LITERT_CPU_SUBDIR).apply { mkdirs() }
+            try {
+                val xnnCacheFile = File(cpuCacheDir, "${target.cacheKeyPrefix}_xnn.cache")
+                val cpuOpts = CompiledModel.Options(Accelerator.CPU).apply {
+                    cpuOptions = CompiledModel.CpuOptions(
+                        numThreads = profile.recommendedCpuThreads,
+                        xnnPackFlags = null,
+                        xnnPackWeightCachePath = xnnCacheFile.absolutePath
+                    )
+                }
+                CompiledModel.create(target.sourceFile.absolutePath, cpuOpts).close()
+                val cpuBytes = computeCompiledCacheBytes(cpuCacheDir)
+                if (cpuBytes > 0L) {
+                    val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+                    val label = "CPU XNNPACK Cache (${profile.recommendedCpuThreads} threads)"
+                    writeCompiledMetadata(
+                        compiledDir = compiledDir,
+                        status = AotCompileState.COMPILED.name,
+                        artifactKind = AotArtifactKind.LITERT_CPU_CACHE,
+                        sourceFingerprint = srcFp,
+                        backendLabel = label,
+                        compileDurationMs = elapsed,
+                        compiledSubgraphs = 1,
+                        totalSubgraphs = 1,
+                        errorMessage = npuFailureNote
+                    )
+                    return AotCompiledInfo(
+                        state = AotCompileState.COMPILED,
+                        artifactKind = AotArtifactKind.LITERT_CPU_CACHE,
+                        cacheBytes = cpuBytes,
+                        backendLabel = label,
+                        compileDurationMs = elapsed,
+                        compiledSubgraphs = 1,
+                        totalSubgraphs = 1,
+                        errorMessage = npuFailureNote
+                    )
+                }
+            } catch (t: Throwable) {
+                DebugLogManager.logWarn(TAG, "CPU XNNPACK cache build failed for ${target.displayName}: ${t.message}")
             }
             purgeNonOpenFlowFiles(compiledDir)
 

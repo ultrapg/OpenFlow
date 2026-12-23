@@ -50,6 +50,7 @@ import com.voicebubble.openflow.settings.ParakeetUltraVariant
 import com.voicebubble.openflow.settings.ParakeetV3AotSoc
 import com.voicebubble.openflow.settings.ParakeetV3Variant
 import com.voicebubble.openflow.settings.SttEngine
+import com.voicebubble.openflow.settings.VozVariant
 import com.voicebubble.openflow.settings.WHISPER_SUPPORTED_LANGUAGES
 import com.voicebubble.openflow.settings.WhisperModelFamily
 import com.voicebubble.openflow.settings.WhisperRuntime
@@ -442,6 +443,12 @@ class SmartPipeline(
     @Volatile
     private var voz: Voz? = null
     @Volatile
+    private var vozLiteRt: VozLiteRtRecognizer? = null
+    @Volatile
+    private var loadedVozVariant: VozVariant? = null
+    @Volatile
+    private var lastVozLoadError: String? = null
+    @Volatile
     private var ear: Ear? = null
     @Volatile
     private var punctRestorer: PunctuationRestorer? = null
@@ -536,9 +543,11 @@ class SmartPipeline(
     @Volatile
     private var isTranscribing: Boolean = false
 
+    private fun isLocalVozLoadedLocked(): Boolean = voz != null || vozLiteRt != null
+
     /** `true` when `Voz` is ready via a configured remote endpoint or loaded natively in RAM (lock-free check). */
     val isVozReady: Boolean
-        get() = settings.isRemoteVozActive || voz != null
+        get() = settings.isRemoteVozActive || ((voz != null || vozLiteRt != null) && loadedVozVariant == settings.vozVariant)
 
     /** `true` when Nemotron 3.5 CPU streaming ONNX sessions are loaded in RAM for the active chunk size (lock-free check). */
     val isNemotronReady: Boolean
@@ -691,7 +700,7 @@ class SmartPipeline(
                     loadedNemotronChunkSize == activeChunkSize &&
                     ear == null &&
                     punctRestorer == null &&
-                    voz == null &&
+                    !isLocalVozLoadedLocked() &&
                     parakeetUltraRecognizer == null &&
                     cohereTranscribeRecognizer == null &&
                     parakeetReduxRecognizer == null &&
@@ -1108,9 +1117,10 @@ class SmartPipeline(
             }
             closeAllSttExceptLocked(SttEngine.VOZ_EAR)
             val accelUnchanged = appliedAccelerator == currentSettings.hardwareAccelerator
+            val effectiveVozVariant = currentSettings.vozVariant
             val alreadyReady = !forceReload &&
                 accelUnchanged &&
-                (currentSettings.isRemoteVozActive || (voz != null && (!warmUp || vozWarmedUp))) &&
+                (currentSettings.isRemoteVozActive || (isLocalVozLoadedLocked() && loadedVozVariant == effectiveVozVariant && (!warmUp || vozWarmedUp))) &&
                 areEnabledModelsReadyOrStandbyLocked(currentSettings)
 
             if (alreadyReady) {
@@ -1146,7 +1156,7 @@ class SmartPipeline(
             )
 
             val vozReady = if (currentSettings.isRemoteVozActive) {
-                if (voz != null) closeVozLocked()
+                if (isLocalVozLoadedLocked()) closeVozLocked()
                 true
             } else {
                 ensureVozLocked(currentSettings, warmUp = warmUp)
@@ -1163,7 +1173,7 @@ class SmartPipeline(
             val finalPhase = if (vozReady) {
                 PipelinePhase.READY
             } else if (currentSettings.remoteVozEnabled ||
-                !DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)
+                !DesertAntModelStorage.isVozVariantDownloaded(appContext, currentSettings.vozVariant)
             ) {
                 PipelinePhase.UNINITIALIZED
             } else {
@@ -1605,7 +1615,7 @@ class SmartPipeline(
                 }
                 closeAllSttExceptLocked(SttEngine.VOZ_EAR)
                 if (activeSnap.remoteVozEnabled && !activeSnap.isRemoteVozConfigured) {
-                    if (voz != null) closeVozLocked()
+                    if (isLocalVozLoadedLocked()) closeVozLocked()
                     updateStatusSnapshot(
                         activeSettings = activeSnap,
                         phaseOverride = PipelinePhase.UNINITIALIZED,
@@ -1614,7 +1624,7 @@ class SmartPipeline(
                     return@withLock
                 }
                 if (!activeSnap.isRemoteVozActive &&
-                    !DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)
+                    !DesertAntModelStorage.isVozVariantDownloaded(appContext, activeSnap.vozVariant)
                 ) {
                     updateStatusSnapshot(
                         activeSettings = activeSnap,
@@ -1645,11 +1655,11 @@ class SmartPipeline(
                 }
 
                 // 1b. Load local Voz while user speaks unless running on Remote Voz API
-                if (!activeSnap.isRemoteVozActive && voz == null) {
+                if (!activeSnap.isRemoteVozActive && (!isLocalVozLoadedLocked() || loadedVozVariant != activeSnap.vozVariant)) {
                     updateStatusSnapshot(
                         activeSettings = activeSnap,
                         phaseOverride = PipelinePhase.LOADING,
-                        messageOverride = "Loading Voz speech engine ($activeAcceleratorDescription)..."
+                        messageOverride = "Loading Voz (${activeSnap.vozVariant.shortLabel})..."
                     )
                     val loaded = ensureVozLocked(activeSnap, warmUp = false)
                     if (!loaded) {
@@ -1672,15 +1682,15 @@ class SmartPipeline(
                     return@withLock
                 }
 
-                // 2. Compile local Voz accelerator kernels ahead of Chunk #0 (skipped when Voz runs remotely)
+                // 2. Skip redundant 200ms dummy warmup (Ant Kernels 7.1.0 & VozLiteRtRecognizer are ready on load)
                 if (!activeSnap.isRemoteVozActive && !vozWarmedUp && !mem.isAnyMemoryTight) {
-                    ensureVozLocked(activeSnap, warmUp = true)
+                    ensureVozLocked(activeSnap, warmUp = false)
                 }
                 appliedSettingsSnapshot = activeSnap
 
                 updateStatusSnapshot(
                     activeSettings = activeSnap,
-                    phaseOverride = if (activeSnap.isRemoteVozActive || voz != null) PipelinePhase.READY else PipelinePhase.UNINITIALIZED,
+                    phaseOverride = if (activeSnap.isRemoteVozActive || isLocalVozLoadedLocked()) PipelinePhase.READY else PipelinePhase.UNINITIALIZED,
                     messageOverride = readyStatusMessageLocked(activeSnap)
                 )
 
@@ -2994,7 +3004,7 @@ class SmartPipeline(
 
             if (!accelChanged &&
                 selectionUnchanged &&
-                (snapshot.isRemoteVozActive || voz != null) &&
+                (snapshot.isRemoteVozActive || (isLocalVozLoadedLocked() && loadedVozVariant == snapshot.vozVariant)) &&
                 areEnabledModelsReadyOrStandbyLocked(snapshot)
             ) {
                 appliedSettingsSnapshot = snapshot
@@ -3039,7 +3049,9 @@ class SmartPipeline(
                 closeVozLocked()
                 System.gc()
             } else {
-                if (snapshot.remoteVozEnabled && voz != null) {
+                if (snapshot.remoteVozEnabled && isLocalVozLoadedLocked()) {
+                    closeVozLocked()
+                } else if (loadedVozVariant != null && loadedVozVariant != snapshot.vozVariant) {
                     closeVozLocked()
                 }
                 if (!snapshot.earEnabled || snapshot.remoteEarEnabled) closeEarLocked()
@@ -3694,12 +3706,12 @@ class SmartPipeline(
                         )
                     } else {
                         ensureMemoryHeadroomForFfiLocked(conditionedChunk.size)
-                        if (voz == null) {
+                        if (!isLocalVozLoadedLocked() || loadedVozVariant != activeSettings.vozVariant) {
                             updateSingleModelStateLocked(
                                 activeSettings = activeSettings,
                                 model = DesertAntModel.VOZ,
                                 state = ModelLoadState.LOADING,
-                                message = "Loading Voz speech engine ($activeAcceleratorDescription)..."
+                                message = "Loading Voz (${activeSettings.vozVariant.shortLabel})..."
                             )
                             onStageProgress?.invoke("Loading Voz...")
                             onProgress?.invoke(
@@ -4390,7 +4402,7 @@ class SmartPipeline(
             }
             var closedAny = false
             when {
-                model == DesertAntModel.VOZ && voz != null -> {
+                model == DesertAntModel.VOZ && isLocalVozLoadedLocked() -> {
                     closeVozLocked()
                     closedAny = true
                 }
@@ -4487,6 +4499,26 @@ class SmartPipeline(
      * Unloads Parakeet Ultra from RAM when the currently loaded variant (or shared fallback encoder)
      * matches [variant]. Returns `false` if an active dictation is currently using that variant.
      */
+    suspend fun unloadVozVariantForDeletion(variant: VozVariant): Boolean = withContext(Dispatchers.Default) {
+        pipelineMutex.withLock {
+            val matchesLoaded = loadedVozVariant == variant
+            if ((isTranscribing || isRecordingActive || isNemotronSessionActive) && matchesLoaded) {
+                return@withLock false
+            }
+            if (isLocalVozLoadedLocked() && matchesLoaded) {
+                closeVozLocked()
+                System.gc()
+                val snap = settings
+                updateStatusSnapshot(
+                    activeSettings = snap,
+                    phaseOverride = if (hasAnyLoadedModelLocked()) null else PipelinePhase.UNINITIALIZED,
+                    messageOverride = if (hasAnyLoadedModelLocked()) null else standbyStatusMessageLocked(snap)
+                )
+            }
+            true
+        }
+    }
+
     suspend fun unloadParakeetVariantForDeletion(variant: ParakeetUltraVariant): Boolean = withContext(Dispatchers.Default) {
         pipelineMutex.withLock {
             val sharesFallbackFp16 = variant == ParakeetUltraVariant.LITERT_FP16 &&
@@ -4657,13 +4689,13 @@ class SmartPipeline(
                 updateStatusSnapshot(
                     activeSettings = snap,
                     phaseOverride = when {
-                        voz != null -> PipelinePhase.STANDBY_EVICTED
+                        isLocalVozLoadedLocked() -> PipelinePhase.STANDBY_EVICTED
                         nonVozReady -> PipelinePhase.READY
                         else -> PipelinePhase.UNINITIALIZED
                     },
                     messageOverride = when {
                         nonVozReady -> readyStatusMessageLocked(snap)
-                        voz != null -> "Voz loaded in RAM • Optional models on dynamic standby"
+                        isLocalVozLoadedLocked() -> "Voz loaded in RAM • Optional models on dynamic standby"
                         else -> standbyStatusMessageLocked(snap)
                     }
                 )
@@ -4719,13 +4751,13 @@ class SmartPipeline(
                         updateStatusSnapshot(
                             activeSettings = snap,
                             phaseOverride = when {
-                                voz != null -> PipelinePhase.STANDBY_EVICTED
+                                isLocalVozLoadedLocked() -> PipelinePhase.STANDBY_EVICTED
                                 nonVozReady -> PipelinePhase.READY
                                 else -> PipelinePhase.UNINITIALIZED
                             },
                             messageOverride = when {
                                 nonVozReady -> readyStatusMessageLocked(snap)
-                                voz != null -> "Voz loaded in RAM • Optional models on dynamic standby"
+                                isLocalVozLoadedLocked() -> "Voz loaded in RAM • Optional models on dynamic standby"
                                 else -> standbyStatusMessageLocked(snap)
                             }
                         )
@@ -4871,24 +4903,24 @@ class SmartPipeline(
         // Ensure no other STT engine remains loaded in RAM
         when (activeEngine) {
             SttEngine.NEMOTRON_3_5_LIVE ->
-                if (voz != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
+                if (isLocalVozLoadedLocked() || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
             SttEngine.PARAKEET_ULTRA ->
-                if (voz != null || nemotronRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
+                if (isLocalVozLoadedLocked() || nemotronRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
             SttEngine.COHERE_TRANSCRIBE_2_NANO ->
-                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
+                if (isLocalVozLoadedLocked() || nemotronRecognizer != null || parakeetUltraRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
             SttEngine.PARAKEET_REDUX ->
-                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
+                if (isLocalVozLoadedLocked() || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
             SttEngine.PARAKEET_V3 ->
-                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
+                if (isLocalVozLoadedLocked() || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
             SttEngine.FLUID_SPEECH_PRO ->
-                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
+                if (isLocalVozLoadedLocked() || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
             SttEngine.CANARY_1B_V2 ->
-                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || isWhisperLoadedLocked()) return false
+                if (isLocalVozLoadedLocked() || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || isWhisperLoadedLocked()) return false
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
             SttEngine.WHISPER_MEDIUM,
             SttEngine.WHISPER_SMALL ->
-                if (voz != null || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null) return false
+                if (isLocalVozLoadedLocked() || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null) return false
             SttEngine.VOZ_EAR ->
                 if (nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
         }
@@ -4964,8 +4996,8 @@ class SmartPipeline(
                 if (DesertAntModelStorage.isWhisperVariantDownloaded(appContext, wf, variant) && !isWhisperLoadedLocked()) return false
             }
             SttEngine.VOZ_EAR -> {
-                if (!activeSettings.remoteVozEnabled && voz == null) return false
-                if (activeSettings.remoteVozEnabled && (!activeSettings.isRemoteVozConfigured || voz != null)) return false
+                if (!activeSettings.remoteVozEnabled && (!isLocalVozLoadedLocked() || loadedVozVariant != activeSettings.vozVariant)) return false
+                if (activeSettings.remoteVozEnabled && (!activeSettings.isRemoteVozConfigured || isLocalVozLoadedLocked())) return false
             }
         }
 
@@ -5275,18 +5307,32 @@ class SmartPipeline(
             throw IllegalStateException("Remote Voz failed: ${outcome.errorSummary ?: "Empty response"}")
         }
 
-        val firstVoz = voz ?: run {
+        if (!isLocalVozLoadedLocked() || loadedVozVariant != activeSettings.vozVariant) {
             ensureVozLocked(activeSettings, warmUp = false)
-            voz
-        } ?: throw IllegalStateException("Voz speech engine could not be initialized.")
+        }
+        val activeLiteRt = vozLiteRt
+        val activeAntVoz = voz
+        if (activeLiteRt == null && activeAntVoz == null) {
+            throw IllegalStateException(
+                "Voz speech engine could not be initialized" + (lastVozLoadError?.let { ": $it" } ?: ".")
+            )
+        }
+
+        suspend fun runCurrentVoz(audio: FloatArray): Transcription {
+            return if (activeLiteRt != null) {
+                activeLiteRt.transcribe(audio, customVocabulary)
+            } else {
+                activeAntVoz!!.transcribeWithContext(
+                    samples = audio,
+                    sampleRate = SAMPLE_RATE_HZ,
+                    language = language,
+                    customVocabulary = customVocabulary
+                )
+            }
+        }
 
         return try {
-            firstVoz.transcribeWithContext(
-                samples = samples,
-                sampleRate = SAMPLE_RATE_HZ,
-                language = language,
-                customVocabulary = customVocabulary
-            ).also {
+            runCurrentVoz(samples).also {
                 vozWarmedUp = true
             }
         } catch (firstError: Throwable) {
@@ -5312,7 +5358,18 @@ class SmartPipeline(
             if (!ensureVozLocked(activeSettings, warmUp = false)) {
                 throw IllegalStateException("Transcription failed after re-initialization: ${firstError.message}", firstError)
             }
-            val retryVoz = voz ?: throw IllegalStateException("Voz unavailable on retry.", firstError)
+            val retryLiteRt = vozLiteRt
+            val retryAntVoz = voz
+            if (retryLiteRt == null && retryAntVoz == null) {
+                throw IllegalStateException("Voz unavailable on retry.", firstError)
+            }
+            suspend fun runRetryVoz(audio: FloatArray): Transcription {
+                return if (retryLiteRt != null) {
+                    retryLiteRt.transcribe(audio, customVocabulary)
+                } else {
+                    retryAntVoz!!.transcribeWithContext(audio, SAMPLE_RATE_HZ, language, customVocabulary)
+                }
+            }
 
             // If the chunk is > 10s, split it at the best silence valley on retry to halve peak native & FFI memory
             if (samples.size > 10 * 16_000) {
@@ -5343,9 +5400,9 @@ class SmartPipeline(
                     minTailSilencePadSamples = 10_240,
                     minTotalSamples = 25_600
                 )
-                val t1 = retryVoz.transcribeWithContext(leftPrep.samples, SAMPLE_RATE_HZ, language, customVocabulary)
+                val t1 = runRetryVoz(leftPrep.samples)
                 System.gc()
-                val t2 = retryVoz.transcribeWithContext(rightPrep.samples, SAMPLE_RATE_HZ, language, customVocabulary)
+                val t2 = runRetryVoz(rightPrep.samples)
                 val seg1 = buildChunkTranscriptionSegment(
                     transcription = t1,
                     chunkStartSample = 0L,
@@ -5377,12 +5434,7 @@ class SmartPipeline(
                     duration = samples.size.toDouble() / SAMPLE_RATE_HZ
                 )
             } else {
-                retryVoz.transcribeWithContext(
-                    samples = samples,
-                    sampleRate = SAMPLE_RATE_HZ,
-                    language = language,
-                    customVocabulary = customVocabulary
-                ).also {
+                runRetryVoz(samples).also {
                     vozWarmedUp = true
                 }
             }
@@ -5557,20 +5609,30 @@ class SmartPipeline(
 
     private suspend fun ensureVozLocked(activeSettings: ModelSettings, warmUp: Boolean): Boolean {
         if (activeSettings.isRemoteVozActive) {
-            if (voz != null) closeVozLocked()
+            if (isLocalVozLoadedLocked()) closeVozLocked()
             return true
         }
         if (activeSettings.remoteVozEnabled) {
-            if (voz != null) closeVozLocked()
+            if (isLocalVozLoadedLocked()) closeVozLocked()
             return false
         }
-        if (!DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)) {
+        val effectiveSettings = if (DesertAntModelStorage.isVozVariantDownloaded(appContext, activeSettings.vozVariant)) {
+            activeSettings
+        } else {
+            recoverActiveSttVariantIfNeeded(activeSettings)
+        }
+        val targetVariant = effectiveSettings.vozVariant
+        if (!DesertAntModelStorage.isVozVariantDownloaded(appContext, targetVariant)) {
             closeVozLocked()
             return false
         }
+        if (loadedVozVariant != null && loadedVozVariant != targetVariant) {
+            closeVozLocked()
+        }
 
-        if (voz == null) {
+        if (!isLocalVozLoadedLocked()) {
             try {
+                lastVozLoadError = null
                 val mem = evaluateMemoryPressure()
                 if (mem.isJvmHeapTight) {
                     System.gc()
@@ -5579,41 +5641,46 @@ class SmartPipeline(
                     activeSettings = activeSettings,
                     model = DesertAntModel.VOZ,
                     state = ModelLoadState.LOADING,
-                    message = "Loading Voz speech recognition model..."
+                    message = "Loading Voz (${targetVariant.shortLabel})..."
                 )
-                DebugLogManager.logInfo(TAG, "Loading Voz native model into RAM...", includeMemory = true)
-                val vozDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.VOZ).absolutePath
-                voz = Voz(appContext, vozDir)
-                vozWarmedUp = false
-                DebugLogManager.logInfo(TAG, "Voz native model loaded into RAM", includeMemory = true)
+                DebugLogManager.logInfo(
+                    TAG,
+                    "Loading Voz (${targetVariant.id}, ${targetVariant.revision}) into RAM...",
+                    includeMemory = true
+                )
+                val vozDir = DesertAntModelStorage.vozRevisionDir(appContext, targetVariant)
+                when (targetVariant) {
+                    VozVariant.ANT_INT8 -> {
+                        voz = Voz(appContext, vozDir.absolutePath)
+                        loadedVozVariant = VozVariant.ANT_INT8
+                    }
+                    VozVariant.LITERT_FP16 -> {
+                        vozLiteRt = VozLiteRtRecognizer(
+                            context = appContext,
+                            modelDir = vozDir,
+                            accelerator = activeSettings.hardwareAccelerator,
+                            lowMemoryPressure = mem.isAnyMemoryTight
+                        )
+                        loadedVozVariant = VozVariant.LITERT_FP16
+                    }
+                }
+                // Both Ant Kernels 7.1.0 and VozLiteRtRecognizer (with persistent AoT/XNNPACK caches)
+                // initialize directly — skip the redundant 200ms dummy silence transcription pass.
+                vozWarmedUp = true
+                DebugLogManager.logInfo(
+                    TAG,
+                    "Voz (${targetVariant.id}) loaded into RAM (${activeSttBackendSummaryLocked(effectiveSettings)})",
+                    includeMemory = true
+                )
             } catch (t: Throwable) {
-                Log.e(TAG, "Failed to initialize Voz: ${t.message}", t)
-                DebugLogManager.logError(TAG, "Failed to initialize Voz native model", t)
+                lastVozLoadError = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                Log.e(TAG, "Failed to initialize Voz (${targetVariant.id}): ${t.message}", t)
+                DebugLogManager.logError(TAG, "Failed to initialize Voz (${targetVariant.id})", t)
                 closeVozLocked()
                 return false
             }
         }
-
-        val currentVoz = voz ?: return false
-        if (warmUp && !vozWarmedUp) {
-            try {
-                updateSingleModelStateLocked(
-                    activeSettings = activeSettings,
-                    model = DesertAntModel.VOZ,
-                    state = ModelLoadState.LOADING,
-                    message = "Warming up Voz on $activeAcceleratorDescription..."
-                )
-                val warmupSilence = FloatArray(3_200) // 200 ms silent frame to compile accelerator kernels safely
-                currentVoz.transcribe(samples = warmupSilence, sampleRate = SAMPLE_RATE_HZ)
-                vozWarmedUp = true
-                DebugLogManager.logInfo(TAG, "Voz accelerator warm-up complete", includeMemory = true)
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                Log.w(TAG, "Voz warm-up deferred to first dictation: ${t.message}")
-                DebugLogManager.logWarn(TAG, "Voz warm-up deferred to first dictation", t)
-            }
-        }
-        return true
+        return isLocalVozLoadedLocked()
     }
 
     private suspend fun ensureAuxiliaryModelsLocked(
@@ -6394,7 +6461,7 @@ class SmartPipeline(
         var count = 0
         when (activeSettings.activeSttEngine) {
             SttEngine.VOZ_EAR -> {
-                if (!activeSettings.isRemoteVozActive && voz != null) count++
+                if (!activeSettings.isRemoteVozActive && isLocalVozLoadedLocked()) count++
                 if (activeSettings.earEnabled && !activeSettings.isRemoteEarActive && ear != null) count++
             }
             SttEngine.CANARY_1B_V2 -> {
@@ -6428,7 +6495,13 @@ class SmartPipeline(
             SttEngine.WHISPER_SMALL -> whisperOnnxRecognizer?.activeBackendSummary
                 ?: whisperLiteRtRecognizer?.activeBackendSummary
                 ?: activeSettings.activeWhisperVariant().displayLabel
-            SttEngine.VOZ_EAR -> activeAcceleratorDescription
+            SttEngine.VOZ_EAR -> when {
+                loadedVozVariant == VozVariant.LITERT_FP16 && vozLiteRt != null ->
+                    vozLiteRt?.activeBackendSummary ?: "FP16 LiteRT"
+                loadedVozVariant == VozVariant.ANT_INT8 && voz != null ->
+                    "INT8 · Ant Kernels"
+                else -> activeSettings.vozVariant.displayLabel
+            }
         }
     }
 
@@ -6456,8 +6529,10 @@ class SmartPipeline(
                 "Remote Voz ready (${activeSettings.remoteAudioSummaryLabel})"
             activeSettings.isRemoteVozActive ->
                 "Remote Voz + ${countLoadedModelsLocked(activeSettings)}/$enabledLocalCount local ready"
-            else ->
-                "${countLoadedModelsLocked(activeSettings)}/$enabledLocalCount models ready ($activeAcceleratorDescription)"
+            else -> {
+                val vozBackend = activeSttBackendSummaryLocked(activeSettings) ?: activeSettings.vozVariant.displayLabel
+                "${countLoadedModelsLocked(activeSettings)}/$enabledLocalCount models ready ($vozBackend)"
+            }
         }
     }
 
@@ -6701,12 +6776,21 @@ class SmartPipeline(
     }
 
     private fun closeVozLocked() {
-        val instance = voz
+        val antInstance = voz
+        val liteRtInstance = vozLiteRt
         voz = null
+        vozLiteRt = null
+        loadedVozVariant = null
         vozWarmedUp = false
-        if (instance != null) {
+        if (antInstance != null) {
             try {
-                instance.close()
+                antInstance.close()
+            } catch (_: Throwable) {
+            }
+        }
+        if (liteRtInstance != null) {
+            try {
+                liteRtInstance.close()
             } catch (_: Throwable) {
             }
         }
@@ -7099,7 +7183,7 @@ class SmartPipeline(
         whisperOnnxRecognizer != null || whisperLiteRtRecognizer != null
 
     private fun isAnySttLoadedLocked(): Boolean =
-        voz != null ||
+        isLocalVozLoadedLocked() ||
             nemotronRecognizer != null ||
             parakeetUltraRecognizer != null ||
             cohereTranscribeRecognizer != null ||
@@ -7231,7 +7315,7 @@ class SmartPipeline(
                     loadedWhisperVariant == snap.activeWhisperVariant(wf)
             }
             SttEngine.VOZ_EAR ->
-                snap.isRemoteVozActive || voz != null
+                snap.isRemoteVozActive || (isLocalVozLoadedLocked() && loadedVozVariant == snap.vozVariant)
         }
     }
 
@@ -7274,7 +7358,7 @@ class SmartPipeline(
                 DesertAntModelStorage.isWhisperVariantDownloaded(appContext, wf, snap.activeWhisperVariant(wf))
             }
             SttEngine.VOZ_EAR ->
-                if (snap.remoteVozEnabled) snap.isRemoteVozConfigured else DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)
+                if (snap.remoteVozEnabled) snap.isRemoteVozConfigured else DesertAntModelStorage.isVozVariantDownloaded(appContext, snap.vozVariant)
         }
     }
 
@@ -9058,7 +9142,7 @@ fun applyCustomVocabulary(text: String, customVocabulary: List<String>): String 
         .joinToString(" ") { token -> biasWordWithCustomVocabulary(token, customVocabulary) }
 }
 
-private fun biasWordWithCustomVocabulary(wordText: String, customVocabulary: List<String>): String {
+internal fun biasWordWithCustomVocabulary(wordText: String, customVocabulary: List<String>): String {
     if (wordText.isBlank() || customVocabulary.isEmpty()) return wordText
     val leadingPunct = wordText.takeWhile { !it.isLetterOrDigit() }
     val trailingPunct = wordText.takeLastWhile { !it.isLetterOrDigit() }

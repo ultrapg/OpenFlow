@@ -293,6 +293,7 @@ class ExynosAndAotCompilerTest {
                 "stt_parakeet_ultra_onnx_int8"
             )
             val keptDirs = listOf(
+                "stt_voz_litert_fp16",
                 "stt_parakeet_ultra_litert_fp16",
                 "stt_parakeet_v3_litert_int8"
             )
@@ -452,9 +453,37 @@ class ExynosAndAotCompilerTest {
             }
         }
 
-        // Voz + Ear, Cohere Transcribe 2 Nano, Canary 1B v2, Parakeet Redux, Nemotron 3.5 Live -> false
+        // Voz + Ear: ONLY local FP16 LiteRT supports Compile AoT; INT8 Ant Kernels and Remote API do not
+        assertFalse(
+            "Voz ANT_INT8 must not expose Compile AoT",
+            OnDeviceAotCompiler.supportsSttAotCompilation(
+                SttEngine.VOZ_EAR,
+                base.withSttEngine(SttEngine.VOZ_EAR).copy(vozVariant = com.voicebubble.openflow.settings.VozVariant.ANT_INT8)
+            )
+        )
+        assertTrue(
+            "Voz LITERT_FP16 local must expose Compile AoT",
+            OnDeviceAotCompiler.supportsSttAotCompilation(
+                SttEngine.VOZ_EAR,
+                base.withSttEngine(SttEngine.VOZ_EAR).copy(
+                    vozVariant = com.voicebubble.openflow.settings.VozVariant.LITERT_FP16,
+                    remoteVozEnabled = false
+                )
+            )
+        )
+        assertFalse(
+            "Voz remote API must not expose Compile AoT",
+            OnDeviceAotCompiler.supportsSttAotCompilation(
+                SttEngine.VOZ_EAR,
+                base.withSttEngine(SttEngine.VOZ_EAR).copy(
+                    vozVariant = com.voicebubble.openflow.settings.VozVariant.LITERT_FP16,
+                    remoteVozEnabled = true
+                )
+            )
+        )
+
+        // Cohere Transcribe 2 Nano, Canary 1B v2, Parakeet Redux, Nemotron 3.5 Live -> false
         for (engine in listOf(
-            SttEngine.VOZ_EAR,
             SttEngine.COHERE_TRANSCRIBE_2_NANO,
             SttEngine.CANARY_1B_V2,
             SttEngine.PARAKEET_REDUX,

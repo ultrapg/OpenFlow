@@ -2,6 +2,19 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.61.0] - 2026-12-23
+
+### Added & Improved
+- **Faster Voz Loading (`ai.desertant:7.1.0`, `VozVariant`, `VozLiteRtRecognizer`, `OnDeviceAotCompiler`, `NpuHardwareManager`):**
+  - Upgraded the Desert Ant Labs SDK from `4.0.0` to **`7.1.0`** (`ai.desertant:bom:7.1.0`, `voz`, `ear`), unifying native binaries into a single 16 KB-aligned **`libDesertAnt.so`** (release APK shrunk from `154.7 MiB` / `162,265,707` B to **`127.2 MiB` / `133,424,238` B**).
+  - Added selectable **`VozVariant`** options directly under **Voz + Ear**:
+    - **`INT8 (Fast) · 380 MB`** (default, `desert-ant-labs/voz@v0.7.0` `ant/encoder.antk` INT8 Ant Kernels — **3.1× smaller** than `v0.4.0` with fast load and no LiteRT cold graph compile).
+    - **`FP16 LiteRT (AoT) · 1,187 MB`** (`desert-ant-labs/voz@v0.4.0` running directly on OpenFlow's LiteRT 2.4.2 `CompiledModel` via the new **`VozLiteRtRecognizer`**). Existing `v0.4.0` installs are automatically preserved on upgrade without re-downloading.
+  - Added true on-device **`Compile AoT`** support for **`Voz (FP16 LiteRT)`** in `OnDeviceAotCompiler` (`stt_voz_litert_fp16`), compiling in order through **LiteRT NPU AoT** -> **GPU OpenCL serialized program cache** -> **CPU XNNPACK packed weight cache** (kept honestly hidden for `INT8` Ant Kernels and Remote API).
+  - Moved LiteRT and Desert Ant compilation/selection caches out of volatile `cacheDir` into persistent **`noBackupFilesDir`** (`litert_persistent_cache/`, `openflow_aot_compiled/`, `DAL_SELECTION_DIR`, `VOZ_GPU_CACHE_DIR`), added persistent XNNPACK weight caching for `mel.tflite`, `encoder.tflite`, and `decoder.tflite`, and skipped the redundant 200 ms dummy silence warm-up pass on Voz load.
+  - Updated **`Ear`** to **`v0.2.1`** (`ant/ear.antk`, `13 MB`) with automatic cleanup of obsolete `ear/v0.2.0` files.
+  - Aligned `kotlinx-coroutines-android` and `kotlinx-coroutines-test` to `1.11.0`.
+
 ## [2.60.2] - 2026-12-23
 
 ### Fixed

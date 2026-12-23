@@ -32,15 +32,15 @@ android {
     compileSdk = 35
 
     androidResources {
-        noCompress += listOf("tflite", "f16", "f32", "litertlm")
+        noCompress += listOf("tflite", "f16", "f32", "litertlm", "antk")
     }
 
     defaultConfig {
         applicationId = "com.voicebubble.openflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 104
-        versionName = "2.60.2"
+        versionCode = 105
+        versionName = "2.61.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -191,8 +191,8 @@ dependencies {
     // DataStore
     implementation("androidx.datastore:datastore-preferences:1.1.2")
 
-    // Coroutines
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // Coroutines (aligned with ai.desertant:core:7.1.0 -> kotlinx-coroutines-core:1.11.0)
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 
     // Lifecycle service
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")
@@ -203,9 +203,10 @@ dependencies {
     implementation("com.google.ai.edge.litert:litert:2.4.2")
     implementation("com.google.ai.edge.litert:litert-gpu:2.4.2")
 
-    // Desert Ant Labs Audio AI Ecosystem
-    implementation("ai.desertant:voz:4.0.0")
-    implementation("ai.desertant:ear:4.0.0")
+    // Desert Ant Labs Audio AI Ecosystem (7.1.0 unified libDesertAnt.so + INT8 Ant Kernels)
+    implementation(platform("ai.desertant:bom:7.1.0"))
+    implementation("ai.desertant:voz")
+    implementation("ai.desertant:ear")
 
     // ONNX Runtime Android with Qualcomm QNN EP (reusing bundled QAIRT 2.52.0 HTP runtime instead of transitive 2.42.0)
     implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:1.27.0") {
@@ -221,7 +222,7 @@ dependencies {
     // Note: llama.cpp v1.1.1 + Qualcomm Hexagon HTP NPU native runtime is staged by `prepareLlamaHexagonNative`
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation("org.json:json:20240303")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")

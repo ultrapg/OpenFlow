@@ -88,7 +88,7 @@ class Canary1bV2Test {
         assertFalse(autoSettings.cohereTranscribeModeEnabled)
         assertFalse(autoSettings.parakeetReduxModeEnabled)
 
-        // Default: Auto language ON -> uses Ear (10 MB) for 25-language detection
+        // Default: Auto language ON -> uses Ear (13 MB) for 25-language detection
         assertTrue(autoSettings.canaryAutoLanguage)
         assertTrue(autoSettings.usesEarLanguageId)
         assertTrue(autoSettings.isModelEnabled(DesertAntModel.CANARY_1B_V2))
@@ -101,7 +101,7 @@ class Canary1bV2Test {
         assertEquals(listOf(DesertAntModel.CANARY_1B_V2, DesertAntModel.EAR), autoSettings.plannedLocalModels())
         assertEquals(1002 + 250 + 50, autoSettings.estimatedPeakRamMb)
         assertEquals(1002 + 250 + 50, autoSettings.plannedPeakRamMb())
-        assertEquals(1002 + 10, autoSettings.activeDiskFootprintMb)
+        assertEquals(1002 + 13, autoSettings.activeDiskFootprintMb)
 
         // Manual language mode: Auto language OFF -> Ear disabled
         val manualSettings = autoSettings.copy(canaryAutoLanguage = false)

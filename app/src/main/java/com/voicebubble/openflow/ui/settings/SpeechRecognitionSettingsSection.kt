@@ -159,6 +159,7 @@ import com.voicebubble.openflow.settings.S1MiniStructure
 import com.voicebubble.openflow.settings.S1MiniStyling
 import com.voicebubble.openflow.settings.SttEngine
 import com.voicebubble.openflow.settings.SttEngineCategory
+import com.voicebubble.openflow.settings.VozVariant
 import com.voicebubble.openflow.settings.VozEarMode
 import com.voicebubble.openflow.settings.WHISPER_SUPPORTED_LANGUAGES
 import com.voicebubble.openflow.settings.WhisperModelFamily
@@ -229,6 +230,9 @@ fun SpeechRecognitionSettingsSection(
     val downloadedStatusMap = remember { mutableStateMapOf<DesertAntModel, Boolean>() }
     val anyVariantDownloadedMap = remember { mutableStateMapOf<DesertAntModel, Boolean>() }
     val diskBytesMap = remember { mutableStateMapOf<DesertAntModel, Long>() }
+    var cachedVozVariants by remember { mutableStateOf<Set<VozVariant>>(emptySet()) }
+    var vozVariantBytesMap by remember { mutableStateOf<Map<VozVariant, Long>>(emptyMap()) }
+    var unusedVozDiskBytes by remember { mutableStateOf(0L) }
     var cachedNemotronChunks by remember { mutableStateOf<Set<NemotronChunkSize>>(emptySet()) }
     var nemotronChunkBytesMap by remember { mutableStateOf<Map<NemotronChunkSize, Long>>(emptyMap()) }
     var nemotronSharedCoreBytes by remember { mutableStateOf(0L) }
@@ -266,6 +270,7 @@ fun SpeechRecognitionSettingsSection(
         downloadProgressBucket,
         downloadState.errorMessage,
         downloadState.pendingAutoEnableModels,
+        downloadState.activeVozVariant,
         downloadState.activeNemotronChunkSize,
         downloadState.activeParakeetVariant,
         downloadState.activeCohereVariant,
@@ -277,6 +282,8 @@ fun SpeechRecognitionSettingsSection(
             val loaded = ModelSettings.load(context)
             val diskStatus = DesertAntModel.entries.associateWith { model ->
                 when (model) {
+                    DesertAntModel.VOZ ->
+                        DesertAntModelStorage.isVozVariantDownloaded(context, loaded.vozVariant)
                     DesertAntModel.NEMOTRON_3_5_INT8 ->
                         DesertAntModelStorage.isNemotronChunkDownloaded(context, loaded.nemotronChunkSize)
                     DesertAntModel.PARAKEET_ULTRA ->
@@ -301,6 +308,25 @@ fun SpeechRecognitionSettingsSection(
             val diskBytes = DesertAntModel.entries.associateWith { model ->
                 DesertAntModelStorage.modelCacheDirectoryBytes(context, model)
             }
+            val vozVariants = DesertAntModelStorage.downloadedVozVariants(context)
+            val vozVariantBytes = VozVariant.entries.associateWith { variant ->
+                DesertAntModelStorage.vozVariantDiskBytes(context, variant)
+            }
+            val unusedVozVariantsForDisk = if (loaded.canDeleteModel(DesertAntModel.VOZ)) {
+                emptyList()
+            } else {
+                VozVariant.entries.filter { v ->
+                    (vozVariantBytes[v] ?: 0L) > 0L && loaded.canDeleteVozVariant(v)
+                }
+            }
+            val keptVozVariantsForDisk = VozVariant.entries.filter { v ->
+                (vozVariantBytes[v] ?: 0L) > 0L && !loaded.canDeleteVozVariant(v)
+            }
+            val measuredUnusedVozBytes = DesertAntModelStorage.unusedVozVariantFilesDiskBytes(
+                context = context,
+                unusedVariants = unusedVozVariantsForDisk,
+                keptVariants = keptVozVariantsForDisk
+            )
             val chunks = DesertAntModelStorage.downloadedNemotronChunks(context)
             val chunkBytes = NemotronChunkSize.entries.associateWith { chunk ->
                 DesertAntModelStorage.nemotronChunkDiskBytes(context, chunk)
@@ -372,6 +398,7 @@ fun SpeechRecognitionSettingsSection(
             )
             val anyVariantDownloaded = DesertAntModel.entries.associateWith { model ->
                 when (model) {
+                    DesertAntModel.VOZ -> vozVariants.isNotEmpty()
                     DesertAntModel.NEMOTRON_3_5_INT8 -> chunks.isNotEmpty()
                     DesertAntModel.PARAKEET_ULTRA -> parakeetVariants.isNotEmpty()
                     DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> cohereVariants.isNotEmpty()
@@ -392,6 +419,9 @@ fun SpeechRecognitionSettingsSection(
                 downloaded = diskStatus,
                 anyVariantDownloaded = anyVariantDownloaded,
                 bytes = diskBytes,
+                vozVariants = vozVariants,
+                vozVariantBytes = vozVariantBytes,
+                unusedVozBytes = measuredUnusedVozBytes,
                 nemotronChunks = chunks,
                 nemotronChunkBytes = chunkBytes,
                 nemotronSharedCoreBytes = sharedCoreBytes,
@@ -420,6 +450,9 @@ fun SpeechRecognitionSettingsSection(
         anyVariantDownloadedMap.putAll(bundle.anyVariantDownloaded)
         diskBytesMap.clear()
         diskBytesMap.putAll(bundle.bytes)
+        cachedVozVariants = bundle.vozVariants
+        vozVariantBytesMap = bundle.vozVariantBytes
+        unusedVozDiskBytes = bundle.unusedVozBytes
         cachedNemotronChunks = bundle.nemotronChunks
         nemotronChunkBytesMap = bundle.nemotronChunkBytes
         nemotronSharedCoreBytes = bundle.nemotronSharedCoreBytes
@@ -893,17 +926,71 @@ fun SpeechRecognitionSettingsSection(
         }
     }
 
+    val deleteVozVariantsSafely: (List<VozVariant>) -> Unit = { requestedVariants ->
+        if (!isDeletingStorage && requestedVariants.isNotEmpty()) {
+            scope.launch {
+                isDeletingStorage = true
+                storageActionFeedback = null
+                try {
+                    val targetSet = requestedVariants.toSet()
+                    if (downloadState.activeModel == DesertAntModel.VOZ &&
+                        (downloadState.activeVozVariant == null || downloadState.activeVozVariant in targetSet)
+                    ) {
+                        ModelDownloadManager.cancelModelDownloadAndWait(DesertAntModel.VOZ)
+                    }
+                    val deletedVariants = mutableListOf<VozVariant>()
+                    var freedBytes = 0L
+                    var blockedByActiveDictation = false
+                    withContext(Dispatchers.IO) {
+                        requestedVariants.forEach { variant ->
+                            if (!smartPipeline.unloadVozVariantForDeletion(variant)) {
+                                blockedByActiveDictation = true
+                            } else {
+                                val variantFreed = DesertAntModelStorage.deleteVozVariantCache(context, variant)
+                                if (variantFreed > 0L) {
+                                    if (variant == VozVariant.LITERT_FP16) {
+                                        OnDeviceAotCompiler.clearCompiledCache(context, "stt_voz_litert_fp16")
+                                    }
+                                    freedBytes += variantFreed
+                                    deletedVariants.add(variant)
+                                }
+                            }
+                        }
+                    }
+                    smartPipeline.refreshStatusSnapshotAsync()
+                    storageRefreshTick++
+                    storageActionFeedback = when {
+                        deletedVariants.isNotEmpty() -> {
+                            val freedLabel = formatStorageBytesLabel(freedBytes)
+                            if (deletedVariants.size == 1) {
+                                "Deleted Voz ${deletedVariants.first().shortLabel} ($freedLabel)"
+                            } else {
+                                "Deleted ${deletedVariants.size} Voz variants ($freedLabel)"
+                            }
+                        }
+                        blockedByActiveDictation -> "Stop dictation first."
+                        else -> "Delete failed."
+                    }
+                } finally {
+                    isDeletingStorage = false
+                }
+            }
+        }
+    }
+
     val freeAllUnusedStorageSafely: (
         List<DesertAntModel>,
+        List<VozVariant>,
         List<NemotronChunkSize>,
         List<ParakeetUltraVariant>,
         List<CohereTranscribeVariant>,
         List<ParakeetV3Variant>,
         List<FluidSpeechProVariant>,
         List<Pair<WhisperModelFamily, WhisperVariant>>
-    ) -> Unit = { targetModels, targetChunks, targetParakeetVariants, targetCohereVariants, targetParakeetV3Variants, targetFluidVariants, targetWhisperVariants ->
+    ) -> Unit = { targetModels, targetVozVariants, targetChunks, targetParakeetVariants, targetCohereVariants, targetParakeetV3Variants, targetFluidVariants, targetWhisperVariants ->
         if (!isDeletingStorage &&
             (targetModels.isNotEmpty() ||
+                targetVozVariants.isNotEmpty() ||
                 targetChunks.isNotEmpty() ||
                 targetParakeetVariants.isNotEmpty() ||
                 targetCohereVariants.isNotEmpty() ||
@@ -916,6 +1003,14 @@ fun SpeechRecognitionSettingsSection(
                 storageActionFeedback = null
                 try {
                     targetModels.forEach { ModelDownloadManager.cancelModelDownloadAndWait(it) }
+                    val vozSet = targetVozVariants.toSet()
+                    if (targetVozVariants.isNotEmpty() &&
+                        DesertAntModel.VOZ !in targetModels &&
+                        downloadState.activeModel == DesertAntModel.VOZ &&
+                        (downloadState.activeVozVariant == null || downloadState.activeVozVariant in vozSet)
+                    ) {
+                        ModelDownloadManager.cancelModelDownloadAndWait(DesertAntModel.VOZ)
+                    }
                     val chunkSet = targetChunks.toSet()
                     if (targetChunks.isNotEmpty() &&
                         DesertAntModel.NEMOTRON_3_5_INT8 !in targetModels &&
@@ -978,6 +1073,20 @@ fun SpeechRecognitionSettingsSection(
                                 if (DesertAntModelStorage.deleteModelCache(context, model, allowRequired = true)) {
                                     clearAotCachesForDesertModel(context, model)
                                     freedBytes += bytesBefore
+                                    removedCount++
+                                }
+                            }
+                        }
+                        targetVozVariants.forEach { variant ->
+                            if (!smartPipeline.unloadVozVariantForDeletion(variant)) {
+                                blockedByActiveDictation = true
+                            } else {
+                                val freed = DesertAntModelStorage.deleteVozVariantCache(context, variant)
+                                if (freed > 0L) {
+                                    if (variant == VozVariant.LITERT_FP16) {
+                                        OnDeviceAotCompiler.clearCompiledCache(context, "stt_voz_litert_fp16")
+                                    }
+                                    freedBytes += freed
                                     removedCount++
                                 }
                             }
@@ -1557,7 +1666,16 @@ fun SpeechRecognitionSettingsSection(
                                         nextSettings
                                     }
                                 }
-                                SttEngine.VOZ_EAR, SttEngine.PARAKEET_REDUX, SttEngine.CANARY_1B_V2 -> nextSettings
+                                SttEngine.VOZ_EAR ->
+                                    if (!nextSettings.remoteVozEnabled &&
+                                        nextSettings.vozVariant !in cachedVozVariants &&
+                                        cachedVozVariants.isNotEmpty()
+                                    ) {
+                                        nextSettings.copy(vozVariant = cachedVozVariants.first())
+                                    } else {
+                                        nextSettings
+                                    }
+                                SttEngine.PARAKEET_REDUX, SttEngine.CANARY_1B_V2 -> nextSettings
                             }
                             if (nextSettings != settings) {
                                 persistAndReload(nextSettings)
@@ -2777,7 +2895,7 @@ fun SpeechRecognitionSettingsSection(
                     val storageChecked = DesertAntModel.VOZ in downloadedStatusMap
                     val vozDownloaded = downloadedStatusMap[DesertAntModel.VOZ] == true
                     val earDownloaded = downloadedStatusMap[DesertAntModel.EAR] == true
-                    val localMissingMb = (if (!vozDownloaded) DesertAntModel.VOZ.sizeMb else 0) +
+                    val localMissingMb = (if (!vozDownloaded) settings.vozVariant.sizeMb else 0) +
                         (if (settings.earEnabled && !earDownloaded) DesertAntModel.EAR.sizeMb else 0)
 
                     // Top-level Local <-> Remote API mode switcher for Voz + Ear
@@ -2834,7 +2952,7 @@ fun SpeechRecognitionSettingsSection(
                     val vozTitle = if (settings.remoteVozEnabled) {
                         "Voz (Remote API)"
                     } else {
-                        "Voz (${ModelSettings.formatModelSizeMb(DesertAntModel.VOZ.sizeMb)})"
+                        "Voz (${ModelSettings.formatModelSizeMb(settings.vozVariant.sizeMb)})"
                     }
                     val vozSubtitle = when {
                         settings.isRemoteVozActive ->
@@ -2842,9 +2960,13 @@ fun SpeechRecognitionSettingsSection(
                         settings.remoteVozEnabled ->
                             "Set URL & model below"
                         vozDownloaded ->
-                            "On-device · 25 langs"
+                            if (settings.vozVariant == VozVariant.ANT_INT8) {
+                                "INT8 Ant Kernels · Fast load · 25 langs"
+                            } else {
+                                "FP16 LiteRT · AoT & persistent cache · 25 langs"
+                            }
                         else ->
-                            "On-device · Not downloaded"
+                            "${settings.vozVariant.displayLabel} · Not downloaded"
                     }
                     val vozLoadState = pipelineStatus.modelStates[DesertAntModel.VOZ]
                     val vozDownloadState = if (!settings.remoteVozEnabled &&
@@ -2921,9 +3043,9 @@ fun SpeechRecognitionSettingsSection(
                                 activeDownloadState = vozDownloadState,
                                 onPause = { ModelDownloadManager.pauseDownloads() },
                                 onResume = {
-                                    ModelDownloadManager.startQueue(
+                                    ModelDownloadManager.startVozVariantQueue(
                                         context = context,
-                                        models = listOf(DesertAntModel.VOZ),
+                                        variant = vozDownloadState.activeVozVariant ?: settings.vozVariant,
                                         autoEnableOnComplete = false,
                                         onAllCompleted = {
                                             storageRefreshTick++
@@ -2932,6 +3054,17 @@ fun SpeechRecognitionSettingsSection(
                                             smartPipeline.reloadSettingsAsync(latest)
                                         }
                                     )
+                                }
+                            )
+                        }
+                        if (!settings.remoteVozEnabled) {
+                            VozVariantSelector(
+                                selectedVariant = settings.vozVariant,
+                                cachedVariants = cachedVozVariants,
+                                onSelectVariant = { variant ->
+                                    if (variant != settings.vozVariant) {
+                                        persistAndReload(settings.copy(vozVariant = variant))
+                                    }
                                 }
                             )
                         }
@@ -3022,25 +3155,36 @@ fun SpeechRecognitionSettingsSection(
                     if (!vozOrEarBusy && !genericVozError && missingModels.isNotEmpty()) {
                         val downloadLabel = when {
                             vozNeedsDownload && earNeedsDownload ->
-                                "Download Voz + Ear (${ModelSettings.formatModelSizeMb(DesertAntModel.VOZ.sizeMb + DesertAntModel.EAR.sizeMb)})"
+                                "Download Voz + Ear (${ModelSettings.formatModelSizeMb(settings.vozVariant.sizeMb + DesertAntModel.EAR.sizeMb)})"
                             vozNeedsDownload ->
-                                "Download Voz (${ModelSettings.formatModelSizeMb(DesertAntModel.VOZ.sizeMb)})"
+                                "Download Voz ${settings.vozVariant.shortLabel} (${ModelSettings.formatModelSizeMb(settings.vozVariant.sizeMb)})"
                             else ->
                                 "Download Ear (${DesertAntModel.EAR.sizeMb} MB)"
                         }
                         OutlinedButton(
                             onClick = {
-                                ModelDownloadManager.startQueue(
-                                    context = context,
-                                    models = missingModels,
-                                    autoEnableOnComplete = false,
-                                    onAllCompleted = {
-                                        storageRefreshTick++
-                                        val latest = ModelSettings.load(context)
-                                        onSettingsChanged(latest)
-                                        smartPipeline.reloadSettingsAsync(latest)
-                                    }
-                                )
+                                val onDone: () -> Unit = {
+                                    storageRefreshTick++
+                                    val latest = ModelSettings.load(context)
+                                    onSettingsChanged(latest)
+                                    smartPipeline.reloadSettingsAsync(latest)
+                                }
+                                if (vozNeedsDownload) {
+                                    ModelDownloadManager.startVozVariantQueue(
+                                        context = context,
+                                        variant = settings.vozVariant,
+                                        extraModels = if (earNeedsDownload) listOf(DesertAntModel.EAR) else emptyList(),
+                                        autoEnableOnComplete = false,
+                                        onAllCompleted = onDone
+                                    )
+                                } else {
+                                    ModelDownloadManager.startQueue(
+                                        context = context,
+                                        models = missingModels,
+                                        autoEnableOnComplete = false,
+                                        onAllCompleted = onDone
+                                    )
+                                }
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -3066,17 +3210,28 @@ fun SpeechRecognitionSettingsSection(
                         if (targetModels.isNotEmpty()) {
                             Button(
                                 onClick = {
-                                    ModelDownloadManager.startQueue(
-                                        context = context,
-                                        models = targetModels,
-                                        autoEnableOnComplete = false,
-                                        onAllCompleted = {
-                                            storageRefreshTick++
-                                            val latest = ModelSettings.load(context)
-                                            onSettingsChanged(latest)
-                                            smartPipeline.reloadSettingsAsync(latest)
-                                        }
-                                    )
+                                    val onDone: () -> Unit = {
+                                        storageRefreshTick++
+                                        val latest = ModelSettings.load(context)
+                                        onSettingsChanged(latest)
+                                        smartPipeline.reloadSettingsAsync(latest)
+                                    }
+                                    if (DesertAntModel.VOZ in targetModels) {
+                                        ModelDownloadManager.startVozVariantQueue(
+                                            context = context,
+                                            variant = downloadState.activeVozVariant ?: settings.vozVariant,
+                                            extraModels = targetModels.filter { it != DesertAntModel.VOZ },
+                                            autoEnableOnComplete = false,
+                                            onAllCompleted = onDone
+                                        )
+                                    } else {
+                                        ModelDownloadManager.startQueue(
+                                            context = context,
+                                            models = targetModels,
+                                            autoEnableOnComplete = false,
+                                            onAllCompleted = onDone
+                                        )
+                                    }
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -3137,7 +3292,7 @@ fun SpeechRecognitionSettingsSection(
                     OnDeviceAotCompiler.resolveSttTarget(context, settings)
                 }
                 val isSelectedSttDownloaded = when (activeEngine) {
-                    SttEngine.VOZ_EAR -> false
+                    SttEngine.VOZ_EAR -> !settings.remoteVozEnabled && settings.vozVariant in cachedVozVariants
                     SttEngine.PARAKEET_ULTRA -> settings.parakeetUltraVariant in cachedParakeetVariants
                     SttEngine.PARAKEET_V3 -> settings.parakeetV3Variant in cachedParakeetV3Variants
                     SttEngine.FLUID_SPEECH_PRO -> settings.fluidSpeechProVariant in cachedFluidSpeechVariants
@@ -4887,6 +5042,14 @@ fun SpeechRecognitionSettingsSection(
             val onDisk = downloadedStatusMap[model] == true || (diskBytesMap[model] ?: 0L) > 0L
             onDisk && (settings.canDeleteModel(model) || model in orphanedPartialModels)
         }
+        val cachedOrPartialVozVariants = VozVariant.entries.filter { variant ->
+            (vozVariantBytesMap[variant] ?: 0L) > 0L
+        }
+        val unusedVozVariantsOnDisk = if (DesertAntModel.VOZ in unusedModelsOnDisk) {
+            emptyList()
+        } else {
+            cachedOrPartialVozVariants.filter { settings.canDeleteVozVariant(it) }
+        }
         val unusedNemotronChunksOnDisk = if (DesertAntModel.NEMOTRON_3_5_INT8 in unusedModelsOnDisk) {
             emptyList()
         } else {
@@ -4922,6 +5085,7 @@ fun SpeechRecognitionSettingsSection(
             }
         }
         val unusedVariantBytesByModel = buildMap<DesertAntModel, Long> {
+            put(DesertAntModel.VOZ, unusedVozDiskBytes)
             put(
                 DesertAntModel.NEMOTRON_3_5_INT8,
                 unusedNemotronChunksOnDisk.sumOf { nemotronChunkBytesMap[it] ?: 0L }
@@ -5065,6 +5229,7 @@ fun SpeechRecognitionSettingsSection(
                             onClick = {
                                 freeAllUnusedStorageSafely(
                                     unusedModelsOnDisk,
+                                    unusedVozVariantsOnDisk,
                                     unusedNemotronChunksOnDisk,
                                     unusedParakeetVariantsOnDisk,
                                     unusedCohereVariantsOnDisk,
@@ -5151,6 +5316,7 @@ fun SpeechRecognitionSettingsSection(
                         )
                         isEnabled && (
                             isDownloaded ||
+                                (model == DesertAntModel.VOZ && cachedOrPartialVozVariants.isNotEmpty()) ||
                                 (model == DesertAntModel.NEMOTRON_3_5_INT8 && cachedOrPartialChunks.isNotEmpty()) ||
                                 (model == DesertAntModel.PARAKEET_ULTRA && cachedOrPartialParakeetVariants.isNotEmpty()) ||
                                 (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO && cachedOrPartialCohereVariants.isNotEmpty()) ||
@@ -5182,6 +5348,10 @@ fun SpeechRecognitionSettingsSection(
                     val detailText: String? = when {
                         model in orphanedPartialModels ->
                             "Incomplete"
+                        model == DesertAntModel.VOZ && unusedVozVariantsOnDisk.isNotEmpty() -> {
+                            val variantWord = if (cachedOrPartialVozVariants.size == 1) "variant" else "variants"
+                            "${cachedOrPartialVozVariants.size} $variantWord"
+                        }
                         model == DesertAntModel.NEMOTRON_3_5_INT8 -> {
                             val windowWord = if (cachedOrPartialChunks.size == 1) "window" else "windows"
                             "${cachedOrPartialChunks.size} $windowWord"
@@ -5217,7 +5387,9 @@ fun SpeechRecognitionSettingsSection(
                         else ->
                             null
                     }
-                    val hasActionButton = model in orphanedPartialModels || (!isLocallyRequired && !(
+                    val hasActionButton = model in orphanedPartialModels ||
+                        (model == DesertAntModel.VOZ && unusedVozVariantsOnDisk.isNotEmpty()) ||
+                        (!isLocallyRequired && !(
                         (model == DesertAntModel.NEMOTRON_3_5_INT8 &&
                             settings.nemotronLiveModeEnabled &&
                             unusedNemotronChunksOnDisk.isEmpty()) ||
@@ -5332,6 +5504,27 @@ fun SpeechRecognitionSettingsSection(
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text(
                                                     text = "Delete All",
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                        model == DesertAntModel.VOZ && unusedVozVariantsOnDisk.isNotEmpty() -> {
+                                            OutlinedButton(
+                                                enabled = !isDeletingStorage,
+                                                onClick = { deleteVozVariantsSafely(unusedVozVariantsOnDisk) },
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Clean Unused",
                                                     color = MaterialTheme.colorScheme.error,
                                                     maxLines = 1
                                                 )
@@ -6836,6 +7029,9 @@ private data class SnapshotRefreshBundle(
     val downloaded: Map<DesertAntModel, Boolean>,
     val anyVariantDownloaded: Map<DesertAntModel, Boolean>,
     val bytes: Map<DesertAntModel, Long>,
+    val vozVariants: Set<VozVariant>,
+    val vozVariantBytes: Map<VozVariant, Long>,
+    val unusedVozBytes: Long,
     val nemotronChunks: Set<NemotronChunkSize>,
     val nemotronChunkBytes: Map<NemotronChunkSize, Long>,
     val nemotronSharedCoreBytes: Long,
@@ -7891,7 +8087,9 @@ private fun SttEnginePickerSheet(
                                 engine.shortSummary
                             }
                             val cardDownloaded = if (engine == SttEngine.VOZ_EAR) {
-                                downloadedStatusMap[DesertAntModel.VOZ] == true || settings.isRemoteVozActive
+                                anyVariantDownloadedMap[DesertAntModel.VOZ] == true ||
+                                    downloadedStatusMap[DesertAntModel.VOZ] == true ||
+                                    settings.isRemoteVozActive
                             } else {
                                 anyVariantDownloadedMap[engine.desertAntModel] == true ||
                                     downloadedStatusMap[engine.desertAntModel] == true
@@ -8582,6 +8780,17 @@ private fun <T> StorageVariantListBlock(
 
 private fun clearAotCachesForDesertModel(context: Context, model: DesertAntModel) {
     when (model) {
+        DesertAntModel.VOZ -> {
+            OnDeviceAotCompiler.clearCompiledCache(context, "stt_voz_litert_fp16")
+            runCatching {
+                DesertAntModelStorage.deleteModelDirectoryTree(
+                    java.io.File(context.applicationContext.noBackupFilesDir, "litert_persistent_cache/voz_litert_fp16")
+                )
+                DesertAntModelStorage.deleteModelDirectoryTree(
+                    java.io.File(context.applicationContext.noBackupFilesDir, "desertant_cache/voz_gpu")
+                )
+            }
+        }
         DesertAntModel.PARAKEET_ULTRA -> OnDeviceAotCompiler.clearCachesForModelPrefix(context, "stt_parakeet_ultra_")
         DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> OnDeviceAotCompiler.clearCachesForModelPrefix(context, "stt_cohere_")
         DesertAntModel.PARAKEET_V3 -> OnDeviceAotCompiler.clearCachesForModelPrefix(context, "stt_parakeet_v3_")
@@ -8597,6 +8806,98 @@ private fun clearAotCachesForDesertModel(context: Context, model: DesertAntModel
         DesertAntModel.S1_MINI,
         DesertAntModel.GEMMA_4_E2B -> OnDeviceAotCompiler.clearCompiledCache(context, "llm_${model.id}")
         else -> Unit
+    }
+}
+
+@Composable
+private fun VozVariantSelector(
+    selectedVariant: VozVariant,
+    cachedVariants: Set<VozVariant>,
+    onSelectVariant: (VozVariant) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "Model variant",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            VozVariant.entries.forEach { variant ->
+                val isSelected = variant == selectedVariant
+                val isCached = variant in cachedVariants
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    border = BorderStroke(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelectVariant(variant) }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = variant.displayLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isCached) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = "Downloaded",
+                                    tint = statusGreenText(),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (variant == VozVariant.ANT_INT8) {
+                                "Fast load · ${variant.sizeMb} MB"
+                            } else {
+                                "AoT cache · ${ModelSettings.formatModelSizeMb(variant.sizeMb)}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

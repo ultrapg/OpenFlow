@@ -98,6 +98,8 @@ data class DownloadSessionState(
     val errorMessage: String? = null,
     val modelStatuses: Map<DesertAntModel, ModelQueueStatus> = emptyMap(),
     val pendingAutoEnableModels: Set<DesertAntModel> = emptySet(),
+    val activeVozVariant: VozVariant? = null,
+    val pendingVozVariant: VozVariant? = null,
     val activeNemotronChunkSize: NemotronChunkSize? = null,
     val pendingNemotronChunkSize: NemotronChunkSize? = null,
     val activeParakeetVariant: ParakeetUltraVariant? = null,
@@ -896,13 +898,77 @@ object ModelDownloadManager {
         downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/2d74ac41a33d7da82f39f7d5720a04c68514a103/gemma-4-E2B-it.litertlm"
     )
 
+    private val VOZ_INT8_ARTIFACTS: List<ModelFileArtifact> = listOf(
+        ModelFileArtifact(
+            relativePath = "ant/encoder.antk",
+            sizeBytes = 387_874_848L,
+            sha256 = "7def8b0981dbbfa4ba1c6390d014184f4de27c03a4c0b722920fd0539c8be58f"
+        ),
+        ModelFileArtifact(
+            relativePath = "embedding.f16",
+            sizeBytes = 10_487_040L,
+            sha256 = "07163e5f6f8a68f9ffeed7a8ff770c68098c2db216232321912188bd614b9a72"
+        ),
+        ModelFileArtifact(
+            relativePath = "vocab.json",
+            sizeBytes = 78_654L,
+            sha256 = "3eb2f73e8853dce5156c2ed97c0b1bb84eb4ebd201eb1761d15977fc1ea31490"
+        ),
+        ModelFileArtifact(
+            relativePath = "meta.json",
+            sizeBytes = 584L,
+            sha256 = "2b5fa951d70cbbab49fccf31836521be8305d0d9557b9bedf45cc8dcdc61b53b"
+        )
+    )
+
+    private val VOZ_LITERT_FP16_ARTIFACTS: List<ModelFileArtifact> = listOf(
+        ModelFileArtifact(
+            relativePath = "encoder.tflite",
+            sizeBytes = 1_207_525_456L,
+            sha256 = "1152abb5fce2cf50b57b1cd80a1bf70320c32b20656f835bfe08c7faa5c3f885"
+        ),
+        ModelFileArtifact(
+            relativePath = "mel.tflite",
+            sizeBytes = 1_663_424L,
+            sha256 = "505d80fc1be255c115c715a6cffdb55e51ff22465bca820e5feb59f0cccabe09"
+        ),
+        ModelFileArtifact(
+            relativePath = "decoder.tflite",
+            sizeBytes = 24_503_072L,
+            sha256 = "429ff2b574455733b388f1667d05d6764ac6086417b94d4cc24edabd25d52591"
+        ),
+        ModelFileArtifact(
+            relativePath = "meta.litert.json",
+            sizeBytes = 579L,
+            sha256 = "a8ad38f4144d12445dce0e32a723859816596c1c667906c062df97c94a81e741"
+        ),
+        ModelFileArtifact(
+            relativePath = "vocab.json",
+            sizeBytes = 78_654L,
+            sha256 = "3eb2f73e8853dce5156c2ed97c0b1bb84eb4ebd201eb1761d15977fc1ea31490"
+        ),
+        ModelFileArtifact(
+            relativePath = "embedding.f16",
+            sizeBytes = 10_487_040L,
+            sha256 = "07163e5f6f8a68f9ffeed7a8ff770c68098c2db216232321912188bd614b9a72"
+        )
+    )
+
+    fun artifactsForVoz(variant: VozVariant): List<ModelFileArtifact> = when (variant) {
+        VozVariant.ANT_INT8 -> VOZ_INT8_ARTIFACTS
+        VozVariant.LITERT_FP16 -> VOZ_LITERT_FP16_ARTIFACTS
+    }
+
+    fun vozTotalBytes(variant: VozVariant): Long =
+        artifactsForVoz(variant).sumOf { it.sizeBytes }
+
     val MODEL_SPECS: Map<DesertAntModel, Pair<String, List<ModelFileArtifact>>> = mapOf(
         DesertAntModel.EAR to (
-            "v0.2.0" to listOf(
+            "v0.2.1" to listOf(
                 ModelFileArtifact(
-                    relativePath = "ear.tflite",
-                    sizeBytes = 10_671_552L,
-                    sha256 = "a19b43892abe53afba50122a861b10fd76f312a5027a5c659b0738081135feeb"
+                    relativePath = "ant/ear.antk",
+                    sizeBytes = 13_991_264L,
+                    sha256 = "ae8bf7fd096c98735ab168a3a2b33ae434ba14a28da1a263f95b24e5b0786454"
                 ),
                 ModelFileArtifact(
                     relativePath = "languages.json",
@@ -911,8 +977,8 @@ object ModelDownloadManager {
                 ),
                 ModelFileArtifact(
                     relativePath = "ear_meta.json",
-                    sizeBytes = 2_190L,
-                    sha256 = "538d66c747024d4ef2ae33aef273817c7baea21171430fef0c2713a66bb6af18"
+                    sizeBytes = 2_068L,
+                    sha256 = "765ce37471abf2e2d4654f2230b917e5628ccbedc3fbdefc8a77fd108cdba82e"
                 ),
                 ModelFileArtifact(
                     relativePath = "mel_filters.f32",
@@ -922,38 +988,7 @@ object ModelDownloadManager {
             )
             ),
         DesertAntModel.VOZ to (
-            "v0.4.0" to listOf(
-                ModelFileArtifact(
-                    relativePath = "encoder.tflite",
-                    sizeBytes = 1_207_525_456L,
-                    sha256 = "1152abb5fce2cf50b57b1cd80a1bf70320c32b20656f835bfe08c7faa5c3f885"
-                ),
-                ModelFileArtifact(
-                    relativePath = "mel.tflite",
-                    sizeBytes = 1_663_424L,
-                    sha256 = "505d80fc1be255c115c715a6cffdb55e51ff22465bca820e5feb59f0cccabe09"
-                ),
-                ModelFileArtifact(
-                    relativePath = "decoder.tflite",
-                    sizeBytes = 24_503_072L,
-                    sha256 = "429ff2b574455733b388f1667d05d6764ac6086417b94d4cc24edabd25d52591"
-                ),
-                ModelFileArtifact(
-                    relativePath = "meta.litert.json",
-                    sizeBytes = 579L,
-                    sha256 = "a8ad38f4144d12445dce0e32a723859816596c1c667906c062df97c94a81e741"
-                ),
-                ModelFileArtifact(
-                    relativePath = "vocab.json",
-                    sizeBytes = 78_654L,
-                    sha256 = "3eb2f73e8853dce5156c2ed97c0b1bb84eb4ebd201eb1761d15977fc1ea31490"
-                ),
-                ModelFileArtifact(
-                    relativePath = "embedding.f16",
-                    sizeBytes = 10_487_040L,
-                    sha256 = "07163e5f6f8a68f9ffeed7a8ff770c68098c2db216232321912188bd614b9a72"
-                )
-            )
+            "v0.7.0" to VOZ_INT8_ARTIFACTS
             ),
         DesertAntModel.PUNCT to (
             "v1.0.0" to listOf(
@@ -1066,6 +1101,7 @@ object ModelDownloadManager {
     private fun resolveArtifacts(
         context: Context,
         model: DesertAntModel,
+        vozVariantOverride: VozVariant? = null,
         nemotronChunkOverride: NemotronChunkSize? = null,
         parakeetVariantOverride: ParakeetUltraVariant? = null,
         cohereVariantOverride: CohereTranscribeVariant? = null,
@@ -1073,6 +1109,12 @@ object ModelDownloadManager {
         fluidSpeechVariantOverride: FluidSpeechProVariant? = null,
         whisperVariantOverride: WhisperVariant? = null
     ): Pair<String, List<ModelFileArtifact>>? {
+        if (model == DesertAntModel.VOZ) {
+            val variant = vozVariantOverride
+                ?: synchronized(queueLock) { targetVozVariant }
+                ?: ModelSettings.load(context).vozVariant
+            return variant.revision to artifactsForVoz(variant)
+        }
         if (model == DesertAntModel.NEMOTRON_3_5_INT8) {
             val chunkSize = nemotronChunkOverride
                 ?: synchronized(queueLock) { targetNemotronChunkSize }
@@ -1114,6 +1156,11 @@ object ModelDownloadManager {
 
     private fun isModelVerifiedForQueue(context: Context, model: DesertAntModel): Boolean {
         return when (model) {
+            DesertAntModel.VOZ -> {
+                val variant = synchronized(queueLock) { targetVozVariant }
+                    ?: ModelSettings.load(context).vozVariant
+                DesertAntModelStorage.isVozVariantVerified(context, variant)
+            }
             DesertAntModel.NEMOTRON_3_5_INT8 -> {
                 val chunkSize = synchronized(queueLock) { targetNemotronChunkSize }
                     ?: ModelSettings.load(context).nemotronChunkSize
@@ -1154,6 +1201,11 @@ object ModelDownloadManager {
 
     private fun isModelDownloadedForQueue(context: Context, model: DesertAntModel): Boolean {
         return when (model) {
+            DesertAntModel.VOZ -> {
+                val variant = synchronized(queueLock) { targetVozVariant }
+                    ?: ModelSettings.load(context).vozVariant
+                DesertAntModelStorage.isVozVariantDownloaded(context, variant)
+            }
             DesertAntModel.NEMOTRON_3_5_INT8 -> {
                 val chunkSize = synchronized(queueLock) { targetNemotronChunkSize }
                     ?: ModelSettings.load(context).nemotronChunkSize
@@ -1223,6 +1275,7 @@ object ModelDownloadManager {
     private val queueStatuses = mutableMapOf<DesertAntModel, ModelQueueStatus>()
     private val pendingAutoEnable = mutableSetOf<DesertAntModel>()
     private val completionCallbacks = mutableListOf<() -> Unit>()
+    private var targetVozVariant: VozVariant? = null
     private var targetNemotronChunkSize: NemotronChunkSize? = null
     private var targetParakeetVariant: ParakeetUltraVariant? = null
     private var targetCohereVariant: CohereTranscribeVariant? = null
@@ -1238,6 +1291,7 @@ object ModelDownloadManager {
         val snapshotPending = synchronized(queueLock) {
             pendingAutoEnable.remove(model)
             when (model) {
+                DesertAntModel.VOZ -> targetVozVariant = null
                 DesertAntModel.NEMOTRON_3_5_INT8 -> targetNemotronChunkSize = null
                 DesertAntModel.PARAKEET_ULTRA -> targetParakeetVariant = null
                 DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> targetCohereVariant = null
@@ -1251,6 +1305,7 @@ object ModelDownloadManager {
         updateState {
             copy(
                 pendingAutoEnableModels = snapshotPending,
+                pendingVozVariant = if (model == DesertAntModel.VOZ) null else pendingVozVariant,
                 pendingNemotronChunkSize = if (model == DesertAntModel.NEMOTRON_3_5_INT8) null else pendingNemotronChunkSize,
                 pendingParakeetVariant = if (model == DesertAntModel.PARAKEET_ULTRA) null else pendingParakeetVariant,
                 pendingCohereVariant = if (model == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) null else pendingCohereVariant,
@@ -1268,6 +1323,7 @@ object ModelDownloadManager {
         val sttModels = SttEngine.entries.map { it.desertAntModel }.toSet()
         val snapshotPending = synchronized(queueLock) {
             pendingAutoEnable.removeAll { it in sttModels && it != keepModel }
+            if (keepModel != DesertAntModel.VOZ) targetVozVariant = null
             if (keepModel != DesertAntModel.NEMOTRON_3_5_INT8) targetNemotronChunkSize = null
             if (keepModel != DesertAntModel.PARAKEET_ULTRA) targetParakeetVariant = null
             if (keepModel != DesertAntModel.COHERE_TRANSCRIBE_2_NANO) targetCohereVariant = null
@@ -1281,6 +1337,7 @@ object ModelDownloadManager {
         updateState {
             copy(
                 pendingAutoEnableModels = snapshotPending,
+                pendingVozVariant = if (keepModel == DesertAntModel.VOZ) pendingVozVariant else null,
                 pendingNemotronChunkSize = if (keepModel == DesertAntModel.NEMOTRON_3_5_INT8) pendingNemotronChunkSize else null,
                 pendingParakeetVariant = if (keepModel == DesertAntModel.PARAKEET_ULTRA) pendingParakeetVariant else null,
                 pendingCohereVariant = if (keepModel == DesertAntModel.COHERE_TRANSCRIBE_2_NANO) pendingCohereVariant else null,
@@ -1322,6 +1379,11 @@ object ModelDownloadManager {
     }
 
     private fun autoEnableModelIfRequested(context: Context, model: DesertAntModel) {
+        val vozVariant = if (model == DesertAntModel.VOZ) {
+            synchronized(queueLock) { targetVozVariant }
+        } else {
+            null
+        }
         val (shouldEnable, nemotronChunk, parakeetVariant) = synchronized(queueLock) {
             val enable = pendingAutoEnable.remove(model)
             val chunk = if (model == DesertAntModel.NEMOTRON_3_5_INT8) targetNemotronChunkSize else null
@@ -1352,6 +1414,8 @@ object ModelDownloadManager {
         if (shouldEnable && isModelDownloadedForQueue(context, model)) {
             val current = ModelSettings.load(context)
             val updated = when {
+                model == DesertAntModel.VOZ && vozVariant != null ->
+                    current.copy(vozVariant = vozVariant)
                 model == DesertAntModel.EAR ->
                     if (current.activeSttEngine == SttEngine.CANARY_1B_V2) {
                         current.copy(canaryAutoLanguage = true)
@@ -1412,6 +1476,7 @@ object ModelDownloadManager {
         }
         val (remainingPending, remainingNemotronChunk, remainingParakeetVariant) = synchronized(queueLock) {
             when (model) {
+                DesertAntModel.VOZ -> targetVozVariant = null
                 DesertAntModel.NEMOTRON_3_5_INT8 -> targetNemotronChunkSize = null
                 DesertAntModel.PARAKEET_ULTRA -> targetParakeetVariant = null
                 DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> targetCohereVariant = null
@@ -1424,6 +1489,9 @@ object ModelDownloadManager {
                 if (DesertAntModel.NEMOTRON_3_5_INT8 in pendingAutoEnable) targetNemotronChunkSize else null,
                 if (DesertAntModel.PARAKEET_ULTRA in pendingAutoEnable) targetParakeetVariant else null
             )
+        }
+        val remainingVozVariant = synchronized(queueLock) {
+            if (DesertAntModel.VOZ in pendingAutoEnable) targetVozVariant else null
         }
         val remainingCohereVariant = synchronized(queueLock) {
             if (DesertAntModel.COHERE_TRANSCRIBE_2_NANO in pendingAutoEnable) targetCohereVariant else null
@@ -1440,6 +1508,7 @@ object ModelDownloadManager {
         updateState {
             copy(
                 pendingAutoEnableModels = remainingPending,
+                pendingVozVariant = remainingVozVariant,
                 pendingNemotronChunkSize = remainingNemotronChunk,
                 pendingParakeetVariant = remainingParakeetVariant,
                 pendingCohereVariant = remainingCohereVariant,
@@ -1448,6 +1517,40 @@ object ModelDownloadManager {
                 pendingWhisperVariants = remainingWhisperVariants
             )
         }
+    }
+
+    /**
+     * Starts or resumes downloading a specific [variant] of Voz (`ANT_INT8` or `LITERT_FP16`).
+     */
+    @Synchronized
+    fun startVozVariantQueue(
+        context: Context,
+        variant: VozVariant,
+        extraModels: List<DesertAntModel> = emptyList(),
+        autoEnableOnComplete: Boolean = false,
+        onAllCompleted: (() -> Unit)? = null
+    ) {
+        val previousVariant = synchronized(queueLock) { targetVozVariant }
+        val isSwitchingActiveVariant = (_sessionState.value.isRunning || _sessionState.value.isPaused) &&
+            _sessionState.value.activeModel == DesertAntModel.VOZ &&
+            previousVariant != null &&
+            previousVariant != variant
+        var jobToCancel: Job? = null
+        if (isSwitchingActiveVariant) {
+            jobToCancel = activeJob
+            activeJob = null
+        }
+        synchronized(queueLock) {
+            targetVozVariant = variant
+        }
+        startQueueInternal(
+            context = context,
+            models = (listOf(DesertAntModel.VOZ) + extraModels).distinct(),
+            autoEnableOnComplete = autoEnableOnComplete,
+            onAllCompleted = onAllCompleted,
+            replacedJob = jobToCancel,
+            forcedVozVariant = variant
+        )
     }
 
     /**
@@ -1681,6 +1784,7 @@ object ModelDownloadManager {
         autoEnableOnComplete: Boolean,
         onAllCompleted: (() -> Unit)?,
         replacedJob: Job?,
+        forcedVozVariant: VozVariant? = null,
         forcedNemotronChunk: NemotronChunkSize? = null,
         forcedParakeetVariant: ParakeetUltraVariant? = null,
         forcedCohereVariant: CohereTranscribeVariant? = null,
@@ -1695,6 +1799,11 @@ object ModelDownloadManager {
 
         synchronized(queueLock) {
             val loadedSettings by lazy(LazyThreadSafetyMode.NONE) { ModelSettings.load(appContext) }
+            if (forcedVozVariant != null) {
+                targetVozVariant = forcedVozVariant
+            } else if (DesertAntModel.VOZ in requested && targetVozVariant == null) {
+                targetVozVariant = loadedSettings.vozVariant
+            }
             if (forcedNemotronChunk != null) {
                 targetNemotronChunkSize = forcedNemotronChunk
             } else if (DesertAntModel.NEMOTRON_3_5_INT8 in requested && targetNemotronChunkSize == null) {
@@ -1760,6 +1869,7 @@ object ModelDownloadManager {
                 val snapshotPending = pendingAutoEnable.toSet()
                 val newTotalBytes = snapshotQueue.sumOf { modelTotalBytes(appContext, it) }.coerceAtLeast(1L)
                 val newDoneBytes = computeQueueDownloadedBytes(appContext, snapshotQueue)
+                val activeVozSnap = targetVozVariant
                 val activeChunkSnap = targetNemotronChunkSize
                 val activeParakeetSnap = targetParakeetVariant
                 val activeCohereSnap = targetCohereVariant
@@ -1773,6 +1883,8 @@ object ModelDownloadManager {
                         overallTotalBytes = newTotalBytes,
                         modelStatuses = snapshotStatuses,
                         pendingAutoEnableModels = snapshotPending,
+                        activeVozVariant = if (DesertAntModel.VOZ in snapshotQueue) activeVozSnap else activeVozVariant,
+                        pendingVozVariant = if (DesertAntModel.VOZ in snapshotPending) activeVozSnap else pendingVozVariant,
                         activeNemotronChunkSize = if (DesertAntModel.NEMOTRON_3_5_INT8 in snapshotQueue) activeChunkSnap else activeNemotronChunkSize,
                         pendingNemotronChunkSize = if (DesertAntModel.NEMOTRON_3_5_INT8 in snapshotPending) activeChunkSnap else pendingNemotronChunkSize,
                         activeParakeetVariant = if (DesertAntModel.PARAKEET_ULTRA in snapshotQueue) activeParakeetSnap else activeParakeetVariant,
@@ -1802,6 +1914,7 @@ object ModelDownloadManager {
                 parakeetVariant = targetParakeetVariant
             )
         }
+        val activeVozSnapshot = synchronized(queueLock) { targetVozVariant }
         val activeCohereSnapshot = synchronized(queueLock) { targetCohereVariant }
         val activeParakeetV3Snapshot = synchronized(queueLock) { targetParakeetV3Variant }
         val activeFluidSnapshot = synchronized(queueLock) { targetFluidSpeechVariant }
@@ -1832,6 +1945,8 @@ object ModelDownloadManager {
             overallTotalBytes = totalBytesAll,
             modelStatuses = initialStatusesSnapshot,
             pendingAutoEnableModels = initialPendingSnapshot,
+            activeVozVariant = activeVozSnapshot.takeIf { DesertAntModel.VOZ in initialQueueSnapshot },
+            pendingVozVariant = activeVozSnapshot.takeIf { DesertAntModel.VOZ in initialPendingSnapshot },
             activeNemotronChunkSize = activeChunkSnapshot.takeIf { DesertAntModel.NEMOTRON_3_5_INT8 in initialQueueSnapshot },
             pendingNemotronChunkSize = activeChunkSnapshot.takeIf { DesertAntModel.NEMOTRON_3_5_INT8 in initialPendingSnapshot },
             activeParakeetVariant = activeParakeetSnapshot.takeIf { DesertAntModel.PARAKEET_ULTRA in initialQueueSnapshot },
@@ -1940,6 +2055,7 @@ object ModelDownloadManager {
                 if (!isOwner) return@launch
 
                 val (completedStatuses, remainingPending) = synchronized(queueLock) {
+                    targetVozVariant = null
                     targetNemotronChunkSize = null
                     targetParakeetVariant = null
                     targetCohereVariant = null
@@ -1959,6 +2075,8 @@ object ModelDownloadManager {
                         errorMessage = null,
                         modelStatuses = completedStatuses,
                         pendingAutoEnableModels = remainingPending,
+                        activeVozVariant = null,
+                        pendingVozVariant = null,
                         activeNemotronChunkSize = null,
                         pendingNemotronChunkSize = null,
                         activeParakeetVariant = null,
@@ -2011,6 +2129,8 @@ object ModelDownloadManager {
                             statusNote = null,
                             errorMessage = null,
                             modelStatuses = cleanedStatuses,
+                            activeVozVariant = null,
+                            pendingVozVariant = null,
                             activeNemotronChunkSize = null,
                             pendingNemotronChunkSize = null,
                             activeParakeetVariant = null,
@@ -2114,6 +2234,7 @@ object ModelDownloadManager {
             activeQueue.remove(model)
             queueStatuses.remove(model)
             when (model) {
+                DesertAntModel.VOZ -> targetVozVariant = null
                 DesertAntModel.NEMOTRON_3_5_INT8 -> targetNemotronChunkSize = null
                 DesertAntModel.PARAKEET_ULTRA -> targetParakeetVariant = null
                 DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> targetCohereVariant = null
@@ -2139,6 +2260,8 @@ object ModelDownloadManager {
                 activeModel = if (isActiveModel) null else activeModel,
                 totalModelsInQueue = updatedQueue.second,
                 pendingAutoEnableModels = updatedQueue.first,
+                activeVozVariant = if (model == DesertAntModel.VOZ) null else activeVozVariant,
+                pendingVozVariant = if (model == DesertAntModel.VOZ) null else pendingVozVariant,
                 activeNemotronChunkSize = if (model == DesertAntModel.NEMOTRON_3_5_INT8) null else activeNemotronChunkSize,
                 pendingNemotronChunkSize = if (model == DesertAntModel.NEMOTRON_3_5_INT8) null else pendingNemotronChunkSize,
                 activeParakeetVariant = if (model == DesertAntModel.PARAKEET_ULTRA) null else activeParakeetVariant,

@@ -476,7 +476,24 @@ object NpuHardwareManager {
     }
 
     /**
-     * Applies native environment variables consumed by `libLiteRt.so`, `libVozAndroid.so`,
+     * Persistent LiteRT compilation cache directory stored in `noBackupFilesDir` so Android
+     * never evicts pre-compiled NPU/GPU/XNNPACK caches across restarts or low-storage sweeps.
+     */
+    fun persistentLiteRtCacheDir(context: Context, subdir: String = ""): File {
+        val base = File(context.applicationContext.noBackupFilesDir, "litert_persistent_cache")
+        return if (subdir.isBlank()) base.apply { mkdirs() } else File(base, subdir).apply { mkdirs() }
+    }
+
+    /**
+     * Persistent Desert Ant 7.1.0 kernel/device selection and GPU cache directory in `noBackupFilesDir`.
+     */
+    fun persistentDesertAntCacheDir(context: Context, subdir: String = ""): File {
+        val base = File(context.applicationContext.noBackupFilesDir, "desertant_cache")
+        return if (subdir.isBlank()) base.apply { mkdirs() } else File(base, subdir).apply { mkdirs() }
+    }
+
+    /**
+     * Applies native environment variables consumed by `libLiteRt.so`, `libDesertAnt.so`,
      * Qualcomm QNN/FastRPC (`libcdsprpc.so`), MediaTek Neuron, and Google Tensor runtimes.
      *
      * Returns a user-facing description of the active hardware delegate.
@@ -488,7 +505,9 @@ object NpuHardwareManager {
     ): String {
         cachedAppContext = context.applicationContext
         val profile = detectHardwareProfile()
-        val npuCacheDir = File(context.cacheDir, "litert_npu_cache").apply { mkdirs() }
+        val npuCacheDir = persistentLiteRtCacheDir(context)
+        val dalSelectionDir = persistentDesertAntCacheDir(context, "selection")
+        val vozGpuCacheDir = persistentDesertAntCacheDir(context, "voz_gpu")
         val threads = if (lowMemoryPressure) {
             profile.recommendedCpuThreads.coerceAtMost(3)
         } else {
@@ -519,6 +538,8 @@ object NpuHardwareManager {
             Os.setenv("LITERT_CACHE_DIR", npuCacheDir.absolutePath, true)
             Os.setenv("TFLITE_CACHE_DIR", npuCacheDir.absolutePath, true)
             Os.setenv("OPENCL_CACHE_DIR", npuCacheDir.absolutePath, true)
+            Os.setenv("DAL_SELECTION_DIR", dalSelectionDir.absolutePath, true)
+            Os.setenv("VOZ_GPU_CACHE_DIR", vozGpuCacheDir.absolutePath, true)
 
             when (effectiveMode) {
                 HardwareAccelerator.NPU -> {

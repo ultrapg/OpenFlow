@@ -100,7 +100,7 @@ class MiniLmPunctuationTest {
             selectedPunctModel = PunctuationModelChoice.MINILM_V2
         )
         assertTrue(vozMiniLm.isPunctEffectivelyActive)
-        assertEquals(1232, vozMiniLm.activeDiskFootprintMb) // 1187 + 10 + 35
+        assertEquals(428, vozMiniLm.activeDiskFootprintMb) // 380 + 13 + 35
         assertEquals(1495, vozMiniLm.estimatedPeakRamMb) // 1400 + 50 + 45
         assertEquals(1495, vozMiniLm.plannedPeakRamMb())
         assertEquals(

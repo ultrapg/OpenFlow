@@ -166,7 +166,7 @@ class S1MiniLlmTest {
         assertTrue(vozWithS1.canDeleteModel(DesertAntModel.GEMMA_4_E2B))
         assertTrue("Active S1-mini bypasses punctuation restorer", vozWithS1.canDeleteModel(DesertAntModel.MINILM_V2))
         assertEquals(1450 + 450, vozWithS1.estimatedPeakRamMb)
-        assertEquals(1187 + 10 + 35 + 767, vozWithS1.activeDiskFootprintMb)
+        assertEquals(380 + 13 + 35 + 767, vozWithS1.activeDiskFootprintMb)
 
         val parakeetWithS1 = ModelSettings(
             parakeetUltraModeEnabled = true,
