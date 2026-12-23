@@ -38,6 +38,7 @@ import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmProviderMode
 import com.voicebubble.openflow.settings.LlmRuntimeBackend
 import com.voicebubble.openflow.settings.ModelDownloadManager
+import com.voicebubble.openflow.settings.ModelQueueStatus
 import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.NemotronChunkSize
 import com.voicebubble.openflow.settings.CleanupTaggerStyle
@@ -321,6 +322,13 @@ class SmartPipeline(
         const val LOW_MEM_MAX_CHUNK_SAMPLES: Int = 12 * 16_000 // 12.0s @ 16 kHz
         const val LOW_MEM_MIN_CHUNK_SAMPLES: Int = 7 * 16_000  // 7.0s @ 16 kHz
         private const val MAX_EAR_WINDOW_SAMPLES: Int = 88_000 // 5.5s @ 16 kHz
+        private const val MAX_EAR_WINDOW_SAMPLES_CANARY: Int = 480_000 // 30.0s @ 16 kHz (1 full Ear window)
+        private const val TIGHT_HEAP_EAR_WINDOW_SAMPLES: Int = 160_000 // 10.0s @ 16 kHz
+
+        private data class ResolvedLanguageOutcome(
+            val language: String,
+            val confidentDetection: Boolean
+        )
 
         enum class TrimMemoryAction {
             /** Drop only cached LLM prompt KV state; keep loaded weights warm (e.g. UI_HIDDEN when switching to chat app). */
@@ -1535,7 +1543,11 @@ class SmartPipeline(
                     if (effectiveSnap.usesEarLanguageId &&
                         !effectiveSnap.remoteEarEnabled &&
                         ear == null &&
-                        !mem.isCriticalPressure &&
+                        !EarLanguageSelector.shouldSkipEarForMemory(
+                            systemLowMemoryFlag = mem.systemLowMemoryFlag,
+                            jvmFreeHeadroomMb = mem.jvmFreeHeadroomMb,
+                            earAlreadyLoaded = false
+                        ) &&
                         DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)
                     ) {
                         try {
@@ -1872,6 +1884,9 @@ class SmartPipeline(
         if (activeEngine.whisperFamily != null) {
             return@withContext activeSnap.whisperLanguage
         }
+        if (activeEngine == SttEngine.CANARY_1B_V2) {
+            return@withContext null
+        }
         val fallbackLanguage = if (activeSnap.preferredLanguage in Voz.supportedLanguages) {
             activeSnap.preferredLanguage
         } else {
@@ -1882,7 +1897,7 @@ class SmartPipeline(
         }
         val useRemoteEar = activeSnap.isEffectiveRemoteEarActive
         if (!useRemoteEar && !DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)) {
-            return@withContext fallbackLanguage
+            return@withContext null
         }
         val trimmed = trimLeadingAndTrailingSilence(previewSamples, threshold = 0.0020f, padSamples = 2_400)
         // Require >= 1.2s trimmed window and >= 500 ms sustained speech so opening breaths/noise
@@ -1918,7 +1933,14 @@ class SmartPipeline(
         try {
             if (!isRecordingActive || hasPendingOrActiveInference) return@withContext null
             val mem = evaluateMemoryPressure()
-            if (mem.isCriticalPressure) return@withContext fallbackLanguage
+            if (EarLanguageSelector.shouldSkipEarForMemory(
+                    systemLowMemoryFlag = mem.systemLowMemoryFlag,
+                    jvmFreeHeadroomMb = mem.jvmFreeHeadroomMb,
+                    earAlreadyLoaded = ear != null
+                )
+            ) {
+                return@withContext null
+            }
             val earInstance = ear ?: run {
                 val earDir = DesertAntModelStorage.modelRevisionDir(appContext, DesertAntModel.EAR).absolutePath
                 try {
@@ -1927,18 +1949,39 @@ class SmartPipeline(
                     return@withContext null
                 }
             }
-            val earWindows = if (conditioned.size <= 40_000) 1 else 2
+            val earWindows = if (conditioned.size <= MAX_EAR_WINDOW_SAMPLES_CANARY) 1 else 2
             val detection = earInstance.identify(
                 samples = conditioned,
                 sampleRate = SAMPLE_RATE_HZ,
                 options = ai.desertant.ear.Options(windows = earWindows)
             )
             earWarmedUp = true
-            val detectedLang = detection.language?.lowercase(Locale.ROOT)
-            DebugLogManager.logInfo(TAG, "Ear detected '$detectedLang' (reliable=${detection.isReliable}, engine=${activeEngine.id})")
-            if (detection.isReliable && detectedLang != null && detectedLang in Voz.supportedLanguages) {
-                DebugLogManager.logInfo(TAG, "Early live Ear pre-detected language '$detectedLang' while user was still speaking")
-                detectedLang
+            val candidateScores = detection.candidates.map {
+                EarCandidateScore(language = it.language, probability = it.probability)
+            }.ifEmpty {
+                val fallbackTop = detection.language
+                if (fallbackTop != null) {
+                    listOf(EarCandidateScore(language = fallbackTop, probability = detection.confidence))
+                } else {
+                    emptyList()
+                }
+            }
+            val selection = EarLanguageSelector.select(
+                candidates = candidateScores,
+                isReliable = detection.isReliable,
+                allowedLanguages = Voz.supportedLanguages,
+                fallbackLanguage = fallbackLanguage
+            )
+            DebugLogManager.logInfo(
+                TAG,
+                "Ear pre-detect -> '${selection.language}' (reason=${selection.reason}, " +
+                    "detected=${selection.detectedByEar}, conf=${String.format(Locale.US, "%.2f", selection.confidence)}, " +
+                    "reliable=${detection.isReliable}, top=[${EarLanguageSelector.formatTopCandidatesForLog(candidateScores)}], " +
+                    "engine=${activeEngine.id})"
+            )
+            if (selection.detectedByEar && selection.confidence >= 0.50) {
+                DebugLogManager.logInfo(TAG, "Early live Ear pre-detected language '${selection.language}' while user was still speaking")
+                selection.language
             } else {
                 null
             }
@@ -3216,41 +3259,29 @@ class SmartPipeline(
                 }
 
                 // =========================================================================
-                // Stage 1: Spoken Language Identification (`Ear`) on a bounded 5.5s slice
+                // Stage 1: Spoken Language Identification (`Ear`)
                 // =========================================================================
                 val firstRange = chunkRanges.first()
                 val firstChunkEnd = min(firstRange.endExclusive, firstRange.start + MAX_EAR_WINDOW_SAMPLES)
-                val resolvedLanguage = when {
+                val resolvedOutcome = when {
                     activeEngine == SttEngine.COHERE_TRANSCRIBE_2_NANO ->
-                        activeSettings.cohereLanguage
+                        ResolvedLanguageOutcome(activeSettings.cohereLanguage, confidentDetection = true)
                     activeEngine == SttEngine.CANARY_1B_V2 ->
                         if (activeSettings.canaryAutoLanguage) {
-                            languageHint?.takeIf { it in CANARY_SUPPORTED_LANGUAGES }
-                                ?: run {
-                                    val earSlice = if (firstRange.start == 0 && firstChunkEnd == initialTrimmed.size) {
-                                        initialTrimmed
-                                    } else {
-                                        initialTrimmed.copyOfRange(firstRange.start, firstChunkEnd)
-                                    }
-                                    resolveLanguageLocked(
-                                        samples = earSlice,
-                                        activeSettings = activeSettings,
-                                        onStageProgress = onStageProgress,
-                                        onProgress = onProgress
-                                    )
+                            val validHint = languageHint?.takeIf { it in CANARY_SUPPORTED_LANGUAGES }
+                            if (validHint != null) {
+                                ResolvedLanguageOutcome(validHint, confidentDetection = true)
+                            } else {
+                                val canaryEarCap = if (initialMem.isJvmHeapTight) {
+                                    TIGHT_HEAP_EAR_WINDOW_SAMPLES
+                                } else {
+                                    MAX_EAR_WINDOW_SAMPLES_CANARY
                                 }
-                        } else {
-                            activeSettings.preferredLanguage.takeIf { it in CANARY_SUPPORTED_LANGUAGES } ?: "en"
-                        }
-                    activeEngine.whisperFamily != null ->
-                        activeSettings.whisperLanguage
-                    else ->
-                        languageHint?.takeIf { it in Voz.supportedLanguages }
-                            ?: run {
-                                val earSlice = if (firstRange.start == 0 && firstChunkEnd == initialTrimmed.size) {
+                                val earEnd = min(initialTrimmed.size, canaryEarCap)
+                                val earSlice = if (earEnd == initialTrimmed.size) {
                                     initialTrimmed
                                 } else {
-                                    initialTrimmed.copyOfRange(firstRange.start, firstChunkEnd)
+                                    initialTrimmed.copyOfRange(0, earEnd)
                                 }
                                 resolveLanguageLocked(
                                     samples = earSlice,
@@ -3259,8 +3290,40 @@ class SmartPipeline(
                                     onProgress = onProgress
                                 )
                             }
+                        } else {
+                            ResolvedLanguageOutcome(
+                                activeSettings.preferredLanguage.takeIf { it in CANARY_SUPPORTED_LANGUAGES } ?: "en",
+                                confidentDetection = true
+                            )
+                        }
+                    activeEngine.whisperFamily != null ->
+                        ResolvedLanguageOutcome(activeSettings.whisperLanguage, confidentDetection = true)
+                    else -> {
+                        val validHint = languageHint?.takeIf { it in Voz.supportedLanguages }
+                        if (validHint != null) {
+                            ResolvedLanguageOutcome(validHint, confidentDetection = true)
+                        } else {
+                            val earSlice = if (firstRange.start == 0 && firstChunkEnd == initialTrimmed.size) {
+                                initialTrimmed
+                            } else {
+                                initialTrimmed.copyOfRange(firstRange.start, firstChunkEnd)
+                            }
+                            resolveLanguageLocked(
+                                samples = earSlice,
+                                activeSettings = activeSettings,
+                                onStageProgress = onStageProgress,
+                                onProgress = onProgress
+                            )
+                        }
+                    }
                 }
-                onLanguageResolved?.invoke(resolvedLanguage)
+                val resolvedLanguage = resolvedOutcome.language
+                if (activeEngine != SttEngine.CANARY_1B_V2 ||
+                    !activeSettings.canaryAutoLanguage ||
+                    resolvedOutcome.confidentDetection
+                ) {
+                    onLanguageResolved?.invoke(resolvedLanguage)
+                }
                 if (dynamicStageRelease && ear != null) {
                     DebugLogManager.logInfo(TAG, "Critical memory staging: releasing Ear session before heavy stages")
                     closeEarLocked()
@@ -3773,9 +3836,16 @@ class SmartPipeline(
                 // Stage 4..5: Post-Processing (`Punct` & LLM/API) + Whole-Dictation Guard
                 // =========================================================================
                 val finalTranscript = if (applyPostProcessing && stitchedTranscript.isNotBlank()) {
+                    val postProcLanguage = if (activeEngine == SttEngine.CANARY_1B_V2 &&
+                        !activeSettings.canaryTargetLanguage.isNullOrBlank()
+                    ) {
+                        activeSettings.canaryTargetLanguage
+                    } else {
+                        resolvedLanguage
+                    }
                     val postProcessed = runPostProcessingStagesLocked(
                         text = stitchedTranscript,
-                        resolvedLanguage = resolvedLanguage,
+                        resolvedLanguage = postProcLanguage,
                         activeSettings = activeSettings,
                         dynamicStageRelease = dynamicStageRelease,
                         onStageProgress = onStageProgress,
@@ -4925,7 +4995,7 @@ class SmartPipeline(
         activeSettings: ModelSettings,
         onStageProgress: ((String) -> Unit)?,
         onProgress: ((ProcessingProgress) -> Unit)? = null
-    ): String {
+    ): ResolvedLanguageOutcome {
         val fallbackLanguage = if (activeSettings.preferredLanguage in Voz.supportedLanguages) {
             activeSettings.preferredLanguage
         } else {
@@ -4934,18 +5004,23 @@ class SmartPipeline(
 
         val activeEngine = activeSettings.activeSttEngine
         if (activeEngine == SttEngine.COHERE_TRANSCRIBE_2_NANO) {
-            return activeSettings.cohereLanguage
+            return ResolvedLanguageOutcome(activeSettings.cohereLanguage, confidentDetection = true)
         }
         if (activeEngine.whisperFamily != null) {
-            return activeSettings.whisperLanguage
+            return ResolvedLanguageOutcome(activeSettings.whisperLanguage, confidentDetection = true)
         }
         if (!activeSettings.usesEarLanguageId) {
-            return fallbackLanguage
+            return ResolvedLanguageOutcome(fallbackLanguage, confidentDetection = true)
+        }
+        val allowedLanguages = if (activeEngine == SttEngine.CANARY_1B_V2) {
+            CANARY_SUPPORTED_LANGUAGES.toSet()
+        } else {
+            Voz.supportedLanguages
         }
         // Very short utterances do not have enough acoustic context for reliable language ID
-        val minEarSamples = if (activeEngine == SttEngine.CANARY_1B_V2) 9_600 else 14_400
+        val minEarSamples = if (activeEngine == SttEngine.CANARY_1B_V2) 4_800 else 14_400
         if (samples.size < minEarSamples) {
-            return fallbackLanguage
+            return ResolvedLanguageOutcome(fallbackLanguage, confidentDetection = false)
         }
         if (activeSettings.isEffectiveRemoteEarActive) {
             return try {
@@ -4959,8 +5034,13 @@ class SmartPipeline(
                     )
                 )
                 onStageProgress?.invoke("Remote Ear")
-                val rawEarInput = if (samples.size > MAX_EAR_WINDOW_SAMPLES) {
-                    samples.copyOfRange(0, MAX_EAR_WINDOW_SAMPLES)
+                val maxRemoteSamples = if (activeEngine == SttEngine.CANARY_1B_V2) {
+                    MAX_EAR_WINDOW_SAMPLES_CANARY
+                } else {
+                    MAX_EAR_WINDOW_SAMPLES
+                }
+                val rawEarInput = if (samples.size > maxRemoteSamples) {
+                    samples.copyOfRange(0, maxRemoteSamples)
                 } else {
                     samples
                 }
@@ -4973,30 +5053,85 @@ class SmartPipeline(
                     timeoutSeconds = activeSettings.effectiveRemoteEarTimeoutSeconds
                 )
                 val detected = outcome.languageCode
+                    ?.trim()
+                    ?.lowercase(Locale.ROOT)
+                    ?.substringBefore('-')
+                    ?.substringBefore('_')
+                    ?.takeIf { it in allowedLanguages }
                 if (detected != null) {
                     DebugLogManager.logInfo(TAG, "Remote Ear detected '$detected' in ${outcome.latencyMs}ms")
-                    detected
+                    ResolvedLanguageOutcome(detected, confidentDetection = true)
                 } else {
                     if (outcome.errorSummary != null) {
                         DebugLogManager.logWarn(TAG, "Remote Ear failed (${outcome.errorSummary}); falling back to $fallbackLanguage")
                     }
-                    fallbackLanguage
+                    ResolvedLanguageOutcome(fallbackLanguage, confidentDetection = false)
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 DebugLogManager.logWarn(TAG, "Remote Ear failed, falling back to $fallbackLanguage", t)
-                fallbackLanguage
+                ResolvedLanguageOutcome(fallbackLanguage, confidentDetection = false)
+            }
+        }
+        if (activeEngine == SttEngine.CANARY_1B_V2 &&
+            !DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)
+        ) {
+            val dlNow = ModelDownloadManager.sessionState.value
+            val earInActiveQueue = dlNow.isRunning && (
+                dlNow.activeModel == DesertAntModel.EAR ||
+                    dlNow.modelStatuses[DesertAntModel.EAR] in setOf(
+                        ModelQueueStatus.QUEUED,
+                        ModelQueueStatus.DOWNLOADING,
+                        ModelQueueStatus.VERIFYING
+                    )
+                )
+            if (earInActiveQueue) {
+                onProgress?.invoke(
+                    ProcessingProgress(
+                        label = "Downloading Ear",
+                        detail = "10 MB · Auto lang",
+                        stage = ProcessingStageKind.LOADING_MODEL
+                    )
+                )
+                onStageProgress?.invoke("Downloading Ear")
+                val waitDeadlineMs = SystemClock.elapsedRealtime() + 8_000L
+                while (SystemClock.elapsedRealtime() < waitDeadlineMs) {
+                    if (DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)) break
+                    val dlState = ModelDownloadManager.sessionState.value
+                    val stillDownloadingEar = dlState.isRunning && (
+                        dlState.activeModel == DesertAntModel.EAR ||
+                            dlState.modelStatuses[DesertAntModel.EAR] in setOf(
+                                ModelQueueStatus.QUEUED,
+                                ModelQueueStatus.DOWNLOADING,
+                                ModelQueueStatus.VERIFYING
+                            )
+                        )
+                    if (!stillDownloadingEar) break
+                    delay(150L)
+                }
             }
         }
         if (!DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)) {
-            return fallbackLanguage
+            DebugLogManager.logWarn(TAG, "Ear not downloaded for ${activeEngine.id}; falling back to $fallbackLanguage")
+            return ResolvedLanguageOutcome(fallbackLanguage, confidentDetection = false)
         }
 
-        val mem = evaluateMemoryPressure()
-        if (mem.isCriticalPressure) {
-            DebugLogManager.logWarn(TAG, "Skipping Ear language ID due to critical memory pressure; using $fallbackLanguage")
-            closeEarLocked()
-            return fallbackLanguage
+        var mem = evaluateMemoryPressure()
+        if (ear == null && mem.jvmFreeHeadroomMb < 32L) {
+            System.gc()
+            mem = evaluateMemoryPressure()
+        }
+        if (EarLanguageSelector.shouldSkipEarForMemory(
+                systemLowMemoryFlag = mem.systemLowMemoryFlag,
+                jvmFreeHeadroomMb = mem.jvmFreeHeadroomMb,
+                earAlreadyLoaded = ear != null
+            )
+        ) {
+            DebugLogManager.logWarn(
+                TAG,
+                "Skipping Ear language ID due to severe memory pressure (lowMem=${mem.systemLowMemoryFlag}, jvmFree=${mem.jvmFreeHeadroomMb}MB); using $fallbackLanguage"
+            )
+            return ResolvedLanguageOutcome(fallbackLanguage, confidentDetection = false)
         }
 
         val earInstance = ear ?: run {
@@ -5005,7 +5140,7 @@ class SmartPipeline(
                 Ear(appContext, earDir).also { ear = it }
             } catch (t: Throwable) {
                 DebugLogManager.logWarn(TAG, "Failed to dynamically load Ear: ${t.message}")
-                return fallbackLanguage
+                return ResolvedLanguageOutcome(fallbackLanguage, confidentDetection = false)
             }
         }
 
@@ -5019,33 +5154,54 @@ class SmartPipeline(
                 )
             )
             onStageProgress?.invoke("Ear")
-            val rawEarInput = if (samples.size > MAX_EAR_WINDOW_SAMPLES) {
-                samples.copyOfRange(0, MAX_EAR_WINDOW_SAMPLES)
+            val maxSamples = when {
+                mem.isJvmHeapTight -> TIGHT_HEAP_EAR_WINDOW_SAMPLES
+                activeEngine == SttEngine.CANARY_1B_V2 -> MAX_EAR_WINDOW_SAMPLES_CANARY
+                else -> MAX_EAR_WINDOW_SAMPLES
+            }
+            val rawEarInput = if (samples.size > maxSamples) {
+                samples.copyOfRange(0, maxSamples)
             } else {
                 samples
             }
             val earInput = conditionAudioWhenClearDisabled(rawEarInput)
-            val earWindows = if (earInput.size <= 40_000) 1 else 2
+            val earWindows = if (earInput.size <= MAX_EAR_WINDOW_SAMPLES_CANARY) 1 else 2
             val detection = earInstance.identify(
                 samples = earInput,
                 sampleRate = SAMPLE_RATE_HZ,
                 options = ai.desertant.ear.Options(windows = earWindows)
             )
             earWarmedUp = true
-            val detectedLang = detection.language?.lowercase(Locale.ROOT)
-            DebugLogManager.logInfo(TAG, "Ear detected '$detectedLang' (reliable=${detection.isReliable}, engine=${activeEngine.id})")
-            if (detection.isReliable && detectedLang != null && detectedLang in Voz.supportedLanguages) {
-                detectedLang
-            } else {
-                fallbackLanguage
+            val candidateScores = detection.candidates.map {
+                EarCandidateScore(language = it.language, probability = it.probability)
+            }.ifEmpty {
+                val fallbackTop = detection.language
+                if (fallbackTop != null) {
+                    listOf(EarCandidateScore(language = fallbackTop, probability = detection.confidence))
+                } else {
+                    emptyList()
+                }
             }
+            val selection = EarLanguageSelector.select(
+                candidates = candidateScores,
+                isReliable = detection.isReliable,
+                allowedLanguages = allowedLanguages,
+                fallbackLanguage = fallbackLanguage
+            )
+            DebugLogManager.logInfo(
+                TAG,
+                "Ear -> '${selection.language}' (reason=${selection.reason}, detected=${selection.detectedByEar}, " +
+                    "reliable=${detection.isReliable}, samples=${earInput.size}, " +
+                    "top=[${EarLanguageSelector.formatTopCandidatesForLog(candidateScores)}], engine=${activeEngine.id})"
+            )
+            ResolvedLanguageOutcome(selection.language, confidentDetection = selection.detectedByEar)
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             Log.w(TAG, "Ear language detection failed, falling back to $fallbackLanguage: ${t.message}")
             DebugLogManager.logWarn(TAG, "Ear language detection failed, falling back to $fallbackLanguage", t)
             closeEarLocked()
             System.gc()
-            fallbackLanguage
+            ResolvedLanguageOutcome(fallbackLanguage, confidentDetection = false)
         }
     }
 
@@ -5481,7 +5637,12 @@ class SmartPipeline(
         if (!activeSettings.usesEarLanguageId || activeSettings.remoteEarEnabled) {
             if (ear != null) closeEarLocked()
         } else if (activeSettings.usesEarLanguageId && DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)) {
-            if (ear == null && !mem.isCriticalPressure) {
+            if (ear == null && !EarLanguageSelector.shouldSkipEarForMemory(
+                    systemLowMemoryFlag = mem.systemLowMemoryFlag,
+                    jvmFreeHeadroomMb = mem.jvmFreeHeadroomMb,
+                    earAlreadyLoaded = false
+                )
+            ) {
                 try {
                     updateSingleModelStateLocked(
                         activeSettings = activeSettings,

@@ -330,6 +330,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
     private var activeMicOpenJob: Job? = null
     @Volatile
     private var activeRecordingStartCancelled: AtomicBoolean? = null
+    @Volatile
+    private var lastCanaryEarAutoDownloadAttemptMs: Long = 0L
     private val recordingCycleId = AtomicLong(0L)
 
     private val bubbleState = MutableStateFlow(OverlayBubbleState.IDLE)
@@ -844,6 +846,43 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
     private fun loadingLabelForSttEngine(activeSnap: ModelSettings): String =
         SmartPipeline.loadingLabelForSttEngine(activeSnap)
 
+    private fun maybeAutoDownloadCanaryEarIfNeeded(activeSettings: ModelSettings): Pair<Boolean, Boolean> {
+        // Returns (earReadyOrNotNeeded, didStartDownloadNow)
+        if (activeSettings.activeSttEngine != SttEngine.CANARY_1B_V2 ||
+            !activeSettings.canaryAutoLanguage ||
+            activeSettings.isEffectiveRemoteEarActive
+        ) {
+            return true to false
+        }
+        if (DesertAntModelStorage.isModelDownloaded(this, DesertAntModel.EAR)) {
+            return true to false
+        }
+        if (!DesertAntModelStorage.isModelDownloaded(this, DesertAntModel.CANARY_1B_V2)) {
+            return false to false
+        }
+        val dl = ModelDownloadManager.sessionState.value
+        val earAlreadyQueued = (dl.isRunning || dl.isPaused) &&
+            (dl.activeModel == DesertAntModel.EAR || DesertAntModel.EAR in dl.modelStatuses)
+        if (earAlreadyQueued) {
+            return false to false
+        }
+        val now = SystemClock.elapsedRealtime()
+        val prevAttempt = lastCanaryEarAutoDownloadAttemptMs
+        if (prevAttempt == 0L || now - prevAttempt >= 60_000L) {
+            lastCanaryEarAutoDownloadAttemptMs = now
+            ModelDownloadManager.startQueue(
+                context = applicationContext,
+                models = listOf(DesertAntModel.EAR),
+                autoEnableOnComplete = true,
+                onAllCompleted = {
+                    smartPipeline.reloadSettingsAsync(ModelSettings.load(applicationContext))
+                }
+            )
+            return false to true
+        }
+        return false to false
+    }
+
     /**
      * Keeps all speech and LLM models unloaded at 0 MB in RAM on service startup for maximum
      * background battery efficiency. Models are loaded lazily on demand when the bubble is tapped.
@@ -857,6 +896,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                 val activeSettings = ModelSettings.load(this@FloatingBubbleService)
                 showLiveTranscriptInBubbleFlow.value =
                     activeSettings.nemotronLiveModeEnabled && activeSettings.nemotronLivePreviewInBubble
+                maybeAutoDownloadCanaryEarIfNeeded(activeSettings)
                 val (selectedDownloaded, promptMsg) = checkActiveSttDownloaded(activeSettings)
                 val anyVariantReady = selectedDownloaded ||
                     (activeSettings.activeSttEngine != SttEngine.VOZ_EAR &&
@@ -1322,6 +1362,46 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                     }
                                 }
                                 activeMicOpenJob = micJob
+                                if (activeModelSettings.activeSttEngine == SttEngine.CANARY_1B_V2 &&
+                                    activeModelSettings.canaryAutoLanguage &&
+                                    !activeModelSettings.isEffectiveRemoteEarActive
+                                ) {
+                                    serviceScope.launch {
+                                        val (canaryReady, earReady, startedDownload) = withContext(Dispatchers.IO) {
+                                            val cReady = DesertAntModelStorage.isModelDownloaded(
+                                                this@FloatingBubbleService,
+                                                DesertAntModel.CANARY_1B_V2
+                                            )
+                                            if (!cReady) {
+                                                Triple(false, false, false)
+                                            } else {
+                                                val (eReady, started) = maybeAutoDownloadCanaryEarIfNeeded(activeModelSettings)
+                                                Triple(true, eReady, started)
+                                            }
+                                        }
+                                        if (canaryReady && !earReady && recordingCycleId.get() == cycleId) {
+                                            val dlNow = ModelDownloadManager.sessionState.value
+                                            val activelyDownloadingEar = dlNow.isRunning &&
+                                                (dlNow.activeModel == DesertAntModel.EAR || DesertAntModel.EAR in dlNow.modelStatuses)
+                                            val toastText = when {
+                                                startedDownload ->
+                                                    "Downloading Ear (10 MB) for Canary auto language..."
+                                                activelyDownloadingEar -> null
+                                                else ->
+                                                    "Canary Auto language needs Ear (10 MB) — connect to download or set manual language in Settings"
+                                            }
+                                            if (toastText != null) {
+                                                withContext(Dispatchers.Main) {
+                                                    android.widget.Toast.makeText(
+                                                        this@FloatingBubbleService,
+                                                        toastText,
+                                                        android.widget.Toast.LENGTH_LONG
+                                                    ).show()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 if (activeModelSettings.activeSttEngine != SttEngine.NEMOTRON_3_5_LIVE &&
                                     !smartPipeline.isActiveBatchSttReady
                                 ) {
@@ -1345,28 +1425,6 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                                 }
                                             }
                                             check
-                                        }
-                                        if (isDownloaded &&
-                                            activeModelSettings.activeSttEngine == SttEngine.CANARY_1B_V2 &&
-                                            activeModelSettings.canaryAutoLanguage &&
-                                            !activeModelSettings.isEffectiveRemoteEarActive &&
-                                            recordingCycleId.get() == cycleId
-                                        ) {
-                                            val earReady = withContext(Dispatchers.IO) {
-                                                DesertAntModelStorage.isModelDownloaded(
-                                                    this@FloatingBubbleService,
-                                                    DesertAntModel.EAR
-                                                )
-                                            }
-                                            if (!earReady && recordingCycleId.get() == cycleId) {
-                                                withContext(Dispatchers.Main) {
-                                                    android.widget.Toast.makeText(
-                                                        this@FloatingBubbleService,
-                                                        "Canary Auto language needs Ear (10 MB) — tap Download in Settings",
-                                                        android.widget.Toast.LENGTH_LONG
-                                                    ).show()
-                                                }
-                                            }
                                         }
                                         if (!isDownloaded && recordingCycleId.get() == cycleId) {
                                             startCancelled.set(true)

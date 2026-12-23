@@ -18,6 +18,8 @@ package com.voicebubble.openflow
 
 import ai.desertant.voz.Voz
 import com.voicebubble.openflow.core.speech.Canary1bV2Tokenizer
+import com.voicebubble.openflow.core.speech.EarCandidateScore
+import com.voicebubble.openflow.core.speech.EarLanguageSelector
 import com.voicebubble.openflow.settings.CANARY_SUPPORTED_LANGUAGES
 import com.voicebubble.openflow.settings.DesertAntModel
 import com.voicebubble.openflow.settings.ModelDownloadManager
@@ -164,5 +166,194 @@ class Canary1bV2Test {
         // Strips special tokens, restores spaces from U+2581, and cleans space before punctuation
         val decoded = tokenizer.decode(listOf(4, 16, 0, 2, 16054, 16057, 16055, 16053, 16058, 16056, 3))
         assertEquals("Hello, world friend!", decoded)
+    }
+
+    @Test
+    fun `EarLanguageSelector accepts reliable supported detection`() {
+        val result = EarLanguageSelector.select(
+            candidates = listOf(
+                EarCandidateScore("fr", 0.91),
+                EarCandidateScore("en", 0.04)
+            ),
+            isReliable = true,
+            allowedLanguages = CANARY_SUPPORTED_LANGUAGES.toSet(),
+            fallbackLanguage = "en"
+        )
+        assertEquals("fr", result.language)
+        assertTrue(result.detectedByEar)
+        assertEquals("ear_reliable", result.reason)
+    }
+
+    @Test
+    fun `EarLanguageSelector recovers short-clip non-reliable supported winner`() {
+        val result = EarLanguageSelector.select(
+            candidates = listOf(
+                EarCandidateScore("en", 0.45),
+                EarCandidateScore("nl", 0.24),
+                EarCandidateScore("de", 0.05)
+            ),
+            isReliable = false,
+            allowedLanguages = CANARY_SUPPORTED_LANGUAGES.toSet(),
+            fallbackLanguage = "de"
+        )
+        assertEquals("en", result.language)
+        assertTrue(result.detectedByEar)
+        assertEquals("ear_supported_leader", result.reason)
+    }
+
+    @Test
+    fun `EarLanguageSelector recovers supported language when top1 is unsupported`() {
+        val result = EarLanguageSelector.select(
+            candidates = listOf(
+                EarCandidateScore("lb", 0.50),
+                EarCandidateScore("de", 0.38),
+                EarCandidateScore("nl", 0.05),
+                EarCandidateScore("en", 0.02)
+            ),
+            isReliable = false,
+            allowedLanguages = CANARY_SUPPORTED_LANGUAGES.toSet(),
+            fallbackLanguage = "en"
+        )
+        assertEquals("de", result.language)
+        assertTrue(result.detectedByEar)
+        assertEquals("ear_supported_leader", result.reason)
+    }
+
+    @Test
+    fun `EarLanguageSelector recovers Nordic languages where Ear hard-codes isReliable false`() {
+        val clearSwedish = EarLanguageSelector.select(
+            candidates = listOf(
+                EarCandidateScore("sv", 0.86),
+                EarCandidateScore("no", 0.06),
+                EarCandidateScore("da", 0.05),
+                EarCandidateScore("en", 0.01)
+            ),
+            isReliable = false,
+            allowedLanguages = CANARY_SUPPORTED_LANGUAGES.toSet(),
+            fallbackLanguage = "en"
+        )
+        assertEquals("sv", clearSwedish.language)
+        assertTrue(clearSwedish.detectedByEar)
+        assertEquals("ear_supported_leader", clearSwedish.reason)
+
+        val closeNordic = EarLanguageSelector.select(
+            candidates = listOf(
+                EarCandidateScore("da", 0.44),
+                EarCandidateScore("sv", 0.42),
+                EarCandidateScore("no", 0.10),
+                EarCandidateScore("en", 0.01)
+            ),
+            isReliable = false,
+            allowedLanguages = CANARY_SUPPORTED_LANGUAGES.toSet(),
+            fallbackLanguage = "en"
+        )
+        assertEquals("da", closeNordic.language)
+        assertTrue(closeNordic.detectedByEar)
+        assertEquals("ear_beats_fallback", closeNordic.reason)
+    }
+
+    @Test
+    fun `EarLanguageSelector recovers Croatian behind Serbian and Bosnian`() {
+        val result = EarLanguageSelector.select(
+            candidates = listOf(
+                EarCandidateScore("sr", 0.55),
+                EarCandidateScore("bs", 0.25),
+                EarCandidateScore("hr", 0.15),
+                EarCandidateScore("en", 0.01)
+            ),
+            isReliable = false,
+            allowedLanguages = CANARY_SUPPORTED_LANGUAGES.toSet(),
+            fallbackLanguage = "en"
+        )
+        assertEquals("hr", result.language)
+        assertTrue(result.detectedByEar)
+    }
+
+    @Test
+    fun `EarLanguageSelector falls back safely on genuine ambiguity, flat noise, and empty candidates`() {
+        val ambiguous = EarLanguageSelector.select(
+            candidates = listOf(
+                EarCandidateScore("en", 0.35),
+                EarCandidateScore("de", 0.31),
+                EarCandidateScore("nl", 0.12)
+            ),
+            isReliable = false,
+            allowedLanguages = CANARY_SUPPORTED_LANGUAGES.toSet(),
+            fallbackLanguage = "de"
+        )
+        assertEquals("de", ambiguous.language)
+        assertFalse(ambiguous.detectedByEar)
+        assertEquals("ear_ambiguous_fallback", ambiguous.reason)
+
+        val flatNoise = EarLanguageSelector.select(
+            candidates = listOf(
+                EarCandidateScore("mt", 0.04),
+                EarCandidateScore("en", 0.03),
+                EarCandidateScore("de", 0.028)
+            ),
+            isReliable = false,
+            allowedLanguages = CANARY_SUPPORTED_LANGUAGES.toSet(),
+            fallbackLanguage = "de"
+        )
+        assertEquals("de", flatNoise.language)
+        assertFalse(flatNoise.detectedByEar)
+        assertEquals("ear_ambiguous_fallback", flatNoise.reason)
+
+        val empty = EarLanguageSelector.select(
+            candidates = emptyList(),
+            isReliable = false,
+            allowedLanguages = CANARY_SUPPORTED_LANGUAGES.toSet(),
+            fallbackLanguage = "de"
+        )
+        assertEquals("de", empty.language)
+        assertFalse(empty.detectedByEar)
+        assertEquals("no_supported_candidate", empty.reason)
+    }
+
+    @Test
+    fun `EarLanguageSelector normalizes regional codes`() {
+        val result = EarLanguageSelector.select(
+            candidates = listOf(
+                EarCandidateScore("de-DE", 0.72),
+                EarCandidateScore("EN_US", 0.12)
+            ),
+            isReliable = false,
+            allowedLanguages = CANARY_SUPPORTED_LANGUAGES.toSet(),
+            fallbackLanguage = "en_US"
+        )
+        assertEquals("de", result.language)
+        assertTrue(result.detectedByEar)
+    }
+
+    @Test
+    fun `EarLanguageSelector memory gating preserves Ear when loaded or JVM heap has headroom`() {
+        assertFalse(
+            EarLanguageSelector.shouldSkipEarForMemory(
+                systemLowMemoryFlag = false,
+                jvmFreeHeadroomMb = 40L,
+                earAlreadyLoaded = false
+            )
+        )
+        assertFalse(
+            EarLanguageSelector.shouldSkipEarForMemory(
+                systemLowMemoryFlag = true,
+                jvmFreeHeadroomMb = 8L,
+                earAlreadyLoaded = true
+            )
+        )
+        assertTrue(
+            EarLanguageSelector.shouldSkipEarForMemory(
+                systemLowMemoryFlag = true,
+                jvmFreeHeadroomMb = 64L,
+                earAlreadyLoaded = false
+            )
+        )
+        assertTrue(
+            EarLanguageSelector.shouldSkipEarForMemory(
+                systemLowMemoryFlag = false,
+                jvmFreeHeadroomMb = 12L,
+                earAlreadyLoaded = false
+            )
+        )
     }
 }

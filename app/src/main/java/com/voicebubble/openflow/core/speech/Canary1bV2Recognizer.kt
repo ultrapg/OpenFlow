@@ -464,7 +464,7 @@ class Canary1bV2Recognizer(
         val readCount = min(vocabSize, max(0, total - offset))
         val raw = FloatArray(readCount)
         if (offset > 0) {
-            fb.get(FloatArray(offset))
+            fb.position(fb.position() + offset)
         }
         fb.get(raw)
         var bestIdx = 0

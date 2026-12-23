@@ -2246,6 +2246,39 @@ fun SpeechRecognitionSettingsSection(
                     val canaryDownloaded = downloadedStatusMap[DesertAntModel.CANARY_1B_V2] == true
                     val earDownloaded = downloadedStatusMap[DesertAntModel.EAR] == true
                     val earReady = settings.isEffectiveRemoteEarActive || earDownloaded
+                    var autoQueuedCanaryEar by rememberSaveable { mutableStateOf(false) }
+
+                    LaunchedEffect(isCanarySelected, canaryDownloaded, settings.canaryAutoLanguage, earReady) {
+                        if (isCanarySelected &&
+                            canaryDownloaded &&
+                            settings.canaryAutoLanguage &&
+                            !earReady &&
+                            !autoQueuedCanaryEar &&
+                            !downloadState.isRunning &&
+                            !downloadState.isPaused &&
+                            downloadState.errorMessage == null
+                        ) {
+                            autoQueuedCanaryEar = true
+                            ModelDownloadManager.startQueue(
+                                context = context,
+                                models = listOf(DesertAntModel.EAR),
+                                autoEnableOnComplete = true,
+                                onAllCompleted = {
+                                    storageRefreshTick++
+                                    val latest = ModelSettings.load(context)
+                                    onSettingsChanged(latest)
+                                    smartPipeline.reloadSettingsAsync(latest)
+                                }
+                            )
+                        }
+                    }
+
+                    val onToggleCanaryAuto: (Boolean) -> Unit = { enabled ->
+                        persistAndReload(settings.copy(canaryAutoLanguage = enabled))
+                        if (enabled && canaryDownloaded && !earReady && !settings.remoteEarEnabled) {
+                            handleOptionalToggle(DesertAntModel.EAR, true)
+                        }
+                    }
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (canaryDownloadState != null) {
@@ -2324,9 +2357,7 @@ fun SpeechRecognitionSettingsSection(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    persistAndReload(settings.copy(canaryAutoLanguage = !settings.canaryAutoLanguage))
-                                }
+                                .clickable { onToggleCanaryAuto(!settings.canaryAutoLanguage) }
                                 .padding(vertical = 2.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
@@ -2343,6 +2374,8 @@ fun SpeechRecognitionSettingsSection(
                                 )
                                 Text(
                                     text = when {
+                                        canaryDownloadState?.activeModel == DesertAntModel.EAR ->
+                                            "Downloading Ear (10 MB) for 25-language auto detection..."
                                         settings.canaryAutoLanguage && earReady ->
                                             "25 languages via Ear · fallback: ${ModelSettings.languageDisplayName(settings.preferredLanguage)}"
                                         settings.canaryAutoLanguage ->
@@ -2356,10 +2389,45 @@ fun SpeechRecognitionSettingsSection(
                             }
                             Switch(
                                 checked = settings.canaryAutoLanguage,
-                                onCheckedChange = {
-                                    persistAndReload(settings.copy(canaryAutoLanguage = it))
-                                }
+                                onCheckedChange = onToggleCanaryAuto
                             )
+                        }
+
+                        if (!settings.canaryAutoLanguage) {
+                            HorizontalDivider()
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Spoken language",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                CapabilityBadge(
+                                    text = settings.preferredLanguage.uppercase(Locale.ROOT)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ModelSettings.CANARY_SUPPORTED_LANGUAGES.forEach { langCode ->
+                                    FilterChip(
+                                        selected = settings.preferredLanguage == langCode,
+                                        onClick = {
+                                            if (settings.preferredLanguage != langCode) {
+                                                persistAndReload(settings.copy(preferredLanguage = langCode))
+                                            }
+                                        },
+                                        label = { Text(ModelSettings.languageDisplayName(langCode)) }
+                                    )
+                                }
+                            }
                         }
 
                         HorizontalDivider()

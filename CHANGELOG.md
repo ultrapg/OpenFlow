@@ -2,6 +2,16 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.60.2] - 2026-12-23
+
+### Fixed
+- **Canary 1B v2 Language Detection (`EarLanguageSelector`, `SmartPipeline`, `StreamingDictationSession`, `Canary1bV2Recognizer`, `FloatingBubbleService`, `SpeechRecognitionSettingsSection`):**
+  - Replaced `Ear`'s brittle global `isReliable`-only gate with **`EarLanguageSelector`**, which renormalizes and scores `Detection.candidates` across the active recognizer's 25 supported languages so short clips, Nordic languages (`sv`/`da` where `Ear` hard-codes `isReliable = false`), and utterances whose top raw candidate falls outside Canary's 25 languages (e.g., `lb`, `sr`, `bs`) no longer silently fall back to the device language.
+  - Stopped `StreamingDictationSession` and `tryPreDetectLanguageWhileRecording()` from prematurely locking Canary's language on a 1.6 s opening slice or locking `fallbackLanguage` when `Ear` is missing or memory is tight, and prevented `resolveLanguageLocked()` from skipping/closing the 10 MB `Ear` model when system RAM drops below 450 MB after loading Canary (now gated on OS `lowMemory` / `< 16 MB` JVM headroom only when `Ear` is not already loaded).
+  - Fed `Ear` up to a full 30 s (`480,000`-sample) window on Canary (down to a `0.30 s` minimum, capped at `10 s` under tight JVM heap) instead of truncating to 5.5 s, and passed `canaryTargetLanguage` to post-processing during speech translation.
+  - Auto-queued the 10 MB `Ear` companion for existing Canary installs with Auto language enabled (in Settings, `FloatingBubbleService` standby, and recording start outside `isActiveBatchSttReady`), waited briefly for active `Ear` downloads during transcription, and added an inline **Spoken language** chip row inside the Canary card when Auto language is turned off.
+  - Avoided allocating a temporary `FloatArray(offset)` in `Canary1bV2Recognizer.argmaxLastPositionLogits()` by advancing `FloatBuffer.position`.
+
 ## [2.60.1] - 2026-12-22
 
 ### Fixed

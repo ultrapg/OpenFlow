@@ -235,12 +235,9 @@ class StreamingDictationSession(
             return false
         }
         val activeSnap = pipeline.currentSettings()
-        return (activeSnap.activeSttEngine == SttEngine.VOZ_EAR &&
+        return activeSnap.activeSttEngine == SttEngine.VOZ_EAR &&
             activeSnap.earEnabled &&
-            pipeline.isVozReady) ||
-            (activeSnap.activeSttEngine == SttEngine.CANARY_1B_V2 &&
-                activeSnap.canaryAutoLanguage &&
-                pipeline.isCanary1bV2Ready)
+            pipeline.isVozReady
     }
 
     /**
@@ -307,16 +304,23 @@ class StreamingDictationSession(
 
         val activeSettings = pipeline.currentSettings()
         val resolvedLang = language ?: activeSettings.preferredLanguage
+        val postProcLang = if (activeSettings.activeSttEngine == SttEngine.CANARY_1B_V2 &&
+            !activeSettings.canaryTargetLanguage.isNullOrBlank()
+        ) {
+            activeSettings.canaryTargetLanguage
+        } else {
+            resolvedLang
+        }
         val commitPlan = planStreamingOverlapCommit(
             uncleanedSegments = nonBlankEntries.map { it.second },
-            language = resolvedLang,
+            language = postProcLang,
             customVocabulary = activeSettings.customVocabulary
         ) ?: return
 
         val cleanedPrefix = try {
             pipeline.postProcessStreamingSegment(
                 text = commitPlan.prefixTextToClean,
-                languageHint = resolvedLang,
+                languageHint = postProcLang,
                 precedingCleanedTail = lastCleanedTail,
                 applyLeadingCursorContinuation = synchronized(preCleanedSegmentsLock) { preCleanedSegments.isEmpty() }
             )
@@ -431,10 +435,17 @@ class StreamingDictationSession(
 
             val activeSettings = pipeline.currentSettings()
             val resolvedLang = language ?: activeSettings.preferredLanguage
+            val postProcLang = if (activeSettings.activeSttEngine == SttEngine.CANARY_1B_V2 &&
+                !activeSettings.canaryTargetLanguage.isNullOrBlank()
+            ) {
+                activeSettings.canaryTargetLanguage
+            } else {
+                resolvedLang
+            }
 
             val fullRawMerged = mergeTimestampedChunkSegmentsWithTelemetry(
                 segments = allOrderedSegments,
-                language = resolvedLang,
+                language = postProcLang,
                 customVocabulary = activeSettings.customVocabulary
             )
             if (liveChunkCount.get() > 0 || allOrderedSegments.size > 1) {
@@ -460,7 +471,7 @@ class StreamingDictationSession(
             if (synchronized(preCleanedSegmentsLock) { preCleanedSegments.isEmpty() }) {
                 val postProcessed = pipeline.postProcessFinalTranscript(
                     text = fullRawMerged.text,
-                    languageHint = resolvedLang,
+                    languageHint = postProcLang,
                     onStageProgress = onStageProgress,
                     onProgress = onProgress
                 )
@@ -473,13 +484,13 @@ class StreamingDictationSession(
 
             val tailStitched = mergeTimestampedChunkSegments(
                 segments = orderedRemainingSegments,
-                language = resolvedLang,
+                language = postProcLang,
                 customVocabulary = activeSettings.customVocabulary
             )
             if (tailStitched.isNotBlank()) {
                 val cleanedTail = pipeline.postProcessFinalTranscript(
                     text = tailStitched,
-                    languageHint = resolvedLang,
+                    languageHint = postProcLang,
                     onStageProgress = onStageProgress,
                     onProgress = onProgress,
                     precedingCleanedTail = lastCleanedTail,
