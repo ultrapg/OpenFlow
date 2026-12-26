@@ -38,6 +38,7 @@ import com.voicebubble.openflow.settings.WhisperRuntime
 import com.voicebubble.openflow.settings.WhisperVariant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedReader
@@ -55,12 +56,18 @@ class NewSttModelsTest {
     private val sha256Regex = Regex("^[0-9a-f]{64}$")
 
     @Test
-    fun `SttEngine catalog exposes all 12 engines grouped cleanly with exclusive switching`() {
-        assertEquals(12, SttEngine.entries.size)
+    fun `SttEngine catalog exposes all 13 engines grouped cleanly with exclusive switching`() {
+        assertEquals(13, SttEngine.entries.size)
         assertEquals(
             listOf(SttEngine.VOZ_EAR, SttEngine.PARAKEET_ULTRA, SttEngine.FLUID_SPEECH_PRO),
             SttEngine.entries.filter { it.category == SttEngineCategory.RECOMMENDED }
         )
+        assertEquals(
+            listOf(SttEngine.STT_API),
+            SttEngine.entries.filter { it.category == SttEngineCategory.API }
+        )
+        assertNull(SttEngine.STT_API.desertAntModel)
+        assertTrue(SttEngine.STT_API.hasNativePunctuation)
         assertEquals(
             listOf(
                 SttEngine.WHISPER_LARGE_V3_TURBO,
@@ -88,6 +95,11 @@ class NewSttModelsTest {
             assertEquals(engine, switched.activeSttEngine)
             val enabledStt = switched.enabledModels().filter { !it.isPunctuationModel && !it.isLlmModel }
             when (engine) {
+                SttEngine.STT_API -> {
+                    assertTrue(enabledStt.isEmpty())
+                    val withEar = switched.copy(sttApiUseLocalEar = true)
+                    assertEquals(listOf(DesertAntModel.EAR), withEar.enabledModels())
+                }
                 SttEngine.VOZ_EAR ->
                     assertEquals(listOf(DesertAntModel.VOZ, DesertAntModel.EAR), enabledStt)
                 SttEngine.CANARY_1B_V2 ->
@@ -538,10 +550,18 @@ class NewSttModelsTest {
             )
         }
         for (engine in SttEngine.entries) {
-            assertTrue(
-                "${engine.name} estimated size must be positive",
-                defaultSettings.estimatedSttEngineSizeMb(engine) > 0
-            )
+            if (engine == SttEngine.STT_API) {
+                assertEquals(0, defaultSettings.estimatedSttEngineSizeMb(engine))
+                assertEquals(
+                    DesertAntModel.EAR.sizeMb,
+                    defaultSettings.copy(sttApiUseLocalEar = true).estimatedSttEngineSizeMb(engine)
+                )
+            } else {
+                assertTrue(
+                    "${engine.name} estimated size must be positive",
+                    defaultSettings.estimatedSttEngineSizeMb(engine) > 0
+                )
+            }
         }
         assertTrue(LlmModelChoice.entries.isNotEmpty())
         for (choice in LlmModelChoice.entries) {

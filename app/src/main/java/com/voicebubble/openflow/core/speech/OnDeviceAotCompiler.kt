@@ -430,7 +430,7 @@ object OnDeviceAotCompiler {
 
     internal fun supportsSttAotCompilation(engine: SttEngine, settings: ModelSettings): Boolean = when (engine) {
         SttEngine.VOZ_EAR ->
-            !settings.remoteVozEnabled && settings.vozVariant == VozVariant.LITERT_FP16
+            settings.vozVariant == VozVariant.LITERT_FP16
         SttEngine.PARAKEET_ULTRA ->
             settings.parakeetUltraVariant == ParakeetUltraVariant.LITERT_NPU ||
                 settings.parakeetUltraVariant == ParakeetUltraVariant.LITERT_FP16

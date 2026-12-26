@@ -453,7 +453,7 @@ class ExynosAndAotCompilerTest {
             }
         }
 
-        // Voz + Ear: ONLY local FP16 LiteRT supports Compile AoT; INT8 Ant Kernels and Remote API do not
+        // Voz + Ear: ONLY FP16 LiteRT supports Compile AoT; INT8 Ant Kernels and STT_API do not
         assertFalse(
             "Voz ANT_INT8 must not expose Compile AoT",
             OnDeviceAotCompiler.supportsSttAotCompilation(
@@ -466,18 +466,16 @@ class ExynosAndAotCompilerTest {
             OnDeviceAotCompiler.supportsSttAotCompilation(
                 SttEngine.VOZ_EAR,
                 base.withSttEngine(SttEngine.VOZ_EAR).copy(
-                    vozVariant = com.voicebubble.openflow.settings.VozVariant.LITERT_FP16,
-                    remoteVozEnabled = false
+                    vozVariant = com.voicebubble.openflow.settings.VozVariant.LITERT_FP16
                 )
             )
         )
         assertFalse(
-            "Voz remote API must not expose Compile AoT",
+            "STT_API must not expose Compile AoT",
             OnDeviceAotCompiler.supportsSttAotCompilation(
-                SttEngine.VOZ_EAR,
-                base.withSttEngine(SttEngine.VOZ_EAR).copy(
-                    vozVariant = com.voicebubble.openflow.settings.VozVariant.LITERT_FP16,
-                    remoteVozEnabled = true
+                SttEngine.STT_API,
+                base.withSttEngine(SttEngine.STT_API).copy(
+                    vozVariant = com.voicebubble.openflow.settings.VozVariant.LITERT_FP16
                 )
             )
         )

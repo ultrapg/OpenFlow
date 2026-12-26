@@ -833,13 +833,12 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                 DesertAntModelStorage.isWhisperVariantDownloaded(this, wf, variant) to
                     "Please download ${wf.title} (${variant.shortLabel}) in OpenFlow Settings first."
             }
-            SttEngine.VOZ_EAR -> if (activeSettings.remoteVozEnabled) {
-                activeSettings.isRemoteVozConfigured to
-                    "Please finish configuring the Remote Voz endpoint in OpenFlow."
-            } else {
-                DesertAntModelStorage.isModelDownloaded(this, DesertAntModel.VOZ) to
+            SttEngine.STT_API ->
+                activeSettings.isSttApiConfigured to
+                    "Please configure Transcription API (Base URL & Model) in OpenFlow Settings first."
+            SttEngine.VOZ_EAR ->
+                DesertAntModelStorage.isVozVariantDownloaded(this, activeSettings.vozVariant) to
                     "Please download the Voz speech model in OpenFlow first."
-            }
         }
     }
 
@@ -849,8 +848,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
     private fun maybeAutoDownloadCanaryEarIfNeeded(activeSettings: ModelSettings): Pair<Boolean, Boolean> {
         // Returns (earReadyOrNotNeeded, didStartDownloadNow)
         if (activeSettings.activeSttEngine != SttEngine.CANARY_1B_V2 ||
-            !activeSettings.canaryAutoLanguage ||
-            activeSettings.isEffectiveRemoteEarActive
+            !activeSettings.canaryAutoLanguage
         ) {
             return true to false
         }
@@ -900,10 +898,12 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                 val (selectedDownloaded, promptMsg) = checkActiveSttDownloaded(activeSettings)
                 val anyVariantReady = selectedDownloaded ||
                     (activeSettings.activeSttEngine != SttEngine.VOZ_EAR &&
-                        DesertAntModelStorage.isAnyVariantDownloaded(
-                            this@FloatingBubbleService,
-                            activeSettings.activeSttEngine.desertAntModel
-                        ))
+                        activeSettings.activeSttEngine.desertAntModel?.let { sttModel ->
+                            DesertAntModelStorage.isAnyVariantDownloaded(
+                                this@FloatingBubbleService,
+                                sttModel
+                            )
+                        } == true)
                 if (!anyVariantReady) {
                     withContext(Dispatchers.Main) {
                         android.widget.Toast.makeText(
@@ -1363,8 +1363,7 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                 }
                                 activeMicOpenJob = micJob
                                 if (activeModelSettings.activeSttEngine == SttEngine.CANARY_1B_V2 &&
-                                    activeModelSettings.canaryAutoLanguage &&
-                                    !activeModelSettings.isEffectiveRemoteEarActive
+                                    activeModelSettings.canaryAutoLanguage
                                 ) {
                                     serviceScope.launch {
                                         val (canaryReady, earReady, startedDownload) = withContext(Dispatchers.IO) {
@@ -1408,8 +1407,10 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                                     serviceScope.launch {
                                         val (isDownloaded, promptMsg) = withContext(Dispatchers.IO) {
                                             val dl = ModelDownloadManager.sessionState.value
-                                            val isDownloadingActive = (dl.isRunning || dl.isPaused) &&
-                                                dl.activeModel == activeModelSettings.activeSttEngine.desertAntModel
+                                            val activeSttModel = activeModelSettings.activeSttEngine.desertAntModel
+                                            val isDownloadingActive = activeSttModel != null &&
+                                                (dl.isRunning || dl.isPaused) &&
+                                                dl.activeModel == activeSttModel
                                             var effectiveSettings = activeModelSettings
                                             var check = checkActiveSttDownloaded(effectiveSettings)
                                             if (!check.first && !isDownloadingActive) {
@@ -1901,8 +1902,10 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
                         }
                         SttEngine.NEMOTRON_3_5_LIVE ->
                             append("nemotron-3.5-${activeModelSettings.nemotronChunkSize.id}")
+                        SttEngine.STT_API ->
+                            append("api:${activeModelSettings.sttApiModel.trim()}")
                         SttEngine.VOZ_EAR ->
-                            append("desert-ant-voz-4.0.0")
+                            append("voz-${activeModelSettings.vozVariant.id}")
                     }
                     if (activeModelSettings.isPunctEffectivelyActive) {
                         append("+${activeModelSettings.selectedPunctModel.id}")

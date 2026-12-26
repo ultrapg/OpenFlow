@@ -77,6 +77,7 @@ import com.voicebubble.openflow.settings.ModelDownloadManager
 import com.voicebubble.openflow.settings.ModelQueueStatus
 import com.voicebubble.openflow.settings.ModelSettings
 import com.voicebubble.openflow.settings.PunctuationModelChoice
+import com.voicebubble.openflow.settings.SttEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
@@ -96,9 +97,8 @@ fun OnboardingScreen(
     val context = LocalContext.current
     val sessionState by ModelDownloadManager.sessionState.collectAsState()
 
-    var remoteVozSelected by remember { mutableStateOf(initialSettings.remoteVozEnabled) }
+    var useSttApi by remember { mutableStateOf(initialSettings.activeSttEngine == SttEngine.STT_API) }
     var earSelected by remember { mutableStateOf(initialSettings.earEnabled) }
-    var remoteEarSelected by remember { mutableStateOf(initialSettings.remoteEarEnabled) }
     var punctSelected by remember { mutableStateOf(initialSettings.punctEnabled) }
     var selectedPunctModel by remember { mutableStateOf(initialSettings.selectedPunctModel) }
     var gemmaSelected by remember { mutableStateOf(initialSettings.gemmaEnabled) }
@@ -115,21 +115,22 @@ fun OnboardingScreen(
         )
     }
 
-    val configuredSettings = initialSettings.copy(
-        remoteVozEnabled = remoteVozSelected,
-        earEnabled = earSelected,
-        remoteEarEnabled = earSelected && remoteEarSelected,
-        punctEnabled = punctSelected,
-        selectedPunctModel = selectedPunctModel,
-        gemmaEnabled = gemmaSelected,
-        selectedLlmModel = selectedLlmModel,
-        gemmaDisableThinking = if (selectedLlmModel == initialSettings.selectedLlmModel) {
-            initialSettings.gemmaDisableThinking
-        } else {
-            selectedLlmModel.defaultDisableThinking
-        },
-        llmProvider = llmProvider
-    )
+    val configuredSettings = initialSettings
+        .withSttEngine(if (useSttApi) SttEngine.STT_API else SttEngine.VOZ_EAR)
+        .copy(
+            sttApiUseLocalEar = false,
+            earEnabled = !useSttApi && earSelected,
+            punctEnabled = !useSttApi && punctSelected,
+            selectedPunctModel = selectedPunctModel,
+            gemmaEnabled = gemmaSelected,
+            selectedLlmModel = selectedLlmModel,
+            gemmaDisableThinking = if (selectedLlmModel == initialSettings.selectedLlmModel) {
+                initialSettings.gemmaDisableThinking
+            } else {
+                selectedLlmModel.defaultDisableThinking
+            },
+            llmProvider = llmProvider
+        )
 
     val modelsToDownload = configuredSettings.plannedLocalModels()
     val plannedDiskMb = modelsToDownload.sumOf { it.sizeMb }
@@ -250,19 +251,17 @@ fun OnboardingScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             FilterChip(
-                                selected = !remoteVozSelected && llmProvider == LlmProviderMode.LOCAL,
+                                selected = !useSttApi && llmProvider == LlmProviderMode.LOCAL,
                                 onClick = {
-                                    remoteVozSelected = false
-                                    remoteEarSelected = false
+                                    useSttApi = false
                                     llmProvider = LlmProviderMode.LOCAL
                                 },
                                 label = { Text("Offline") }
                             )
                             FilterChip(
-                                selected = remoteVozSelected && llmProvider == LlmProviderMode.OPENAI_API,
+                                selected = useSttApi && llmProvider == LlmProviderMode.OPENAI_API,
                                 onClick = {
-                                    remoteVozSelected = true
-                                    if (earSelected) remoteEarSelected = true
+                                    useSttApi = true
                                     punctSelected = false
                                     gemmaSelected = true
                                     llmProvider = LlmProviderMode.OPENAI_API
@@ -279,51 +278,41 @@ fun OnboardingScreen(
                             fontWeight = FontWeight.SemiBold
                         )
 
-                        // Voz (Always enabled; Local or Remote API)
+                        // Speech Recognition (Local Voz or Universal Transcription API)
                         OnboardingModelRow(
-                            title = if (remoteVozSelected) {
-                                "Voz (API · 0 MB)"
+                            title = if (useSttApi) {
+                                "Transcription API (0 MB)"
                             } else {
                                 "Voz (${DesertAntModel.VOZ.sizeMb} MB)"
                             },
-                            subtitle = if (remoteVozSelected) {
-                                "Remote transcription"
+                            subtitle = if (useSttApi) {
+                                "Any OpenAI-compatible STT API"
                             } else {
                                 "Speech · 25 langs"
                             },
                             checked = true,
                             enabled = false,
-                            isLocked = !remoteVozSelected,
+                            isLocked = !useSttApi,
                             onCheckedChange = {}
                         )
                         OnboardingModeChipRow(
                             localLabel = "Local (${DesertAntModel.VOZ.sizeMb} MB)",
-                            remoteLabel = "Remote API (0 MB)",
-                            isRemote = remoteVozSelected,
-                            onSelectRemote = { remoteVozSelected = it }
+                            remoteLabel = "API (0 MB)",
+                            isRemote = useSttApi,
+                            onSelectRemote = { useSttApi = it }
                         )
 
-                        HorizontalDivider()
+                        if (!useSttApi) {
+                            HorizontalDivider()
 
-                        // Ear
-                        OnboardingModelRow(
-                            title = when {
-                                !earSelected -> "Ear (${DesertAntModel.EAR.sizeMb} MB)"
-                                remoteEarSelected -> "Ear (API · 0 MB)"
-                                else -> "Ear (${DesertAntModel.EAR.sizeMb} MB)"
-                            },
-                            subtitle = "Auto language detection",
-                            checked = earSelected,
-                            enabled = true,
-                            isLocked = false,
-                            onCheckedChange = { earSelected = it }
-                        )
-                        if (earSelected) {
-                            OnboardingModeChipRow(
-                                localLabel = "Local (${DesertAntModel.EAR.sizeMb} MB)",
-                                remoteLabel = "Remote API (0 MB)",
-                                isRemote = remoteEarSelected,
-                                onSelectRemote = { remoteEarSelected = it }
+                            // Ear (local companion for Voz)
+                            OnboardingModelRow(
+                                title = "Ear (${DesertAntModel.EAR.sizeMb} MB)",
+                                subtitle = "Auto language detection",
+                                checked = earSelected,
+                                enabled = true,
+                                isLocked = false,
+                                onCheckedChange = { earSelected = it }
                             )
                         }
 
@@ -515,14 +504,15 @@ fun OnboardingScreen(
 
                     OutlinedButton(
                         onClick = {
-                            val apiSettings = configuredSettings.copy(
-                                remoteVozEnabled = true,
-                                earEnabled = earSelected,
-                                remoteEarEnabled = earSelected,
-                                punctEnabled = false,
-                                gemmaEnabled = true,
-                                llmProvider = LlmProviderMode.OPENAI_API
-                            )
+                            val apiSettings = configuredSettings
+                                .withSttEngine(SttEngine.STT_API)
+                                .copy(
+                                    sttApiUseLocalEar = false,
+                                    earEnabled = false,
+                                    punctEnabled = false,
+                                    gemmaEnabled = true,
+                                    llmProvider = LlmProviderMode.OPENAI_API
+                                )
                             completeOnboarding(apiSettings)
                         },
                         modifier = Modifier.fillMaxWidth()

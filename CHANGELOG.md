@@ -2,6 +2,19 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.62.0] - 2026-12-26
+
+### Added & Changed
+- **Universal Transcription API (`SttEngine.STT_API`, `OpenAiCompatibleClient`, `ModelSettings`, `SmartPipeline`, `StreamingDictationSession`, `FloatingBubbleService`, `RemoteEndpointSettingsComponents`, `SpeechRecognitionSettingsSection`, `OnboardingScreen`):**
+  - Replaced the old Voz/Ear remote API toggle and collapsible `Remote Voz & Ear` panel with a dedicated **`Transcription API`** option (`SttEngine.STT_API`) under a new **`API`** group in the **Speech Recognition Engine** picker.
+  - Works with any OpenAI-compatible STT API (`OpenAI` `gpt-4o-mini-transcribe`, `Groq` `whisper-large-v3-turbo`, `Mistral` `voxtral-mini-latest`, `Local / LAN` `whisper-1`, `whisper.cpp` `/inference`, Speaches, faster-whisper-server, vLLM, etc.) via **Base URL**, **API Key**, presets, **Test** button, and a **Model** type-in combo box with a live-filtered scrollable dropdown menu (populated by **Fetch** with STT models prioritized first, while allowing any custom model ID to be typed directly).
+  - Added 3-level multipart compatibility fallback (`verbose_json` + word timestamps -> `json` -> minimal request without `response_format`), broad BCP-47/language-name normalization, and API `detectedLanguage` pass-through to post-processing.
+  - Added an optional **Local Ear language detection (`13 MB`)** toggle under `Transcription API` (**OFF by default** so cloud/self-hosted models auto-detect language on their own; when turned ON, local `Ear` detects spoken language with inline Download/Progress/Resume controls and retries without a language hint if an API returns blank output).
+  - Added automatic one-time upgrade migration from legacy `Remote Voz` SharedPreferences into `Transcription API`, and updated Onboarding to choose cleanly between local **`Voz`** and **`Transcription API`**.
+
+### Removed
+- Removed `VozEarMode`, the `Local | Remote API` switcher inside `Voz + Ear`, the collapsible `Remote Voz & Ear` settings section, and Remote `Ear` API (`identifyLanguageRemote` / `RemoteLanguageIdOutcome`). **`Voz + Ear`** is now purely local on-device (`INT8` Fast or `FP16 LiteRT AoT`).
+
 ## [2.61.0] - 2026-12-23
 
 ### Added & Improved

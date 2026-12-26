@@ -160,7 +160,6 @@ import com.voicebubble.openflow.settings.S1MiniStyling
 import com.voicebubble.openflow.settings.SttEngine
 import com.voicebubble.openflow.settings.SttEngineCategory
 import com.voicebubble.openflow.settings.VozVariant
-import com.voicebubble.openflow.settings.VozEarMode
 import com.voicebubble.openflow.settings.WHISPER_SUPPORTED_LANGUAGES
 import com.voicebubble.openflow.settings.WhisperModelFamily
 import com.voicebubble.openflow.settings.WhisperRuntime
@@ -534,10 +533,12 @@ fun SpeechRecognitionSettingsSection(
                         settings.gemmaEnabled
                     }
                     val activeEngineDeleted = settings.activeSttEngine != SttEngine.VOZ_EAR &&
+                        settings.activeSttEngine.desertAntModel != null &&
                         settings.activeSttEngine.desertAntModel in deletedModels
                     val latest = ModelSettings.load(context)
                     var nextSettings = latest.copy(
                         earEnabled = if (DesertAntModel.EAR in deletedModels) false else latest.earEnabled,
+                        sttApiUseLocalEar = if (DesertAntModel.EAR in deletedModels) false else latest.sttApiUseLocalEar,
                         punctEnabled = if (latest.selectedPunctModel.desertAntModel in deletedModels) false else latest.punctEnabled,
                         gemmaEnabled = if (latest.selectedLlmModel.desertAntModel in deletedModels) false else latest.gemmaEnabled
                     )
@@ -1199,7 +1200,10 @@ fun SpeechRecognitionSettingsSection(
             } else {
                 ModelDownloadManager.cancelAutoEnable(model)
                 val updated = when (model) {
-                    DesertAntModel.EAR -> settings.copy(earEnabled = false)
+                    DesertAntModel.EAR -> when (settings.activeSttEngine) {
+                        SttEngine.STT_API -> settings.copy(sttApiUseLocalEar = false)
+                        else -> settings.copy(earEnabled = false)
+                    }
                     DesertAntModel.NEMOTRON_3_5_INT8 -> settings.copy(nemotronLiveModeEnabled = false)
                     DesertAntModel.PARAKEET_ULTRA -> settings.copy(parakeetUltraModeEnabled = false)
                     DesertAntModel.COHERE_TRANSCRIBE_2_NANO -> settings.copy(cohereTranscribeModeEnabled = false)
@@ -1314,8 +1318,6 @@ fun SpeechRecognitionSettingsSection(
                     smartPipeline.reloadSettingsAsync(latest)
                 }
             )
-        } else if (model == DesertAntModel.EAR && settings.remoteEarEnabled) {
-            persistAndReload(settings.copy(earEnabled = true))
         } else {
             scope.launch {
                 val alreadyDownloaded = withContext(Dispatchers.IO) {
@@ -1351,10 +1353,10 @@ fun SpeechRecognitionSettingsSection(
                     } else {
                         val updated = when (model) {
                             DesertAntModel.EAR ->
-                                if (latest.activeSttEngine == SttEngine.CANARY_1B_V2) {
-                                    latest.copy(canaryAutoLanguage = true)
-                                } else {
-                                    latest.copy(earEnabled = true)
+                                when (latest.activeSttEngine) {
+                                    SttEngine.CANARY_1B_V2 -> latest.copy(canaryAutoLanguage = true)
+                                    SttEngine.STT_API -> latest.copy(sttApiUseLocalEar = true)
+                                    else -> latest.copy(earEnabled = true)
                                 }
                             DesertAntModel.NEMOTRON_3_5_INT8 -> latest.withSttEngine(SttEngine.NEMOTRON_3_5_LIVE)
                             DesertAntModel.PARAKEET_ULTRA -> latest.withSttEngine(SttEngine.PARAKEET_ULTRA)
@@ -1402,7 +1404,6 @@ fun SpeechRecognitionSettingsSection(
                     // Settings Toggle-On Background Resumable Download Flow (supports queuing multiple models)
                     val modelsToQueue = if (model == DesertAntModel.CANARY_1B_V2 &&
                         latest.canaryAutoLanguage &&
-                        !latest.remoteEarEnabled &&
                         !withContext(Dispatchers.IO) { DesertAntModelStorage.isModelDownloaded(context, DesertAntModel.EAR) }
                     ) {
                         listOf(DesertAntModel.EAR, DesertAntModel.CANARY_1B_V2)
@@ -1442,6 +1443,7 @@ fun SpeechRecognitionSettingsSection(
     val isParakeetV3Selected = activeEngine == SttEngine.PARAKEET_V3
     val isFluidSpeechSelected = activeEngine == SttEngine.FLUID_SPEECH_PRO
     val isCanarySelected = activeEngine == SttEngine.CANARY_1B_V2
+    val isSttApiSelected = activeEngine == SttEngine.STT_API
     val isWhisperSelected = activeWhisperFamily != null
 
     Column(
@@ -1458,16 +1460,16 @@ fun SpeechRecognitionSettingsSection(
         // 1. Top Speech Recognition Engine Sheet Picker + Active Engine Controls
         var engineSheetExpanded by remember { mutableStateOf(false) }
         val isActiveEngineDownloaded = when (activeEngine) {
-            SttEngine.VOZ_EAR -> if (settings.remoteVozEnabled) {
-                settings.isRemoteVozConfigured
-            } else {
+            SttEngine.STT_API ->
+                settings.isSttApiConfigured &&
+                    (!settings.sttApiUseLocalEar || downloadedStatusMap[DesertAntModel.EAR] == true)
+            SttEngine.VOZ_EAR ->
                 downloadedStatusMap[DesertAntModel.VOZ] == true &&
-                    (!settings.earEnabled || settings.remoteEarEnabled || downloadedStatusMap[DesertAntModel.EAR] == true)
-            }
+                    (!settings.earEnabled || downloadedStatusMap[DesertAntModel.EAR] == true)
             SttEngine.CANARY_1B_V2 ->
                 downloadedStatusMap[DesertAntModel.CANARY_1B_V2] == true &&
-                    (!settings.canaryAutoLanguage || settings.isEffectiveRemoteEarActive || downloadedStatusMap[DesertAntModel.EAR] == true)
-            else -> downloadedStatusMap[activeEngine.desertAntModel] == true
+                    (!settings.canaryAutoLanguage || downloadedStatusMap[DesertAntModel.EAR] == true)
+            else -> activeEngine.desertAntModel?.let { downloadedStatusMap[it] == true } == true
         }
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -1520,12 +1522,8 @@ fun SpeechRecognitionSettingsSection(
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
                                 CapabilityBadge(
-                                    text = if (activeEngine == SttEngine.VOZ_EAR) {
-                                        settings.vozEarMode.label
-                                    } else {
-                                        activeEngine.badgeText
-                                    },
-                                    emphasized = activeEngine != SttEngine.VOZ_EAR || settings.vozEarMode != VozEarMode.LOCAL
+                                    text = activeEngine.badgeText,
+                                    emphasized = activeEngine != SttEngine.VOZ_EAR
                                 )
                             }
                             Row(
@@ -1553,9 +1551,14 @@ fun SpeechRecognitionSettingsSection(
                                         "${settings.parakeetV3Variant.displayLabel} · 25 langs"
                                     SttEngine.FLUID_SPEECH_PRO ->
                                         "${settings.fluidSpeechProVariant.shortLabel} · ${settings.fluidSpeechProMode.label} · by FluidVoice"
+                                    SttEngine.STT_API -> when {
+                                        settings.isSttApiConfigured ->
+                                            "${settings.sttApiModel.trim()}${if (settings.sttApiUseLocalEar) " · Local Ear" else " · Auto lang"}"
+                                        else ->
+                                            "Enter Base URL & Model below"
+                                    }
                                     SttEngine.CANARY_1B_V2 -> {
-                                        val earReady = settings.isEffectiveRemoteEarActive ||
-                                            downloadedStatusMap[DesertAntModel.EAR] == true
+                                        val earReady = downloadedStatusMap[DesertAntModel.EAR] == true
                                         val srcLabel = if (settings.canaryAutoLanguage) {
                                             if (earReady) "Auto" else "${settings.preferredLanguage.uppercase(Locale.ROOT)} · Ear needed"
                                         } else {
@@ -1578,22 +1581,8 @@ fun SpeechRecognitionSettingsSection(
                                         val langLabel = if (settings.whisperAutoLanguage) "Auto" else settings.whisperLanguage.uppercase(Locale.ROOT)
                                         "${wv.displayLabel} · $langLabel · 99 langs"
                                     }
-                                    SttEngine.VOZ_EAR -> when {
-                                        settings.isRemoteVozActive && settings.isRemoteEarActive ->
-                                            "Remote API · Voz + Ear"
-                                        settings.isRemoteVozActive && settings.earEnabled ->
-                                            "Remote Voz · Local Ear"
-                                        settings.isRemoteVozActive ->
-                                            "Remote API · ${settings.remoteVozModel.trim()}"
-                                        settings.remoteVozEnabled ->
-                                            "Remote API · Setup needed"
-                                        settings.isRemoteEarActive ->
-                                            "Local Voz · Remote Ear"
-                                        settings.earEnabled && settings.remoteEarEnabled ->
-                                            "Local Voz · Ear setup needed"
-                                        else ->
-                                            "Local · 25 langs"
-                                    }
+                                    SttEngine.VOZ_EAR ->
+                                        "${settings.vozVariant.shortLabel} · 25 langs"
                                 }
                                 Text(
                                     text = engineSubtitle,
@@ -1667,15 +1656,14 @@ fun SpeechRecognitionSettingsSection(
                                     }
                                 }
                                 SttEngine.VOZ_EAR ->
-                                    if (!nextSettings.remoteVozEnabled &&
-                                        nextSettings.vozVariant !in cachedVozVariants &&
+                                    if (nextSettings.vozVariant !in cachedVozVariants &&
                                         cachedVozVariants.isNotEmpty()
                                     ) {
                                         nextSettings.copy(vozVariant = cachedVozVariants.first())
                                     } else {
                                         nextSettings
                                     }
-                                SttEngine.PARAKEET_REDUX, SttEngine.CANARY_1B_V2 -> nextSettings
+                                SttEngine.STT_API, SttEngine.PARAKEET_REDUX, SttEngine.CANARY_1B_V2 -> nextSettings
                             }
                             if (nextSettings != settings) {
                                 persistAndReload(nextSettings)
@@ -2363,7 +2351,7 @@ fun SpeechRecognitionSettingsSection(
                     }
                     val canaryDownloaded = downloadedStatusMap[DesertAntModel.CANARY_1B_V2] == true
                     val earDownloaded = downloadedStatusMap[DesertAntModel.EAR] == true
-                    val earReady = settings.isEffectiveRemoteEarActive || earDownloaded
+                    val earReady = earDownloaded
                     var autoQueuedCanaryEar by rememberSaveable { mutableStateOf(false) }
 
                     LaunchedEffect(isCanarySelected, canaryDownloaded, settings.canaryAutoLanguage, earReady) {
@@ -2393,7 +2381,7 @@ fun SpeechRecognitionSettingsSection(
 
                     val onToggleCanaryAuto: (Boolean) -> Unit = { enabled ->
                         persistAndReload(settings.copy(canaryAutoLanguage = enabled))
-                        if (enabled && canaryDownloaded && !earReady && !settings.remoteEarEnabled) {
+                        if (enabled && canaryDownloaded && !earReady) {
                             handleOptionalToggle(DesertAntModel.EAR, true)
                         }
                     }
@@ -2410,7 +2398,7 @@ fun SpeechRecognitionSettingsSection(
                             )
                         }
                         if (!canaryDownloaded && canaryDownloadState == null) {
-                            val needsEarToo = settings.canaryAutoLanguage && !earDownloaded && !settings.remoteEarEnabled
+                            val needsEarToo = settings.canaryAutoLanguage && !earDownloaded
                             OutlinedButton(
                                 onClick = { handleOptionalToggle(DesertAntModel.CANARY_1B_V2, true) },
                                 modifier = Modifier.fillMaxWidth()
@@ -2891,74 +2879,166 @@ fun SpeechRecognitionSettingsSection(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                } else if (isSttApiSelected) {
+                    val earDownloaded = downloadedStatusMap[DesertAntModel.EAR] == true
+                    val earDownloadState = if (downloadState.activeModel == DesertAntModel.EAR &&
+                        (downloadState.isRunning || downloadState.isPaused)
+                    ) {
+                        downloadState
+                    } else {
+                        null
+                    }
+                    val earError = downloadState.errorMessage != null &&
+                        downloadState.activeModel == DesertAntModel.EAR
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        key("universal_stt_api_endpoint") {
+                            RemoteEndpointFieldsBlock(
+                                baseUrl = settings.sttApiBaseUrl,
+                                apiKey = settings.sttApiApiKey,
+                                model = settings.sttApiModel,
+                                timeoutSeconds = settings.sttApiTimeoutSeconds,
+                                presets = OpenAiCompatibleClient.AUDIO_PRESETS.asCompat(),
+                                urlPlaceholder = "https://api.openai.com/v1",
+                                modelPlaceholder = "e.g. gpt-4o-mini-transcribe, whisper-1",
+                                urlSupportingDefault = "Any OpenAI-compatible STT API URL",
+                                resolveEndpointPreview = OpenAiCompatibleClient::resolveAudioTranscriptionsUrl,
+                                includeAudioModelsInFetch = true,
+                                prioritizeAudioModels = true,
+                                timeoutOptions = listOf(10, 20, 30, 60),
+                                testButtonLabel = "Test",
+                                testingButtonLabel = "Testing...",
+                                onFieldsCommit = { url, key, model ->
+                                    persistAndReload(
+                                        settings.copy(
+                                            sttApiBaseUrl = url,
+                                            sttApiApiKey = key,
+                                            sttApiModel = model
+                                        )
+                                    )
+                                },
+                                onTimeoutChange = { seconds ->
+                                    persistAndReload(settings.copy(sttApiTimeoutSeconds = seconds))
+                                },
+                                onTestConnection = { url, key, model, timeout ->
+                                    OpenAiCompatibleClient.testAudioConnection(
+                                        baseUrl = url,
+                                        apiKey = key,
+                                        model = model,
+                                        timeoutSeconds = timeout
+                                    )
+                                },
+                                footerTip = "Audio is sent to this endpoint for transcription."
+                            )
+                        }
+
+                        HorizontalDivider()
+
+                        SettingToggleRow(
+                            title = "Local Ear language detection (${DesertAntModel.EAR.sizeMb} MB)",
+                            subtitle = when {
+                                !settings.sttApiUseLocalEar -> "Off · API model detects language automatically"
+                                earDownloaded -> "On-device Ear detects language and passes hint to API"
+                                else -> "Download Ear (${DesertAntModel.EAR.sizeMb} MB) below to enable"
+                            },
+                            checked = settings.sttApiUseLocalEar,
+                            enabled = earDownloadState == null || !earDownloadState.isRunning,
+                            onCheckedChange = { enabled ->
+                                if (!enabled) {
+                                    ModelDownloadManager.cancelAutoEnable(DesertAntModel.EAR)
+                                }
+                                persistAndReload(settings.copy(sttApiUseLocalEar = enabled))
+                            }
+                        )
+
+                        if (settings.sttApiUseLocalEar) {
+                            when {
+                                earDownloadState != null -> {
+                                    ModelDownloadProgressSection(
+                                        activeDownloadState = earDownloadState,
+                                        onPause = { ModelDownloadManager.pauseDownloads() },
+                                        onResume = {
+                                            ModelDownloadManager.startQueue(
+                                                context = context,
+                                                models = listOf(DesertAntModel.EAR),
+                                                autoEnableOnComplete = false,
+                                                onAllCompleted = {
+                                                    storageRefreshTick++
+                                                    val latest = ModelSettings.load(context)
+                                                    onSettingsChanged(latest)
+                                                    smartPipeline.reloadSettingsAsync(latest)
+                                                }
+                                            )
+                                        }
+                                    )
+                                }
+                                earError -> {
+                                    Text(
+                                        text = downloadState.errorMessage ?: "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                    Button(
+                                        onClick = {
+                                            ModelDownloadManager.startQueue(
+                                                context = context,
+                                                models = listOf(DesertAntModel.EAR),
+                                                autoEnableOnComplete = false,
+                                                onAllCompleted = {
+                                                    storageRefreshTick++
+                                                    val latest = ModelSettings.load(context)
+                                                    onSettingsChanged(latest)
+                                                    smartPipeline.reloadSettingsAsync(latest)
+                                                }
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Resume")
+                                    }
+                                }
+                                !earDownloaded -> {
+                                    OutlinedButton(
+                                        onClick = {
+                                            ModelDownloadManager.startQueue(
+                                                context = context,
+                                                models = listOf(DesertAntModel.EAR),
+                                                autoEnableOnComplete = false,
+                                                onAllCompleted = {
+                                                    storageRefreshTick++
+                                                    val latest = ModelSettings.load(context)
+                                                    onSettingsChanged(latest)
+                                                    smartPipeline.reloadSettingsAsync(latest)
+                                                }
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CloudDownload,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Download Ear (${DesertAntModel.EAR.sizeMb} MB)")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    val storageChecked = DesertAntModel.VOZ in downloadedStatusMap
                     val vozDownloaded = downloadedStatusMap[DesertAntModel.VOZ] == true
                     val earDownloaded = downloadedStatusMap[DesertAntModel.EAR] == true
-                    val localMissingMb = (if (!vozDownloaded) settings.vozVariant.sizeMb else 0) +
-                        (if (settings.earEnabled && !earDownloaded) DesertAntModel.EAR.sizeMb else 0)
 
-                    // Top-level Local <-> Remote API mode switcher for Voz + Ear
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AiFormatterModeCard(
-                            title = "Local",
-                            subtitle = when {
-                                !storageChecked -> "On-device"
-                                localMissingMb == 0 -> "On-device · Ready"
-                                else -> "On-device · ${ModelSettings.formatModelSizeMb(localMissingMb)}"
-                            },
-                            selected = settings.vozEarMode == VozEarMode.LOCAL,
-                            icon = Icons.Default.Memory,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                ModelDownloadManager.cancelAllSttAutoEnables()
-                                persistAndReload(settings.withLocalVozAndEar())
-                            }
-                        )
-                        AiFormatterModeCard(
-                            title = "Remote API",
-                            subtitle = when {
-                                settings.isRemoteVozActive ->
-                                    settings.remoteVozModel.trim().ifBlank { "Connected" }
-                                settings.remoteVozEnabled ->
-                                    "Setup needed"
-                                else ->
-                                    "API · 0 MB"
-                            },
-                            selected = settings.vozEarMode == VozEarMode.REMOTE,
-                            icon = Icons.Default.Cloud,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                ModelDownloadManager.cancelAllSttAutoEnables()
-                                persistAndReload(settings.withRemoteVozAndEar())
-                            }
-                        )
-                    }
-
-                    if (settings.vozEarMode == VozEarMode.HYBRID) {
-                        Text(
-                            text = "Hybrid: ${if (settings.remoteVozEnabled) "Remote Voz + Local Ear" else "Local Voz + Remote Ear"} — tap above to switch both",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    HorizontalDivider()
-
-                    // Voz (always active — switch cleanly between Local on-device and Remote API)
-                    val vozTitle = if (settings.remoteVozEnabled) {
-                        "Voz (Remote API)"
-                    } else {
-                        "Voz (${ModelSettings.formatModelSizeMb(settings.vozVariant.sizeMb)})"
-                    }
+                    // Voz (always local on-device when Voz + Ear is selected)
+                    val vozTitle = "Voz (${ModelSettings.formatModelSizeMb(settings.vozVariant.sizeMb)})"
                     val vozSubtitle = when {
-                        settings.isRemoteVozActive ->
-                            "API · ${settings.remoteVozModel.trim()}"
-                        settings.remoteVozEnabled ->
-                            "Set URL & model below"
                         vozDownloaded ->
                             if (settings.vozVariant == VozVariant.ANT_INT8) {
                                 "INT8 Ant Kernels · Fast load · 25 langs"
@@ -2969,7 +3049,7 @@ fun SpeechRecognitionSettingsSection(
                             "${settings.vozVariant.displayLabel} · Not downloaded"
                     }
                     val vozLoadState = pipelineStatus.modelStates[DesertAntModel.VOZ]
-                    val vozDownloadState = if (!settings.remoteVozEnabled &&
+                    val vozDownloadState = if (
                         downloadState.activeModel == DesertAntModel.VOZ &&
                         (downloadState.isRunning || downloadState.isPaused)
                     ) {
@@ -2997,15 +3077,13 @@ fun SpeechRecognitionSettingsSection(
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.Medium
                                     )
-                                    if (!settings.remoteVozEnabled) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Icon(
-                                            imageVector = Icons.Default.Lock,
-                                            contentDescription = "Required",
-                                            modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = "Required",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
                                 }
                                 Text(
                                     text = vozSubtitle,
@@ -3028,15 +3106,6 @@ fun SpeechRecognitionSettingsSection(
                                     )
                                 }
                             }
-                            VozEarSourceToggle(
-                                isRemote = settings.remoteVozEnabled,
-                                onSelectRemote = { remote ->
-                                    if (remote) {
-                                        ModelDownloadManager.cancelAutoEnable(DesertAntModel.VOZ)
-                                    }
-                                    persistAndReload(settings.withVozRemote(remote))
-                                }
-                            )
                         }
                         if (vozDownloadState != null) {
                             ModelDownloadProgressSection(
@@ -3057,32 +3126,22 @@ fun SpeechRecognitionSettingsSection(
                                 }
                             )
                         }
-                        if (!settings.remoteVozEnabled) {
-                            VozVariantSelector(
-                                selectedVariant = settings.vozVariant,
-                                cachedVariants = cachedVozVariants,
-                                onSelectVariant = { variant ->
-                                    if (variant != settings.vozVariant) {
-                                        persistAndReload(settings.copy(vozVariant = variant))
-                                    }
+                        VozVariantSelector(
+                            selectedVariant = settings.vozVariant,
+                            cachedVariants = cachedVozVariants,
+                            onSelectVariant = { variant ->
+                                if (variant != settings.vozVariant) {
+                                    persistAndReload(settings.copy(vozVariant = variant))
                                 }
-                            )
-                        }
+                            }
+                        )
                     }
 
                     HorizontalDivider()
 
-                    // Ear (toggle ON/OFF + Local/Remote switcher when enabled)
-                    val earTitle = if (settings.earEnabled && settings.remoteEarEnabled) {
-                        "Ear (Remote API)"
-                    } else {
-                        "Ear (${DesertAntModel.EAR.sizeMb} MB)"
-                    }
+                    // Ear (local on-device toggle)
+                    val earTitle = "Ear (${DesertAntModel.EAR.sizeMb} MB)"
                     val earSubtitle = when {
-                        settings.isRemoteEarActive ->
-                            "API · ${settings.remoteEarModel.trim()}"
-                        settings.earEnabled && settings.remoteEarEnabled ->
-                            "Set endpoint below"
                         !settings.earEnabled ->
                             "Auto language detection"
                         earDownloaded ->
@@ -3097,7 +3156,7 @@ fun SpeechRecognitionSettingsSection(
                         checked = settings.earEnabled,
                         enabled = !(downloadState.isRunning && downloadState.activeModel == DesertAntModel.EAR),
                         isLocked = false,
-                        activeDownloadState = if (!settings.remoteEarEnabled && downloadState.activeModel == DesertAntModel.EAR && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
+                        activeDownloadState = if (downloadState.activeModel == DesertAntModel.EAR && (downloadState.isRunning || downloadState.isPaused)) downloadState else null,
                         onPause = { ModelDownloadManager.pauseDownloads() },
                         onResume = {
                             ModelDownloadManager.startQueue(
@@ -3119,31 +3178,9 @@ fun SpeechRecognitionSettingsSection(
                             persistAndReload(settings.copy(earEnabled = enabled))
                         }
                     )
-                    if (settings.earEnabled) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Ear source",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            VozEarSourceToggle(
-                                isRemote = settings.remoteEarEnabled,
-                                onSelectRemote = { remote ->
-                                    if (remote) {
-                                        ModelDownloadManager.cancelAutoEnable(DesertAntModel.EAR)
-                                    }
-                                    persistAndReload(settings.withEarRemote(remote))
-                                }
-                            )
-                        }
-                    }
 
-                    val vozNeedsDownload = !settings.remoteVozEnabled && downloadedStatusMap[DesertAntModel.VOZ] == false
-                    val earNeedsDownload = settings.earEnabled && !settings.remoteEarEnabled && downloadedStatusMap[DesertAntModel.EAR] == false
+                    val vozNeedsDownload = downloadedStatusMap[DesertAntModel.VOZ] == false
+                    val earNeedsDownload = settings.earEnabled && downloadedStatusMap[DesertAntModel.EAR] == false
                     val vozOrEarBusy = (downloadState.isRunning || downloadState.isPaused) &&
                         downloadState.activeModel in setOf(DesertAntModel.VOZ, DesertAntModel.EAR)
                     val genericVozError = downloadState.errorMessage != null &&
@@ -3246,13 +3283,6 @@ fun SpeechRecognitionSettingsSection(
                         }
                     }
 
-                    if (settings.remoteVozEnabled || (settings.earEnabled && settings.remoteEarEnabled)) {
-                        RemoteAudioModelsCollapsibleSection(
-                            settings = settings,
-                            onPersistSettings = persistAndReload
-                        )
-                    }
-
                     HorizontalDivider()
 
                     // Punctuation & Casing (Off by default — choose between Punct 282 MB or MiniLM V2 35 MB)
@@ -3292,7 +3322,8 @@ fun SpeechRecognitionSettingsSection(
                     OnDeviceAotCompiler.resolveSttTarget(context, settings)
                 }
                 val isSelectedSttDownloaded = when (activeEngine) {
-                    SttEngine.VOZ_EAR -> !settings.remoteVozEnabled && settings.vozVariant in cachedVozVariants
+                    SttEngine.STT_API -> false
+                    SttEngine.VOZ_EAR -> settings.vozVariant in cachedVozVariants
                     SttEngine.PARAKEET_ULTRA -> settings.parakeetUltraVariant in cachedParakeetVariants
                     SttEngine.PARAKEET_V3 -> settings.parakeetV3Variant in cachedParakeetV3Variants
                     SttEngine.FLUID_SPEECH_PRO -> settings.fluidSpeechProVariant in cachedFluidSpeechVariants
@@ -3387,6 +3418,13 @@ fun SpeechRecognitionSettingsSection(
 
                 // Per-model live status pills filtered strictly to the active engine
                 val visibleStatusModels = when (activeEngine) {
+                    SttEngine.STT_API -> buildList {
+                        if (settings.sttApiUseLocalEar) add(DesertAntModel.EAR)
+                        val selectedLlmModel = settings.selectedLlmModel.desertAntModel
+                        if (settings.isLocalLlmEnabled || downloadedStatusMap[selectedLlmModel] == true) {
+                            add(selectedLlmModel)
+                        }
+                    }
                     SttEngine.NEMOTRON_3_5_LIVE -> buildList {
                         add(DesertAntModel.NEMOTRON_3_5_INT8)
                         val selectedLlmModel = settings.selectedLlmModel.desertAntModel
@@ -3425,7 +3463,7 @@ fun SpeechRecognitionSettingsSection(
                     SttEngine.WHISPER_LARGE_V3,
                     SttEngine.WHISPER_MEDIUM,
                     SttEngine.WHISPER_SMALL -> buildList {
-                        add(activeEngine.desertAntModel)
+                        activeEngine.desertAntModel?.let { add(it) }
                         val selectedLlmModel = settings.selectedLlmModel.desertAntModel
                         if (settings.isLocalLlmEnabled || downloadedStatusMap[selectedLlmModel] == true) {
                             add(selectedLlmModel)
@@ -3443,6 +3481,35 @@ fun SpeechRecognitionSettingsSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (isSttApiSelected) {
+                        val apiConfigured = settings.isSttApiConfigured
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (apiConfigured) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer
+                            }
+                        ) {
+                            Text(
+                                text = if (apiConfigured) {
+                                    "API · ${settings.sttApiModel.trim()}"
+                                } else {
+                                    "API · Setup needed"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (apiConfigured) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
                     visibleStatusModels.forEach { model ->
                         val state = pipelineStatus.modelStates[model] ?: ModelLoadState.STANDBY
                         ModelStatusChip(model = model, state = state)
@@ -3621,13 +3688,24 @@ fun SpeechRecognitionSettingsSection(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val selectorTitle = if ((activeEngine == SttEngine.VOZ_EAR && settings.earEnabled) ||
-                    (isCanarySelected && settings.canaryAutoLanguage)
+                    (isCanarySelected && settings.canaryAutoLanguage) ||
+                    (isSttApiSelected && settings.sttApiUseLocalEar)
                 ) {
                     "Fallback Language"
                 } else {
                     "Language"
                 }
                 val selectorSubtitle: String? = when {
+                    isSttApiSelected && settings.sttApiUseLocalEar -> {
+                        val earReady = downloadedStatusMap[DesertAntModel.EAR] == true
+                        if (earReady) {
+                            "Fallback when Ear is unsure"
+                        } else {
+                            "Used until Ear (${DesertAntModel.EAR.sizeMb} MB) is downloaded above"
+                        }
+                    }
+                    isSttApiSelected ->
+                        "API auto-detects · formatting hint"
                     isNemotronSelected && settings.nemotronAutoLanguage ->
                         "Auto-detected (disable above to pick)"
                     isCohereSelected && settings.cohereAutoLanguage ->
@@ -3637,12 +3715,11 @@ fun SpeechRecognitionSettingsSection(
                     isParakeetSelected || isParakeetReduxSelected || isParakeetV3Selected || isFluidSpeechSelected ->
                         "Formatting & fallback hint"
                     isCanarySelected && settings.canaryAutoLanguage -> {
-                        val earReady = settings.isEffectiveRemoteEarActive ||
-                            downloadedStatusMap[DesertAntModel.EAR] == true
+                        val earReady = downloadedStatusMap[DesertAntModel.EAR] == true
                         if (earReady) {
                             "Fallback when Ear is unsure"
                         } else {
-                            "Used until Ear (10 MB) is downloaded above"
+                            "Used until Ear (${DesertAntModel.EAR.sizeMb} MB) is downloaded above"
                         }
                     }
                     isCanarySelected ->
@@ -3663,6 +3740,15 @@ fun SpeechRecognitionSettingsSection(
                         modifier = Modifier.weight(1f)
                     )
                     when {
+                        isSttApiSelected && settings.sttApiUseLocalEar -> {
+                            val earReady = downloadedStatusMap[DesertAntModel.EAR] == true
+                            Spacer(modifier = Modifier.width(8.dp))
+                            CapabilityBadge(text = if (earReady) "Ear · 25" else "Ear needed")
+                        }
+                        isSttApiSelected -> {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            CapabilityBadge(text = "Auto · API")
+                        }
                         isNemotronSelected && settings.nemotronAutoLanguage -> {
                             Spacer(modifier = Modifier.width(8.dp))
                             CapabilityBadge(text = "Auto · 40")
@@ -3680,8 +3766,7 @@ fun SpeechRecognitionSettingsSection(
                             CapabilityBadge(text = "Auto · 25")
                         }
                         isCanarySelected && settings.canaryAutoLanguage -> {
-                            val earReady = settings.isEffectiveRemoteEarActive ||
-                                downloadedStatusMap[DesertAntModel.EAR] == true
+                            val earReady = downloadedStatusMap[DesertAntModel.EAR] == true
                             Spacer(modifier = Modifier.width(8.dp))
                             CapabilityBadge(text = if (earReady) "Auto · 25" else "Ear needed")
                         }
@@ -4211,7 +4296,11 @@ fun SpeechRecognitionSettingsSection(
                                                 customReasoningEffort = settings.openAiCustomReasoningEffort
                                             )
                                         },
-                                        footerTip = "Audio stays local; only text is sent."
+                                        footerTip = if (activeEngine == SttEngine.STT_API) {
+                                            "Only text is sent to this endpoint."
+                                        } else {
+                                            "Audio stays local; only text is sent."
+                                        }
                                     )
                                 }
                             }
@@ -4949,8 +5038,8 @@ fun SpeechRecognitionSettingsSection(
             .map { it.desertAntModel }
             .filter { it != activeLlmStorageModel }
         val storageModels = buildList {
-            add(activeEngine.desertAntModel)
-            if (activeEngine == SttEngine.VOZ_EAR) {
+            activeEngine.desertAntModel?.let { add(it) }
+            if (activeEngine == SttEngine.VOZ_EAR || (activeEngine == SttEngine.STT_API && settings.sttApiUseLocalEar)) {
                 add(DesertAntModel.EAR)
             }
             add(activePunctStorageModel)
@@ -5376,10 +5465,6 @@ fun SpeechRecognitionSettingsSection(
                             val variantWord = if (wfVariantsOnDisk.size == 1) "variant" else "variants"
                             "${wfVariantsOnDisk.size} $variantWord"
                         }
-                        model == DesertAntModel.VOZ && settings.isRemoteVozActive ->
-                            "Using Remote API"
-                        model == DesertAntModel.EAR && settings.isRemoteEarActive ->
-                            "Using Remote API"
                         isBypassedByAi ->
                             "Bypassed by ${if (settings.isOpenAiApiEnabled) "Cloud API" else settings.selectedLlmModel.shortLabel}"
                         !isDownloaded ->
@@ -7943,59 +8028,6 @@ private fun AiFormatterModeCard(
 }
 
 @Composable
-private fun VozEarSourceToggle(
-    isRemote: Boolean,
-    onSelectRemote: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Row(
-            modifier = Modifier.padding(2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            listOf(false to "Local", true to "Remote").forEach { (remoteOption, label) ->
-                val selected = isRemote == remoteOption
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        Color.Transparent
-                    },
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            if (!selected) {
-                                onSelectRemote(remoteOption)
-                            }
-                        }
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun statusGreenText(): Color =
     if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
         Color(0xFF81C784)
@@ -8077,22 +8109,24 @@ private fun SttEnginePickerSheet(
                             color = MaterialTheme.colorScheme.primary
                         )
                         engines.forEach { engine ->
-                            val cardSubtitle = if (engine == SttEngine.VOZ_EAR) {
-                                when {
-                                    settings.isRemoteVozActive -> "25 langs · Remote API"
-                                    settings.remoteVozEnabled -> "25 langs · Remote setup"
-                                    else -> "25 langs · Local & Remote"
+                            val cardSubtitle = when (engine) {
+                                SttEngine.STT_API -> if (settings.isSttApiConfigured) {
+                                    "API · ${settings.sttApiModel.trim()}"
+                                } else {
+                                    engine.shortSummary
                                 }
-                            } else {
-                                engine.shortSummary
+                                SttEngine.VOZ_EAR -> "25 langs · Default"
+                                else -> engine.shortSummary
                             }
-                            val cardDownloaded = if (engine == SttEngine.VOZ_EAR) {
-                                anyVariantDownloadedMap[DesertAntModel.VOZ] == true ||
-                                    downloadedStatusMap[DesertAntModel.VOZ] == true ||
-                                    settings.isRemoteVozActive
-                            } else {
-                                anyVariantDownloadedMap[engine.desertAntModel] == true ||
-                                    downloadedStatusMap[engine.desertAntModel] == true
+                            val cardDownloaded = when (engine) {
+                                SttEngine.STT_API -> settings.isSttApiConfigured
+                                SttEngine.VOZ_EAR ->
+                                    anyVariantDownloadedMap[DesertAntModel.VOZ] == true ||
+                                        downloadedStatusMap[DesertAntModel.VOZ] == true
+                                else -> engine.desertAntModel?.let { sttModel ->
+                                    anyVariantDownloadedMap[sttModel] == true ||
+                                        downloadedStatusMap[sttModel] == true
+                                } == true
                             }
                             ModelPickerOptionCard(
                                 title = engine.title,

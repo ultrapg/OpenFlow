@@ -388,6 +388,7 @@ class SmartPipeline(
                 SttEngine.WHISPER_LARGE_V3,
                 SttEngine.WHISPER_MEDIUM,
                 SttEngine.WHISPER_SMALL -> "Loading ${engine.whisperFamily!!.shortLabel}"
+                SttEngine.STT_API -> "Loading API"
                 SttEngine.VOZ_EAR -> "Loading Voz"
             }
         }
@@ -545,9 +546,13 @@ class SmartPipeline(
 
     private fun isLocalVozLoadedLocked(): Boolean = voz != null || vozLiteRt != null
 
-    /** `true` when `Voz` is ready via a configured remote endpoint or loaded natively in RAM (lock-free check). */
+    /** `true` when local `Voz` is loaded natively in RAM (lock-free check). */
     val isVozReady: Boolean
-        get() = settings.isRemoteVozActive || ((voz != null || vozLiteRt != null) && loadedVozVariant == settings.vozVariant)
+        get() = (voz != null || vozLiteRt != null) && loadedVozVariant == settings.vozVariant
+
+    /** `true` when the universal Transcription API is selected and configured (lock-free check). */
+    val isSttApiReady: Boolean
+        get() = settings.isSttApiActive
 
     /** `true` when Nemotron 3.5 CPU streaming ONNX sessions are loaded in RAM for the active chunk size (lock-free check). */
     val isNemotronReady: Boolean
@@ -605,7 +610,8 @@ class SmartPipeline(
                 SttEngine.WHISPER_LARGE_V3,
                 SttEngine.WHISPER_MEDIUM,
                 SttEngine.WHISPER_SMALL -> isWhisperReady
-                SttEngine.VOZ_EAR -> snap.isRemoteVozActive || isVozReady
+                SttEngine.STT_API -> snap.isSttApiActive
+                SttEngine.VOZ_EAR -> isVozReady
             }
         }
 
@@ -1052,7 +1058,7 @@ class SmartPipeline(
             val activeEngine = currentSettings.activeSttEngine
             if (activeEngine != SttEngine.VOZ_EAR) {
                 closeAllSttExceptLocked(activeEngine)
-                if (!currentSettings.usesEarLanguageId || currentSettings.isEffectiveRemoteEarActive) {
+                if (!currentSettings.usesEarLanguageId) {
                     closeEarLocked()
                 }
                 closePunctLocked()
@@ -1102,7 +1108,11 @@ class SmartPipeline(
                 }
                 val finalMsg = when (finalPhase) {
                     PipelinePhase.READY -> readyStatusMessageLocked(currentSettings)
-                    PipelinePhase.UNINITIALIZED -> "$activeLabel not downloaded yet"
+                    PipelinePhase.UNINITIALIZED -> if (activeEngine == SttEngine.STT_API) {
+                        "Transcription API setup needed"
+                    } else {
+                        "$activeLabel not downloaded yet"
+                    }
                     else -> "$activeLabel failed: ${activeSttLoadErrorLocked(currentSettings) ?: "Unable to initialize"}"
                 }
                 _pipelineStatus.value = _pipelineStatus.value.copy(
@@ -1120,7 +1130,9 @@ class SmartPipeline(
             val effectiveVozVariant = currentSettings.vozVariant
             val alreadyReady = !forceReload &&
                 accelUnchanged &&
-                (currentSettings.isRemoteVozActive || (isLocalVozLoadedLocked() && loadedVozVariant == effectiveVozVariant && (!warmUp || vozWarmedUp))) &&
+                isLocalVozLoadedLocked() &&
+                loadedVozVariant == effectiveVozVariant &&
+                (!warmUp || vozWarmedUp) &&
                 areEnabledModelsReadyOrStandbyLocked(currentSettings)
 
             if (alreadyReady) {
@@ -1144,7 +1156,6 @@ class SmartPipeline(
             DebugLogManager.logInfo(
                 TAG,
                 "initialize(warmUp=$warmUp) start • enabled=${currentSettings.enabledModels().map { it.id }} • " +
-                    "remoteVoz=${currentSettings.isRemoteVozActive} • remoteEar=${currentSettings.isRemoteEarActive} • " +
                     "accel=$activeAcceleratorDescription • npu=${NpuHardwareManager.detectHardwareProfile().summaryLabel}",
                 includeMemory = true
             )
@@ -1155,12 +1166,7 @@ class SmartPipeline(
                 messageOverride = "Preparing enabled models..."
             )
 
-            val vozReady = if (currentSettings.isRemoteVozActive) {
-                if (isLocalVozLoadedLocked()) closeVozLocked()
-                true
-            } else {
-                ensureVozLocked(currentSettings, warmUp = warmUp)
-            }
+            val vozReady = ensureVozLocked(currentSettings, warmUp = warmUp)
             ensureAuxiliaryModelsLocked(
                 activeSettings = currentSettings,
                 warmUp = warmUp && !memReport.isAnyMemoryTight,
@@ -1172,17 +1178,13 @@ class SmartPipeline(
             val elapsedMs = SystemClock.elapsedRealtime() - startMs
             val finalPhase = if (vozReady) {
                 PipelinePhase.READY
-            } else if (currentSettings.remoteVozEnabled ||
-                !DesertAntModelStorage.isVozVariantDownloaded(appContext, currentSettings.vozVariant)
-            ) {
+            } else if (!DesertAntModelStorage.isVozVariantDownloaded(appContext, currentSettings.vozVariant)) {
                 PipelinePhase.UNINITIALIZED
             } else {
                 PipelinePhase.ERROR
             }
             val finalMsg = when {
                 finalPhase == PipelinePhase.READY -> readyStatusMessageLocked(currentSettings)
-                finalPhase == PipelinePhase.UNINITIALIZED && currentSettings.remoteVozEnabled && !currentSettings.isRemoteVozConfigured ->
-                    "Remote Voz setup needed"
                 finalPhase == PipelinePhase.UNINITIALIZED -> "Models not downloaded yet"
                 else -> "Failed to load Voz speech model"
             }
@@ -1528,7 +1530,7 @@ class SmartPipeline(
                 }
                 val activeEngine = activeSnap.activeSttEngine
                 if (activeEngine != SttEngine.VOZ_EAR) {
-                    if (!activeSnap.usesEarLanguageId || activeSnap.isEffectiveRemoteEarActive) {
+                    if (!activeSnap.usesEarLanguageId) {
                         closeEarLocked()
                     }
                     closePunctLocked()
@@ -1544,14 +1546,17 @@ class SmartPipeline(
                         updateStatusSnapshot(
                             activeSettings = effectiveSnap,
                             phaseOverride = PipelinePhase.UNINITIALIZED,
-                            messageOverride = "$activeLabel not downloaded yet"
+                            messageOverride = if (effectiveSnap.activeSttEngine == SttEngine.STT_API) {
+                                "Transcription API setup needed"
+                            } else {
+                                "$activeLabel not downloaded yet"
+                            }
                         )
                         return@withLock
                     }
                     val mem = evaluateMemoryPressure()
                     applyHardwareAcceleratorSettingsLocked(effectiveSnap.hardwareAccelerator, mem.isAnyMemoryTight)
                     if (effectiveSnap.usesEarLanguageId &&
-                        !effectiveSnap.remoteEarEnabled &&
                         ear == null &&
                         !EarLanguageSelector.shouldSkipEarForMemory(
                             systemLowMemoryFlag = mem.systemLowMemoryFlag,
@@ -1614,18 +1619,7 @@ class SmartPipeline(
                     return@withLock
                 }
                 closeAllSttExceptLocked(SttEngine.VOZ_EAR)
-                if (activeSnap.remoteVozEnabled && !activeSnap.isRemoteVozConfigured) {
-                    if (isLocalVozLoadedLocked()) closeVozLocked()
-                    updateStatusSnapshot(
-                        activeSettings = activeSnap,
-                        phaseOverride = PipelinePhase.UNINITIALIZED,
-                        messageOverride = "Remote Voz setup needed"
-                    )
-                    return@withLock
-                }
-                if (!activeSnap.isRemoteVozActive &&
-                    !DesertAntModelStorage.isVozVariantDownloaded(appContext, activeSnap.vozVariant)
-                ) {
+                if (!DesertAntModelStorage.isVozVariantDownloaded(appContext, activeSnap.vozVariant)) {
                     updateStatusSnapshot(
                         activeSettings = activeSnap,
                         phaseOverride = PipelinePhase.UNINITIALIZED,
@@ -1639,7 +1633,6 @@ class SmartPipeline(
 
                 // 1a. Preload lightweight local Ear if enabled locally so early live language ID can run immediately
                 if (activeSnap.earEnabled &&
-                    !activeSnap.remoteEarEnabled &&
                     ear == null &&
                     !mem.isCriticalPressure &&
                     DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)
@@ -1654,8 +1647,8 @@ class SmartPipeline(
                     }
                 }
 
-                // 1b. Load local Voz while user speaks unless running on Remote Voz API
-                if (!activeSnap.isRemoteVozActive && (!isLocalVozLoadedLocked() || loadedVozVariant != activeSnap.vozVariant)) {
+                // 1b. Load local Voz while user speaks
+                if (!isLocalVozLoadedLocked() || loadedVozVariant != activeSnap.vozVariant) {
                     updateStatusSnapshot(
                         activeSettings = activeSnap,
                         phaseOverride = PipelinePhase.LOADING,
@@ -1683,14 +1676,14 @@ class SmartPipeline(
                 }
 
                 // 2. Skip redundant 200ms dummy warmup (Ant Kernels 7.1.0 & VozLiteRtRecognizer are ready on load)
-                if (!activeSnap.isRemoteVozActive && !vozWarmedUp && !mem.isAnyMemoryTight) {
+                if (!vozWarmedUp && !mem.isAnyMemoryTight) {
                     ensureVozLocked(activeSnap, warmUp = false)
                 }
                 appliedSettingsSnapshot = activeSnap
 
                 updateStatusSnapshot(
                     activeSettings = activeSnap,
-                    phaseOverride = if (activeSnap.isRemoteVozActive || isLocalVozLoadedLocked()) PipelinePhase.READY else PipelinePhase.UNINITIALIZED,
+                    phaseOverride = if (isLocalVozLoadedLocked()) PipelinePhase.READY else PipelinePhase.UNINITIALIZED,
                     messageOverride = readyStatusMessageLocked(activeSnap)
                 )
 
@@ -1897,6 +1890,9 @@ class SmartPipeline(
         if (activeEngine == SttEngine.CANARY_1B_V2) {
             return@withContext null
         }
+        if (activeEngine == SttEngine.STT_API && !activeSnap.sttApiUseLocalEar) {
+            return@withContext null
+        }
         val fallbackLanguage = if (activeSnap.preferredLanguage in Voz.supportedLanguages) {
             activeSnap.preferredLanguage
         } else {
@@ -1905,8 +1901,7 @@ class SmartPipeline(
         if (!activeSnap.usesEarLanguageId) {
             return@withContext fallbackLanguage
         }
-        val useRemoteEar = activeSnap.isEffectiveRemoteEarActive
-        if (!useRemoteEar && !DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)) {
+        if (!DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)) {
             return@withContext null
         }
         val trimmed = trimLeadingAndTrailingSilence(previewSamples, threshold = 0.0020f, padSamples = 2_400)
@@ -1922,22 +1917,6 @@ class SmartPipeline(
             trimmed
         }
         val conditioned = conditionAudioWhenClearDisabled(slice)
-
-        if (useRemoteEar) {
-            // Execute Remote Ear HTTP call lock-free so pipelineMutex never blocks Stop-tap or chunk transcription.
-            val outcome = OpenAiCompatibleClient.identifyLanguageRemote(
-                samples = conditioned,
-                baseUrl = activeSnap.effectiveRemoteEarBaseUrl,
-                apiKey = activeSnap.effectiveRemoteEarApiKey,
-                model = activeSnap.remoteEarModel,
-                timeoutSeconds = activeSnap.effectiveRemoteEarTimeoutSeconds
-            )
-            val detected = outcome.languageCode
-            if (detected != null) {
-                DebugLogManager.logInfo(TAG, "Early live Remote Ear pre-detected '$detected' in ${outcome.latencyMs}ms")
-            }
-            return@withContext detected
-        }
 
         if (!pipelineMutex.tryLock()) return@withContext null
         try {
@@ -2521,16 +2500,12 @@ class SmartPipeline(
                 appliedSettingsSnapshot?.gemmaEnabled == snapshot.gemmaEnabled &&
                 appliedSettingsSnapshot?.llmProvider == snapshot.llmProvider &&
                 appliedSettingsSnapshot?.selectedLlmModel == snapshot.selectedLlmModel &&
-                appliedSettingsSnapshot?.remoteVozEnabled == snapshot.remoteVozEnabled &&
-                appliedSettingsSnapshot?.remoteEarEnabled == snapshot.remoteEarEnabled &&
-                appliedSettingsSnapshot?.remoteVozBaseUrl == snapshot.remoteVozBaseUrl &&
-                appliedSettingsSnapshot?.remoteVozModel == snapshot.remoteVozModel &&
-                appliedSettingsSnapshot?.remoteEarBaseUrl == snapshot.remoteEarBaseUrl &&
-                appliedSettingsSnapshot?.remoteEarModel == snapshot.remoteEarModel &&
-                appliedSettingsSnapshot?.remoteEarUseSameEndpoint == snapshot.remoteEarUseSameEndpoint &&
-                appliedSettingsSnapshot?.isRemoteVozActive == snapshot.isRemoteVozActive &&
-                appliedSettingsSnapshot?.isRemoteEarActive == snapshot.isRemoteEarActive &&
-                appliedSettingsSnapshot?.isEffectiveRemoteEarActive == snapshot.isEffectiveRemoteEarActive &&
+                appliedSettingsSnapshot?.sttApiBaseUrl == snapshot.sttApiBaseUrl &&
+                appliedSettingsSnapshot?.sttApiApiKey == snapshot.sttApiApiKey &&
+                appliedSettingsSnapshot?.sttApiModel == snapshot.sttApiModel &&
+                appliedSettingsSnapshot?.sttApiTimeoutSeconds == snapshot.sttApiTimeoutSeconds &&
+                appliedSettingsSnapshot?.sttApiUseLocalEar == snapshot.sttApiUseLocalEar &&
+                appliedSettingsSnapshot?.isSttApiActive == snapshot.isSttApiActive &&
                 appliedSettingsSnapshot?.hardwareAccelerator == snapshot.hardwareAccelerator &&
                 appliedSettingsSnapshot?.nemotronLivePreviewInBubble == snapshot.nemotronLivePreviewInBubble
             val parakeetSelectionUnchanged = appliedSettingsSnapshot != null &&
@@ -2585,7 +2560,7 @@ class SmartPipeline(
                     return@withLock
                 }
                 applyHardwareAcceleratorSettingsLocked(snapshot.hardwareAccelerator, memReport.isAnyMemoryTight)
-                if (!snapshot.usesEarLanguageId || snapshot.isEffectiveRemoteEarActive) {
+                if (!snapshot.usesEarLanguageId) {
                     closeEarLocked()
                 }
                 closePunctLocked()
@@ -2763,7 +2738,7 @@ class SmartPipeline(
                     return@withLock
                 }
                 applyHardwareAcceleratorSettingsLocked(snapshot.hardwareAccelerator, memReport.isAnyMemoryTight)
-                if (!snapshot.usesEarLanguageId || snapshot.isEffectiveRemoteEarActive) {
+                if (!snapshot.usesEarLanguageId) {
                     closeEarLocked()
                 }
                 closePunctLocked()
@@ -2947,7 +2922,7 @@ class SmartPipeline(
                     return@withLock
                 }
                 applyHardwareAcceleratorSettingsLocked(snapshot.hardwareAccelerator, memReport.isAnyMemoryTight)
-                if (!snapshot.usesEarLanguageId || snapshot.isEffectiveRemoteEarActive) {
+                if (!snapshot.usesEarLanguageId) {
                     closeEarLocked()
                 }
                 closePunctLocked()
@@ -3004,7 +2979,8 @@ class SmartPipeline(
 
             if (!accelChanged &&
                 selectionUnchanged &&
-                (snapshot.isRemoteVozActive || (isLocalVozLoadedLocked() && loadedVozVariant == snapshot.vozVariant)) &&
+                isLocalVozLoadedLocked() &&
+                loadedVozVariant == snapshot.vozVariant &&
                 areEnabledModelsReadyOrStandbyLocked(snapshot)
             ) {
                 appliedSettingsSnapshot = snapshot
@@ -3049,12 +3025,10 @@ class SmartPipeline(
                 closeVozLocked()
                 System.gc()
             } else {
-                if (snapshot.remoteVozEnabled && isLocalVozLoadedLocked()) {
-                    closeVozLocked()
-                } else if (loadedVozVariant != null && loadedVozVariant != snapshot.vozVariant) {
+                if (loadedVozVariant != null && loadedVozVariant != snapshot.vozVariant) {
                     closeVozLocked()
                 }
-                if (!snapshot.earEnabled || snapshot.remoteEarEnabled) closeEarLocked()
+                if (!snapshot.earEnabled) closeEarLocked()
                 if (!snapshot.punctEnabled ||
                     isActiveLlmReadyOnDisk(snapshot) ||
                     snapshot.isOpenAiApiEnabled ||
@@ -3078,11 +3052,7 @@ class SmartPipeline(
                 messageOverride = "Updating model pipeline..."
             )
 
-            val vozReady = if (snapshot.isRemoteVozActive) {
-                true
-            } else {
-                ensureVozLocked(snapshot, warmUp = !busyWithDictation)
-            }
+            val vozReady = ensureVozLocked(snapshot, warmUp = !busyWithDictation)
             ensureAuxiliaryModelsLocked(
                 activeSettings = snapshot,
                 warmUp = !busyWithDictation && !memReport.isAnyMemoryTight,
@@ -3263,8 +3233,8 @@ class SmartPipeline(
                     }
                 }
                 if (!isActiveSttDownloadedRaw(activeSettings)) {
-                    if (activeEngine == SttEngine.VOZ_EAR && activeSettings.remoteVozEnabled) {
-                        throw IllegalStateException("Remote Voz endpoint is not configured in Settings.")
+                    if (activeEngine == SttEngine.STT_API) {
+                        throw IllegalStateException("Transcription API is not configured in Settings.")
                     } else {
                         throw IllegalStateException("${activeEngineDisplayLabel(activeSettings)} speech model is not downloaded.")
                     }
@@ -3276,6 +3246,27 @@ class SmartPipeline(
                 val firstRange = chunkRanges.first()
                 val firstChunkEnd = min(firstRange.endExclusive, firstRange.start + MAX_EAR_WINDOW_SAMPLES)
                 val resolvedOutcome = when {
+                    activeEngine == SttEngine.STT_API ->
+                        if (activeSettings.sttApiUseLocalEar) {
+                            val validHint = languageHint?.takeIf { it in Voz.supportedLanguages }
+                            if (validHint != null) {
+                                ResolvedLanguageOutcome(validHint, confidentDetection = true)
+                            } else {
+                                val earSlice = if (firstRange.start == 0 && firstChunkEnd == initialTrimmed.size) {
+                                    initialTrimmed
+                                } else {
+                                    initialTrimmed.copyOfRange(firstRange.start, firstChunkEnd)
+                                }
+                                resolveLanguageLocked(
+                                    samples = earSlice,
+                                    activeSettings = activeSettings,
+                                    onStageProgress = onStageProgress,
+                                    onProgress = onProgress
+                                )
+                            }
+                        } else {
+                            ResolvedLanguageOutcome(activeSettings.preferredLanguage, confidentDetection = false)
+                        }
                     activeEngine == SttEngine.COHERE_TRANSCRIBE_2_NANO ->
                         ResolvedLanguageOutcome(activeSettings.cohereLanguage, confidentDetection = true)
                     activeEngine == SttEngine.CANARY_1B_V2 ->
@@ -3330,9 +3321,10 @@ class SmartPipeline(
                     }
                 }
                 val resolvedLanguage = resolvedOutcome.language
-                if (activeEngine != SttEngine.CANARY_1B_V2 ||
-                    !activeSettings.canaryAutoLanguage ||
-                    resolvedOutcome.confidentDetection
+                if ((activeEngine != SttEngine.CANARY_1B_V2 ||
+                        !activeSettings.canaryAutoLanguage ||
+                        resolvedOutcome.confidentDetection) &&
+                    (activeEngine != SttEngine.STT_API || resolvedOutcome.confidentDetection)
                 ) {
                     onLanguageResolved?.invoke(resolvedLanguage)
                 }
@@ -3345,6 +3337,7 @@ class SmartPipeline(
                 // Stage 2..3: Process each bounded audio chunk sequentially (lazy slicing)
                 // =========================================================================
                 val segmentResults = ArrayList<ChunkTranscriptionSegment>(totalChunks)
+                var apiDetectedLanguage: String? = null
 
                 for ((chunkIdx, range) in chunkRanges.withIndex()) {
                     val sourceSamples = trimmedSamplesRef ?: break
@@ -3687,17 +3680,18 @@ class SmartPipeline(
                             )
                         )
                         DebugLogManager.logMemorySnapshot("Before ${wf.shortLabel}.transcribe (${activeVariant.shortLabel})$chunkSuffix")
-                    } else if (activeSettings.isRemoteVozActive) {
-                        setModelActiveStatusLocked(
-                            activeSettings,
-                            DesertAntModel.VOZ,
-                            "Transcribing via Remote Voz ($resolvedLanguage)$chunkSuffix..."
-                        )
-                        onStageProgress?.invoke("Remote Voz ($resolvedLanguage)$chunkSuffix")
+                    } else if (activeEngine == SttEngine.STT_API) {
+                        val apiModelName = activeSettings.sttApiModel.trim()
+                        val apiDetail = if (activeSettings.sttApiUseLocalEar && resolvedOutcome.confidentDetection) {
+                            "API · $langDetail"
+                        } else {
+                            "API"
+                        }
+                        onStageProgress?.invoke("API ($apiModelName)$chunkSuffix")
                         onProgress?.invoke(
                             ProcessingProgress(
                                 label = "Transcribing",
-                                detail = "API · $langDetail",
+                                detail = apiDetail,
                                 stage = ProcessingStageKind.TRANSCRIBING,
                                 chunkCurrent = if (totalChunks > 1) chunkNumber else null,
                                 chunkTotal = if (totalChunks > 1) totalChunks else null,
@@ -3781,6 +3775,23 @@ class SmartPipeline(
                             samples = conditionedChunk,
                             activeSettings = activeSettings
                         )
+                        SttEngine.STT_API -> {
+                            val apiHint = if (activeSettings.sttApiUseLocalEar && resolvedOutcome.confidentDetection) {
+                                resolvedLanguage
+                            } else {
+                                null
+                            }
+                            val (tx, detLang) = runSttApiLocked(
+                                samples = conditionedChunk,
+                                language = apiHint,
+                                customVocabulary = activeSettings.customVocabulary,
+                                activeSettings = activeSettings
+                            )
+                            if (apiDetectedLanguage == null && !detLang.isNullOrBlank()) {
+                                apiDetectedLanguage = detLang
+                            }
+                            tx
+                        }
                         SttEngine.NEMOTRON_3_5_LIVE,
                         SttEngine.VOZ_EAR -> runVozWithRetryLocked(
                             samples = conditionedChunk,
@@ -3805,6 +3816,7 @@ class SmartPipeline(
                         SttEngine.WHISPER_LARGE_V3,
                         SttEngine.WHISPER_MEDIUM,
                         SttEngine.WHISPER_SMALL -> false
+                        SttEngine.STT_API -> transcription.words.isNotEmpty()
                         SttEngine.PARAKEET_V3 -> parakeetV3OnnxRecognizer != null
                         SttEngine.VOZ_EAR,
                         SttEngine.PARAKEET_ULTRA,
@@ -3848,12 +3860,13 @@ class SmartPipeline(
                 // Stage 4..5: Post-Processing (`Punct` & LLM/API) + Whole-Dictation Guard
                 // =========================================================================
                 val finalTranscript = if (applyPostProcessing && stitchedTranscript.isNotBlank()) {
-                    val postProcLanguage = if (activeEngine == SttEngine.CANARY_1B_V2 &&
-                        !activeSettings.canaryTargetLanguage.isNullOrBlank()
-                    ) {
-                        activeSettings.canaryTargetLanguage
-                    } else {
-                        resolvedLanguage
+                    val postProcLanguage = when {
+                        activeEngine == SttEngine.CANARY_1B_V2 &&
+                            !activeSettings.canaryTargetLanguage.isNullOrBlank() ->
+                            activeSettings.canaryTargetLanguage
+                        activeEngine == SttEngine.STT_API && !apiDetectedLanguage.isNullOrBlank() ->
+                            apiDetectedLanguage!!
+                        else -> resolvedLanguage
                     }
                     val postProcessed = runPostProcessingStagesLocked(
                         text = stitchedTranscript,
@@ -3940,7 +3953,7 @@ class SmartPipeline(
                         phaseOverride = if (isReadyNow) PipelinePhase.READY else PipelinePhase.UNINITIALIZED,
                         messageOverride = when {
                             activeLlmError != null -> "${snap.selectedLlmModel.shortLabel} error: $activeLlmError"
-                            snap.isRemoteVozActive || hasAnyLoadedModelLocked() -> readyStatusMessageLocked(snap)
+                            snap.isSttApiActive || hasAnyLoadedModelLocked() -> readyStatusMessageLocked(snap)
                             else -> standbyStatusMessageLocked(snap)
                         }
                     )
@@ -4143,7 +4156,7 @@ class SmartPipeline(
                         updateStatusSnapshot(
                             activeSettings = snap,
                             phaseOverride = if (isReadyNow) PipelinePhase.READY else PipelinePhase.UNINITIALIZED,
-                            messageOverride = if (isReadyNow || snap.isRemoteVozActive || hasAnyLoadedModelLocked()) {
+                            messageOverride = if (isReadyNow || snap.isSttApiActive || hasAnyLoadedModelLocked()) {
                                 readyStatusMessageLocked(snap)
                             } else {
                                 standbyStatusMessageLocked(snap)
@@ -4369,7 +4382,7 @@ class SmartPipeline(
                         phaseOverride = if (isReadyNow) PipelinePhase.READY else PipelinePhase.UNINITIALIZED,
                         messageOverride = when {
                             activeLlmError != null -> "${snap.selectedLlmModel.shortLabel} error: $activeLlmError"
-                            isReadyNow || snap.isRemoteVozActive || hasAnyLoadedModelLocked() -> readyStatusMessageLocked(snap)
+                            isReadyNow || snap.isSttApiActive || hasAnyLoadedModelLocked() -> readyStatusMessageLocked(snap)
                             else -> standbyStatusMessageLocked(snap)
                         }
                     )
@@ -4921,12 +4934,14 @@ class SmartPipeline(
             SttEngine.WHISPER_MEDIUM,
             SttEngine.WHISPER_SMALL ->
                 if (isLocalVozLoadedLocked() || nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null) return false
+            SttEngine.STT_API ->
+                if (isAnySttLoadedLocked()) return false
             SttEngine.VOZ_EAR ->
                 if (nemotronRecognizer != null || parakeetUltraRecognizer != null || cohereTranscribeRecognizer != null || parakeetReduxRecognizer != null || isParakeetV3LoadedLocked() || fluidSpeechRecognizer != null || canary1bV2Recognizer != null || isWhisperLoadedLocked()) return false
         }
 
-        // Engines that do not use Ear (or use Remote Ear) do not keep local Ear resident
-        if ((!activeSettings.usesEarLanguageId || activeSettings.isEffectiveRemoteEarActive) && ear != null) return false
+        // Engines that do not use Ear do not keep local Ear resident
+        if (!activeSettings.usesEarLanguageId && ear != null) return false
 
         // Local AI checks (either CleanupTagger V3.1 or GemmaTextProcessor)
         if (!activeSettings.isLocalLlmEnabled && (gemmaProcessor != null || cleanupTaggerProcessor != null)) {
@@ -4995,22 +5010,21 @@ class SmartPipeline(
                 if (loadedWhisperAccelerator != null && loadedWhisperAccelerator != accel) return false
                 if (DesertAntModelStorage.isWhisperVariantDownloaded(appContext, wf, variant) && !isWhisperLoadedLocked()) return false
             }
+            SttEngine.STT_API -> {
+                if (!activeSettings.isSttApiConfigured || isAnySttLoadedLocked()) return false
+            }
             SttEngine.VOZ_EAR -> {
-                if (!activeSettings.remoteVozEnabled && (!isLocalVozLoadedLocked() || loadedVozVariant != activeSettings.vozVariant)) return false
-                if (activeSettings.remoteVozEnabled && (!activeSettings.isRemoteVozConfigured || isLocalVozLoadedLocked())) return false
+                if (!isLocalVozLoadedLocked() || loadedVozVariant != activeSettings.vozVariant) return false
             }
         }
 
         val mem = evaluateMemoryPressure()
         if (!mem.isCriticalPressure) {
-            if (activeSettings.usesEarLanguageId) {
-                if (!activeSettings.remoteEarEnabled &&
-                    DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR) &&
-                    ear == null
-                ) {
-                    return false
-                }
-                if (activeSettings.remoteEarEnabled && ear != null) return false
+            if (activeSettings.usesEarLanguageId &&
+                DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR) &&
+                ear == null
+            ) {
+                return false
             }
             if (!punctBlocked &&
                 DesertAntModelStorage.isModelDownloaded(appContext, activeSettings.selectedPunctModel.desertAntModel) &&
@@ -5053,57 +5067,6 @@ class SmartPipeline(
         val minEarSamples = if (activeEngine == SttEngine.CANARY_1B_V2) 4_800 else 14_400
         if (samples.size < minEarSamples) {
             return ResolvedLanguageOutcome(fallbackLanguage, confidentDetection = false)
-        }
-        if (activeSettings.isEffectiveRemoteEarActive) {
-            return try {
-                setModelActiveStatusLocked(activeSettings, DesertAntModel.EAR, "Detecting language via Remote Ear...")
-                onProgress?.invoke(
-                    ProcessingProgress(
-                        label = "Detecting language",
-                        detail = "API · Ear",
-                        stage = ProcessingStageKind.DETECTING_LANGUAGE,
-                        isRemoteAi = true
-                    )
-                )
-                onStageProgress?.invoke("Remote Ear")
-                val maxRemoteSamples = if (activeEngine == SttEngine.CANARY_1B_V2) {
-                    MAX_EAR_WINDOW_SAMPLES_CANARY
-                } else {
-                    MAX_EAR_WINDOW_SAMPLES
-                }
-                val rawEarInput = if (samples.size > maxRemoteSamples) {
-                    samples.copyOfRange(0, maxRemoteSamples)
-                } else {
-                    samples
-                }
-                val earInput = conditionAudioWhenClearDisabled(rawEarInput)
-                val outcome = OpenAiCompatibleClient.identifyLanguageRemote(
-                    samples = earInput,
-                    baseUrl = activeSettings.effectiveRemoteEarBaseUrl,
-                    apiKey = activeSettings.effectiveRemoteEarApiKey,
-                    model = activeSettings.remoteEarModel,
-                    timeoutSeconds = activeSettings.effectiveRemoteEarTimeoutSeconds
-                )
-                val detected = outcome.languageCode
-                    ?.trim()
-                    ?.lowercase(Locale.ROOT)
-                    ?.substringBefore('-')
-                    ?.substringBefore('_')
-                    ?.takeIf { it in allowedLanguages }
-                if (detected != null) {
-                    DebugLogManager.logInfo(TAG, "Remote Ear detected '$detected' in ${outcome.latencyMs}ms")
-                    ResolvedLanguageOutcome(detected, confidentDetection = true)
-                } else {
-                    if (outcome.errorSummary != null) {
-                        DebugLogManager.logWarn(TAG, "Remote Ear failed (${outcome.errorSummary}); falling back to $fallbackLanguage")
-                    }
-                    ResolvedLanguageOutcome(fallbackLanguage, confidentDetection = false)
-                }
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                DebugLogManager.logWarn(TAG, "Remote Ear failed, falling back to $fallbackLanguage", t)
-                ResolvedLanguageOutcome(fallbackLanguage, confidentDetection = false)
-            }
         }
         if (activeEngine == SttEngine.CANARY_1B_V2 &&
             !DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)
@@ -5237,6 +5200,56 @@ class SmartPipeline(
         }
     }
 
+    private suspend fun runSttApiLocked(
+        samples: FloatArray,
+        language: String?,
+        customVocabulary: List<String>,
+        activeSettings: ModelSettings
+    ): Pair<Transcription, String?> {
+        val modelName = activeSettings.sttApiModel.trim()
+        val outcome = OpenAiCompatibleClient.transcribeAudioRemote(
+            samples = samples,
+            baseUrl = activeSettings.sttApiBaseUrl,
+            apiKey = activeSettings.sttApiApiKey,
+            model = modelName,
+            language = language,
+            customVocabulary = customVocabulary,
+            timeoutSeconds = activeSettings.sttApiTimeoutSeconds
+        )
+        val tx = outcome.transcription
+        if (tx != null) {
+            if (tx.text.isBlank() && !language.isNullOrBlank() && hasUsableSpeech(samples, minSpeechFrames = 8)) {
+                DebugLogManager.logWarn(
+                    TAG,
+                    "Transcription API ($modelName) returned blank text with language='$language' on voiced audio; retrying once with auto-detect"
+                )
+                val retryOutcome = OpenAiCompatibleClient.transcribeAudioRemote(
+                    samples = samples,
+                    baseUrl = activeSettings.sttApiBaseUrl,
+                    apiKey = activeSettings.sttApiApiKey,
+                    model = modelName,
+                    language = null,
+                    customVocabulary = customVocabulary,
+                    timeoutSeconds = activeSettings.sttApiTimeoutSeconds
+                )
+                val retryTx = retryOutcome.transcription
+                if (retryTx != null && retryTx.text.isNotBlank()) {
+                    DebugLogManager.logInfo(
+                        TAG,
+                        "Transcription API ($modelName) auto-detect retry recovered ${retryTx.text.length} chars in ${retryOutcome.latencyMs}ms"
+                    )
+                    return retryTx to retryOutcome.detectedLanguage
+                }
+            }
+            DebugLogManager.logInfo(
+                TAG,
+                "Transcription API ($modelName) transcribed ${tx.text.length} chars (${tx.words.size} timed words, lang=${outcome.detectedLanguage ?: "n/a"}) in ${outcome.latencyMs}ms"
+            )
+            return tx to outcome.detectedLanguage
+        }
+        throw IllegalStateException("Transcription API failed: ${outcome.errorSummary ?: "Empty response"}")
+    }
+
     private suspend fun runVozWithRetryLocked(
         samples: FloatArray,
         language: String,
@@ -5262,49 +5275,6 @@ class SmartPipeline(
                 customVocabulary = customVocabulary,
                 activeSettings = activeSettings
             )
-        }
-        if (activeSettings.isRemoteVozActive) {
-            val outcome = OpenAiCompatibleClient.transcribeAudioRemote(
-                samples = samples,
-                baseUrl = activeSettings.remoteVozBaseUrl,
-                apiKey = activeSettings.remoteVozApiKey,
-                model = activeSettings.remoteVozModel,
-                language = language,
-                customVocabulary = customVocabulary,
-                timeoutSeconds = activeSettings.remoteVozTimeoutSeconds
-            )
-            val tx = outcome.transcription
-            if (tx != null) {
-                if (tx.text.isBlank() && language.isNotBlank() && hasUsableSpeech(samples, minSpeechFrames = 8)) {
-                    DebugLogManager.logWarn(
-                        TAG,
-                        "Remote Voz (${activeSettings.remoteVozModel}) returned blank text with language='$language' on voiced audio; retrying once with auto-detect"
-                    )
-                    val retryOutcome = OpenAiCompatibleClient.transcribeAudioRemote(
-                        samples = samples,
-                        baseUrl = activeSettings.remoteVozBaseUrl,
-                        apiKey = activeSettings.remoteVozApiKey,
-                        model = activeSettings.remoteVozModel,
-                        language = null,
-                        customVocabulary = customVocabulary,
-                        timeoutSeconds = activeSettings.remoteVozTimeoutSeconds
-                    )
-                    val retryTx = retryOutcome.transcription
-                    if (retryTx != null && retryTx.text.isNotBlank()) {
-                        DebugLogManager.logInfo(
-                            TAG,
-                            "Remote Voz (${activeSettings.remoteVozModel}) auto-detect retry recovered ${retryTx.text.length} chars in ${retryOutcome.latencyMs}ms"
-                        )
-                        return retryTx
-                    }
-                }
-                DebugLogManager.logInfo(
-                    TAG,
-                    "Remote Voz (${activeSettings.remoteVozModel}) transcribed ${tx.text.length} chars (${tx.words.size} timed words) in ${outcome.latencyMs}ms"
-                )
-                return tx
-            }
-            throw IllegalStateException("Remote Voz failed: ${outcome.errorSummary ?: "Empty response"}")
         }
 
         if (!isLocalVozLoadedLocked() || loadedVozVariant != activeSettings.vozVariant) {
@@ -5608,14 +5578,6 @@ class SmartPipeline(
     }
 
     private suspend fun ensureVozLocked(activeSettings: ModelSettings, warmUp: Boolean): Boolean {
-        if (activeSettings.isRemoteVozActive) {
-            if (isLocalVozLoadedLocked()) closeVozLocked()
-            return true
-        }
-        if (activeSettings.remoteVozEnabled) {
-            if (isLocalVozLoadedLocked()) closeVozLocked()
-            return false
-        }
         val effectiveSettings = if (DesertAntModelStorage.isVozVariantDownloaded(appContext, activeSettings.vozVariant)) {
             activeSettings
         } else {
@@ -5700,8 +5662,8 @@ class SmartPipeline(
             )
         }
 
-        // Ear (skip native load when Ear runs remotely via API or active engine does not use Ear)
-        if (!activeSettings.usesEarLanguageId || activeSettings.remoteEarEnabled) {
+        // Ear (skip native load when active engine does not use Ear)
+        if (!activeSettings.usesEarLanguageId) {
             if (ear != null) closeEarLocked()
         } else if (activeSettings.usesEarLanguageId && DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.EAR)) {
             if (ear == null && !EarLanguageSelector.shouldSkipEarForMemory(
@@ -6460,13 +6422,16 @@ class SmartPipeline(
     private fun countLoadedModelsLocked(activeSettings: ModelSettings): Int {
         var count = 0
         when (activeSettings.activeSttEngine) {
+            SttEngine.STT_API -> {
+                if (activeSettings.sttApiUseLocalEar && ear != null) count++
+            }
             SttEngine.VOZ_EAR -> {
-                if (!activeSettings.isRemoteVozActive && isLocalVozLoadedLocked()) count++
-                if (activeSettings.earEnabled && !activeSettings.isRemoteEarActive && ear != null) count++
+                if (isLocalVozLoadedLocked()) count++
+                if (activeSettings.earEnabled && ear != null) count++
             }
             SttEngine.CANARY_1B_V2 -> {
                 if (isSttReadyForEngineLocked(activeSettings)) count++
-                if (activeSettings.canaryAutoLanguage && !activeSettings.isEffectiveRemoteEarActive && ear != null) count++
+                if (activeSettings.canaryAutoLanguage && ear != null) count++
             }
             else -> {
                 if (isSttReadyForEngineLocked(activeSettings)) count++
@@ -6495,6 +6460,12 @@ class SmartPipeline(
             SttEngine.WHISPER_SMALL -> whisperOnnxRecognizer?.activeBackendSummary
                 ?: whisperLiteRtRecognizer?.activeBackendSummary
                 ?: activeSettings.activeWhisperVariant().displayLabel
+            SttEngine.STT_API ->
+                if (activeSettings.isSttApiConfigured) {
+                    "API · ${activeSettings.sttApiModel.trim()}"
+                } else {
+                    "API · Setup needed"
+                }
             SttEngine.VOZ_EAR -> when {
                 loadedVozVariant == VozVariant.LITERT_FP16 && vozLiteRt != null ->
                     vozLiteRt?.activeBackendSummary ?: "FP16 LiteRT"
@@ -6507,6 +6478,20 @@ class SmartPipeline(
 
     private fun readyStatusMessageLocked(activeSettings: ModelSettings): String {
         val activeEngine = activeSettings.activeSttEngine
+        if (activeEngine == SttEngine.STT_API) {
+            val apiModel = activeSettings.sttApiModel.trim()
+            return when {
+                !activeSettings.isSttApiConfigured -> "Transcription API setup needed"
+                activeSettings.isOpenAiApiEnabled ->
+                    "API ($apiModel) + LLM (${activeSettings.openAiModel.trim()}) ready"
+                activeSettings.isLocalLlmEnabled ->
+                    "API ($apiModel) + ${activeSettings.selectedLlmModel.title} ready"
+                activeSettings.sttApiUseLocalEar ->
+                    "API ($apiModel) + Local Ear ready"
+                else ->
+                    "API ($apiModel) ready"
+            }
+        }
         if (activeEngine != SttEngine.VOZ_EAR) {
             val engineLabel = activeEngineDisplayLabel(activeSettings)
             val backend = activeSttBackendSummaryLocked(activeSettings) ?: activeEngine.badgeText
@@ -6524,16 +6509,8 @@ class SmartPipeline(
             }
         }
         val enabledLocalCount = activeSettings.enabledModels().size
-        return when {
-            enabledLocalCount == 0 && activeSettings.isRemoteVozActive ->
-                "Remote Voz ready (${activeSettings.remoteAudioSummaryLabel})"
-            activeSettings.isRemoteVozActive ->
-                "Remote Voz + ${countLoadedModelsLocked(activeSettings)}/$enabledLocalCount local ready"
-            else -> {
-                val vozBackend = activeSttBackendSummaryLocked(activeSettings) ?: activeSettings.vozVariant.displayLabel
-                "${countLoadedModelsLocked(activeSettings)}/$enabledLocalCount models ready ($vozBackend)"
-            }
-        }
+        val vozBackend = activeSttBackendSummaryLocked(activeSettings) ?: activeSettings.vozVariant.displayLabel
+        return "${countLoadedModelsLocked(activeSettings)}/$enabledLocalCount models ready ($vozBackend)"
     }
 
     private fun computeModelStatesSnapshot(
@@ -6545,14 +6522,6 @@ class SmartPipeline(
         val activeEngine = activeSettings.activeSttEngine
         val activeSttModel = activeEngine.desertAntModel
         for (model in DesertAntModel.entries) {
-            if (activeEngine == SttEngine.VOZ_EAR && model == DesertAntModel.VOZ && activeSettings.isRemoteVozActive) {
-                result[model] = if (activeStageModel == model) ModelLoadState.ACTIVE else ModelLoadState.REMOTE
-                continue
-            }
-            if (model == DesertAntModel.EAR && activeSettings.isEffectiveRemoteEarActive) {
-                result[model] = if (activeStageModel == model) ModelLoadState.ACTIVE else ModelLoadState.REMOTE
-                continue
-            }
             if (!activeSettings.isModelEnabled(model)) {
                 result[model] = ModelLoadState.DISABLED
                 continue
@@ -6645,6 +6614,13 @@ class SmartPipeline(
 
     private fun standbyStatusMessageLocked(activeSettings: ModelSettings): String {
         val activeEngine = activeSettings.activeSttEngine
+        if (activeEngine == SttEngine.STT_API) {
+            return if (activeSettings.isSttApiConfigured) {
+                "API · ${activeSettings.sttApiModel.trim()}"
+            } else {
+                "Transcription API setup needed"
+            }
+        }
         if (activeEngine != SttEngine.VOZ_EAR) {
             val label = activeEngineDisplayLabel(activeSettings)
             val downloaded = try {
@@ -6658,14 +6634,8 @@ class SmartPipeline(
                 "0 MB in RAM · $label"
             }
         }
-        if (activeSettings.isRemoteVozActive) {
-            return "Remote · ${activeSettings.remoteAudioSummaryLabel}"
-        }
-        if (activeSettings.remoteVozEnabled && !activeSettings.isRemoteVozConfigured) {
-            return "Remote Voz setup needed"
-        }
         val vozDownloaded = try {
-            DesertAntModelStorage.isModelDownloaded(appContext, DesertAntModel.VOZ)
+            DesertAntModelStorage.isVozVariantDownloaded(appContext, activeSettings.vozVariant)
         } catch (_: Throwable) {
             false
         }
@@ -7267,6 +7237,7 @@ class SmartPipeline(
                 val wf = engine.whisperFamily!!
                 "${wf.title} (${snap.activeWhisperVariant(wf).shortLabel})"
             }
+            SttEngine.STT_API -> snap.sttApiModel.trim().ifBlank { "Transcription API" }
             SttEngine.VOZ_EAR -> "Voz"
         }
     }
@@ -7314,15 +7285,18 @@ class SmartPipeline(
                     loadedWhisperFamily == wf &&
                     loadedWhisperVariant == snap.activeWhisperVariant(wf)
             }
+            SttEngine.STT_API ->
+                snap.isSttApiActive
             SttEngine.VOZ_EAR ->
-                snap.isRemoteVozActive || (isLocalVozLoadedLocked() && loadedVozVariant == snap.vozVariant)
+                isLocalVozLoadedLocked() && loadedVozVariant == snap.vozVariant
         }
     }
 
     private fun recoverActiveSttVariantIfNeeded(snap: ModelSettings): ModelSettings {
         val engine = snap.activeSttEngine
         val dl = ModelDownloadManager.sessionState.value
-        if ((dl.isRunning || dl.isPaused) && dl.activeModel == engine.desertAntModel) {
+        val activeSttModel = engine.desertAntModel
+        if (activeSttModel != null && (dl.isRunning || dl.isPaused) && dl.activeModel == activeSttModel) {
             return snap
         }
         val recovered = DesertAntModelStorage.resolveDownloadedVariantForEngine(appContext, snap, engine)
@@ -7357,8 +7331,10 @@ class SmartPipeline(
                 val wf = engine.whisperFamily!!
                 DesertAntModelStorage.isWhisperVariantDownloaded(appContext, wf, snap.activeWhisperVariant(wf))
             }
+            SttEngine.STT_API ->
+                snap.isSttApiConfigured
             SttEngine.VOZ_EAR ->
-                if (snap.remoteVozEnabled) snap.isRemoteVozConfigured else DesertAntModelStorage.isVozVariantDownloaded(appContext, snap.vozVariant)
+                DesertAntModelStorage.isVozVariantDownloaded(appContext, snap.vozVariant)
         }
     }
 
@@ -7383,6 +7359,10 @@ class SmartPipeline(
             SttEngine.WHISPER_LARGE_V3,
             SttEngine.WHISPER_MEDIUM,
             SttEngine.WHISPER_SMALL -> ensureWhisperLocked(effectiveSettings)
+            SttEngine.STT_API -> {
+                closeAllSttExceptLocked(SttEngine.STT_API)
+                effectiveSettings.isSttApiConfigured
+            }
             SttEngine.VOZ_EAR -> ensureVozLocked(effectiveSettings, warmUp = warmUp)
         }
     }
@@ -7390,7 +7370,7 @@ class SmartPipeline(
     private suspend fun reloadSttAfterPostProcessingIfNeeded(activeSettings: ModelSettings) {
         val postMem = evaluateMemoryPressure()
         if (postMem.isCriticalPressure) return
-        if (activeSettings.activeSttEngine == SttEngine.VOZ_EAR && activeSettings.isRemoteVozActive) return
+        if (activeSettings.activeSttEngine == SttEngine.STT_API) return
         if (isSttReadyForEngineLocked(activeSettings)) return
 
         val activeLlm = if (cleanupTaggerProcessor != null) LlmModelChoice.CLEANUP_TAGGER_V3_1 else (loadedLlmChoice ?: activeSettings.selectedLlmModel)

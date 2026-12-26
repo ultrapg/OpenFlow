@@ -1338,14 +1338,9 @@ fun defaultWhisperLanguage(): String {
     return if (sys in WHISPER_SUPPORTED_LANGUAGES) sys else "en"
 }
 
-enum class VozEarMode(val label: String) {
-    LOCAL("Local"),
-    REMOTE("Remote API"),
-    HYBRID("Hybrid")
-}
-
 enum class SttEngineCategory(val label: String) {
     RECOMMENDED("Recommended"),
+    API("API"),
     WHISPER("Whisper · 99 langs"),
     OTHER("Other Engines")
 }
@@ -1356,9 +1351,18 @@ enum class SttEngine(
     val shortSummary: String,
     val badgeText: String,
     val category: SttEngineCategory,
-    val desertAntModel: DesertAntModel,
+    val desertAntModel: DesertAntModel?,
     val hasNativePunctuation: Boolean
 ) {
+    STT_API(
+        id = "stt_api",
+        title = "Transcription API",
+        shortSummary = "Any OpenAI-compatible STT endpoint",
+        badgeText = "API",
+        category = SttEngineCategory.API,
+        desertAntModel = null,
+        hasNativePunctuation = true
+    ),
     VOZ_EAR(
         id = "voz_ear",
         title = "Voz + Ear",
@@ -1469,7 +1473,7 @@ enum class SttEngine(
     );
 
     val whisperFamily: WhisperModelFamily?
-        get() = WhisperModelFamily.fromDesertAntModel(desertAntModel)
+        get() = desertAntModel?.let { WhisperModelFamily.fromDesertAntModel(it) }
 
     companion object {
         fun fromId(id: String?): SttEngine? {
@@ -2083,17 +2087,11 @@ data class ModelSettings(
     val openAiThinkingEffort: LlmThinkingEffort = LlmThinkingEffort.DEFAULT,
     val openAiCustomReasoningEffort: String = "",
     val openAiChunkingEnabled: Boolean = false,
-    val remoteVozEnabled: Boolean = false,
-    val remoteVozBaseUrl: String = "",
-    val remoteVozApiKey: String = "",
-    val remoteVozModel: String = com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_REMOTE_VOZ_MODEL,
-    val remoteVozTimeoutSeconds: Int = com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_AUDIO_TIMEOUT_SECONDS,
-    val remoteEarEnabled: Boolean = false,
-    val remoteEarUseSameEndpoint: Boolean = true,
-    val remoteEarBaseUrl: String = "",
-    val remoteEarApiKey: String = "",
-    val remoteEarModel: String = com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_REMOTE_EAR_MODEL,
-    val remoteEarTimeoutSeconds: Int = com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_AUDIO_TIMEOUT_SECONDS,
+    val sttApiBaseUrl: String = "",
+    val sttApiApiKey: String = "",
+    val sttApiModel: String = com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_STT_API_MODEL,
+    val sttApiTimeoutSeconds: Int = com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_AUDIO_TIMEOUT_SECONDS,
+    val sttApiUseLocalEar: Boolean = false,
     val preferredLanguage: String = defaultPreferredLanguage(),
     val customVocabulary: List<String> = emptyList(),
     val hardwareAccelerator: HardwareAccelerator = HardwareAccelerator.AUTO,
@@ -2143,6 +2141,7 @@ data class ModelSettings(
         cohereTranscribeModeEnabled = engine == SttEngine.COHERE_TRANSCRIBE_2_NANO,
         parakeetReduxModeEnabled = engine == SttEngine.PARAKEET_REDUX,
         sttEngineOverride = when (engine) {
+            SttEngine.STT_API,
             SttEngine.PARAKEET_V3,
             SttEngine.FLUID_SPEECH_PRO,
             SttEngine.CANARY_1B_V2,
@@ -2174,85 +2173,24 @@ data class ModelSettings(
         }
     }
     /**
-     * `Voz` is the core STT engine (on-device unless [isRemoteVozActive] is true) and cannot be disabled.
+     * `Voz` is always local when [SttEngine.VOZ_EAR] is active.
      */
     val vozEnabled: Boolean = true
 
-    /** `true` when [remoteVozBaseUrl] and [remoteVozModel] form a valid remote STT configuration. */
-    val isRemoteVozConfigured: Boolean
-        get() = com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.isValidHttpUrl(remoteVozBaseUrl) &&
-            remoteVozModel.isNotBlank()
+    /** `true` when [sttApiBaseUrl] and [sttApiModel] form a valid Transcription API configuration. */
+    val isSttApiConfigured: Boolean
+        get() = com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.isValidHttpUrl(sttApiBaseUrl) &&
+            sttApiModel.isNotBlank()
 
-    /** `true` when speech-to-text (`Voz`) runs on a configured remote OpenAI-compatible transcription endpoint. */
-    val isRemoteVozActive: Boolean
-        get() = remoteVozEnabled && isRemoteVozConfigured
+    /** `true` when [SttEngine.STT_API] is selected and configured with a valid URL and model ID. */
+    val isSttApiActive: Boolean
+        get() = activeSttEngine == SttEngine.STT_API && isSttApiConfigured
 
-    /** Effective base URL used for Remote `Ear` (reuses [remoteVozBaseUrl] when [remoteEarUseSameEndpoint] is true). */
-    val effectiveRemoteEarBaseUrl: String
-        get() = if (remoteEarUseSameEndpoint && remoteVozEnabled) remoteVozBaseUrl else remoteEarBaseUrl
-
-    /** Effective API key used for Remote `Ear` (reuses [remoteVozApiKey] when [remoteEarUseSameEndpoint] is true). */
-    val effectiveRemoteEarApiKey: String
-        get() = if (remoteEarUseSameEndpoint && remoteVozEnabled) remoteVozApiKey else remoteEarApiKey
-
-    /** Effective request timeout in seconds for Remote `Ear`. */
-    val effectiveRemoteEarTimeoutSeconds: Int
-        get() = if (remoteEarUseSameEndpoint && remoteVozEnabled) remoteVozTimeoutSeconds else remoteEarTimeoutSeconds
-
-    /** `true` when Remote `Ear` has a valid effective endpoint URL and non-blank model ID. */
-    val isRemoteEarConfigured: Boolean
-        get() = com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.isValidHttpUrl(effectiveRemoteEarBaseUrl) &&
-            remoteEarModel.isNotBlank()
-
-    /** `true` when language ID (`Ear`) is enabled and configured to call a remote transcription endpoint. */
-    val isRemoteEarActive: Boolean
-        get() = earEnabled && remoteEarEnabled && isRemoteEarConfigured
-
-    /** `true` when spoken language identification (`Ear`) is used by the active STT engine (`Voz + Ear` or `Canary 1B v2` with Auto language). */
+    /** `true` when spoken language identification (`Ear`) is used by the active STT engine (`Voz + Ear`, `Canary 1B v2` with Auto language, or `Transcription API` with Local Ear enabled). */
     val usesEarLanguageId: Boolean
         get() = (activeSttEngine == SttEngine.VOZ_EAR && earEnabled) ||
-            (activeSttEngine == SttEngine.CANARY_1B_V2 && canaryAutoLanguage)
-
-    /** `true` when spoken language identification (`Ear`) is active for the current STT engine and routed via Remote Ear API. */
-    val isEffectiveRemoteEarActive: Boolean
-        get() = usesEarLanguageId && remoteEarEnabled && isRemoteEarConfigured
-
-    /** Concise status badge text for the collapsible Remote Voz & Ear section in Audio Models settings. */
-    val remoteAudioSummaryLabel: String
-        get() = when {
-            isRemoteVozActive && isRemoteEarActive ->
-                if (remoteEarUseSameEndpoint && remoteVozEnabled) "Voz + Ear · Shared API" else "Voz + Ear · 2 Endpoints"
-            isRemoteVozActive -> "Voz · API"
-            isRemoteEarActive -> "Ear · API"
-            remoteVozEnabled || (earEnabled && remoteEarEnabled) -> "Setup needed"
-            else -> "Local"
-        }
-
-    val vozEarMode: VozEarMode
-        get() = when {
-            !remoteVozEnabled && (!earEnabled || !remoteEarEnabled) -> VozEarMode.LOCAL
-            remoteVozEnabled && (!earEnabled || remoteEarEnabled) -> VozEarMode.REMOTE
-            else -> VozEarMode.HYBRID
-        }
-
-    fun withLocalVozAndEar(): ModelSettings = withSttEngine(SttEngine.VOZ_EAR).copy(
-        remoteVozEnabled = false,
-        remoteEarEnabled = false
-    )
-
-    fun withRemoteVozAndEar(): ModelSettings = withSttEngine(SttEngine.VOZ_EAR).copy(
-        remoteVozEnabled = true,
-        remoteEarEnabled = earEnabled
-    )
-
-    fun withVozRemote(remote: Boolean): ModelSettings = copy(
-        remoteVozEnabled = remote
-    )
-
-    fun withEarRemote(remote: Boolean): ModelSettings = copy(
-        earEnabled = if (remote) true else earEnabled,
-        remoteEarEnabled = remote
-    )
+            (activeSttEngine == SttEngine.CANARY_1B_V2 && canaryAutoLanguage) ||
+            (activeSttEngine == SttEngine.STT_API && sttApiUseLocalEar)
 
     /** `true` when AI post-processing is enabled in local LiteRT-LM mode (`Gemma 4 E2B`). */
     val isLocalLlmEnabled: Boolean
@@ -2276,9 +2214,9 @@ data class ModelSettings(
     val effectiveOpenAiReasoningEffortValue: String?
         get() = LlmThinkingEffort.resolveApiValue(openAiThinkingEffort, openAiCustomReasoningEffort)
 
-    /** `true` when at least one remote/cloud OpenAI-compatible API stage (`Voz`, `Ear`, or LLM) is active. */
+    /** `true` when at least one remote/cloud OpenAI-compatible API stage (Transcription API or LLM) is active. */
     val hasAnyRemoteApiActive: Boolean
-        get() = isRemoteVozActive || isRemoteEarActive || isOpenAiApiEnabled
+        get() = isSttApiActive || isOpenAiApiEnabled
 
     /** `true` when local `Punct` is enabled and not bypassed by an active AI post-processor or natively punctuated engine. */
     val isPunctEffectivelyActive: Boolean
@@ -2311,6 +2249,7 @@ data class ModelSettings(
      * (`0 MB` extra for cloud APIs).
      */
     fun estimatedSttEngineSizeMb(engine: SttEngine): Int = when (engine) {
+        SttEngine.STT_API -> if (sttApiUseLocalEar) DesertAntModel.EAR.sizeMb else 0
         SttEngine.NEMOTRON_3_5_LIVE -> DesertAntModel.NEMOTRON_3_5_INT8.sizeMb
         SttEngine.PARAKEET_ULTRA -> parakeetUltraVariant.estimatedSizeMb
         SttEngine.COHERE_TRANSCRIBE_2_NANO -> cohereTranscribeVariant.estimatedSizeMb
@@ -2331,6 +2270,9 @@ data class ModelSettings(
 
     val activeDiskFootprintMb: Int
         get() = when (activeSttEngine) {
+            SttEngine.STT_API ->
+                (if (sttApiUseLocalEar) DesertAntModel.EAR.sizeMb else 0) +
+                    (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
             SttEngine.NEMOTRON_3_5_LIVE ->
                 DesertAntModel.NEMOTRON_3_5_INT8.sizeMb +
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
@@ -2353,7 +2295,7 @@ data class ModelSettings(
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
             SttEngine.CANARY_1B_V2 ->
                 DesertAntModel.CANARY_1B_V2.sizeMb +
-                    (if (canaryAutoLanguage && !isEffectiveRemoteEarActive) DesertAntModel.EAR.sizeMb else 0) +
+                    (if (canaryAutoLanguage) DesertAntModel.EAR.sizeMb else 0) +
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
@@ -2364,8 +2306,8 @@ data class ModelSettings(
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
             }
             SttEngine.VOZ_EAR ->
-                (if (isRemoteVozActive) 0 else vozVariant.sizeMb) +
-                    (if (earEnabled && !isRemoteEarActive) DesertAntModel.EAR.sizeMb else 0) +
+                vozVariant.sizeMb +
+                    (if (earEnabled) DesertAntModel.EAR.sizeMb else 0) +
                     (if (punctEnabled) selectedPunctModel.desertAntModel.sizeMb else 0) +
                     (if (isLocalLlmEnabled) selectedLlmModel.desertAntModel.sizeMb else 0)
         }
@@ -2375,6 +2317,9 @@ data class ModelSettings(
      */
     val estimatedPeakRamMb: Int
         get() = when (activeSttEngine) {
+            SttEngine.STT_API ->
+                (if (sttApiUseLocalEar) 50 else 0) +
+                    (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
             SttEngine.NEMOTRON_3_5_LIVE ->
                 850 + (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
             SttEngine.PARAKEET_ULTRA ->
@@ -2404,7 +2349,7 @@ data class ModelSettings(
                     (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
             SttEngine.CANARY_1B_V2 ->
                 DesertAntModel.CANARY_1B_V2.sizeMb + 250 +
-                    (if (canaryAutoLanguage && !isEffectiveRemoteEarActive) 50 else 0) +
+                    (if (canaryAutoLanguage) 50 else 0) +
                     (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
             SttEngine.WHISPER_LARGE_V3_TURBO,
             SttEngine.WHISPER_LARGE_V3,
@@ -2415,8 +2360,8 @@ data class ModelSettings(
                     (if (isLocalLlmEnabled) selectedLlmModel.estimatedIncrementalRamMb else 0)
             }
             SttEngine.VOZ_EAR ->
-                (if (isRemoteVozActive) 0 else 1400) +
-                    (if (earEnabled && !isRemoteEarActive) 50 else 0) +
+                1400 +
+                    (if (earEnabled) 50 else 0) +
                     when {
                         isLocalLlmEnabled -> selectedLlmModel.estimatedIncrementalRamMb
                         isOpenAiApiEnabled -> 0
@@ -2426,6 +2371,9 @@ data class ModelSettings(
         }
 
     fun isModelEnabled(model: DesertAntModel): Boolean = when (activeSttEngine) {
+        SttEngine.STT_API ->
+            (model == DesertAntModel.EAR && sttApiUseLocalEar) ||
+                (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
         SttEngine.NEMOTRON_3_5_LIVE ->
             model == DesertAntModel.NEMOTRON_3_5_INT8 ||
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
@@ -2448,7 +2396,7 @@ data class ModelSettings(
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
         SttEngine.CANARY_1B_V2 ->
             model == DesertAntModel.CANARY_1B_V2 ||
-                (model == DesertAntModel.EAR && canaryAutoLanguage && !isEffectiveRemoteEarActive) ||
+                (model == DesertAntModel.EAR && canaryAutoLanguage) ||
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
         SttEngine.WHISPER_LARGE_V3_TURBO,
         SttEngine.WHISPER_LARGE_V3,
@@ -2457,8 +2405,8 @@ data class ModelSettings(
             model == activeSttEngine.desertAntModel ||
                 (isLocalLlmEnabled && model == selectedLlmModel.desertAntModel)
         SttEngine.VOZ_EAR -> when (model) {
-            DesertAntModel.VOZ -> !isRemoteVozActive
-            DesertAntModel.EAR -> earEnabled && !isRemoteEarActive
+            DesertAntModel.VOZ -> true
+            DesertAntModel.EAR -> earEnabled
             DesertAntModel.PUNCT,
             DesertAntModel.MINILM_V2 -> punctEnabled && model == selectedPunctModel.desertAntModel
             DesertAntModel.CLEANUP_TAGGER_V3_1,
@@ -2480,12 +2428,10 @@ data class ModelSettings(
     }
 
     /**
-     * `true` when [model] is currently required locally (`Voz` when `VOZ_EAR` is active and Remote Voz API is off).
+     * `true` when [model] is currently required locally (`Voz` when `VOZ_EAR` is active).
      */
     fun isModelLocallyRequired(model: DesertAntModel): Boolean =
-        model == DesertAntModel.VOZ &&
-            activeSttEngine == SttEngine.VOZ_EAR &&
-            !isRemoteVozActive
+        model == DesertAntModel.VOZ && activeSttEngine == SttEngine.VOZ_EAR
 
     /**
      * `true` when any cached files for [model] can safely be deleted without breaking the active
@@ -2501,7 +2447,7 @@ data class ModelSettings(
         !nemotronLiveModeEnabled || nemotronChunkSize != chunkSize
 
     fun canDeleteVozVariant(variant: VozVariant): Boolean =
-        activeSttEngine != SttEngine.VOZ_EAR || isRemoteVozActive || vozVariant != variant
+        activeSttEngine != SttEngine.VOZ_EAR || vozVariant != variant
 
     fun canDeleteParakeetVariant(
         variant: ParakeetUltraVariant,
@@ -2550,6 +2496,10 @@ data class ModelSettings(
         get() = autoUnloadSummary(modelAutoUnloadMinutes)
 
     fun enabledModels(): List<DesertAntModel> = when (activeSttEngine) {
+        SttEngine.STT_API -> buildList {
+            if (sttApiUseLocalEar) add(DesertAntModel.EAR)
+            if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
+        }
         SttEngine.NEMOTRON_3_5_LIVE -> buildList {
             add(DesertAntModel.NEMOTRON_3_5_INT8)
             if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
@@ -2570,7 +2520,7 @@ data class ModelSettings(
         }
         SttEngine.CANARY_1B_V2 -> buildList {
             add(DesertAntModel.CANARY_1B_V2)
-            if (canaryAutoLanguage && !isEffectiveRemoteEarActive) add(DesertAntModel.EAR)
+            if (canaryAutoLanguage) add(DesertAntModel.EAR)
             if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
         }
         SttEngine.PARAKEET_V3,
@@ -2579,12 +2529,12 @@ data class ModelSettings(
         SttEngine.WHISPER_LARGE_V3,
         SttEngine.WHISPER_MEDIUM,
         SttEngine.WHISPER_SMALL -> buildList {
-            add(activeSttEngine.desertAntModel)
+            activeSttEngine.desertAntModel?.let { add(it) }
             if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
         }
         SttEngine.VOZ_EAR -> buildList {
-            if (!isRemoteVozActive) add(DesertAntModel.VOZ)
-            if (earEnabled && !isRemoteEarActive) add(DesertAntModel.EAR)
+            add(DesertAntModel.VOZ)
+            if (earEnabled) add(DesertAntModel.EAR)
             if (punctEnabled) add(selectedPunctModel.desertAntModel)
             if (isLocalLlmEnabled) add(selectedLlmModel.desertAntModel)
         }
@@ -2595,6 +2545,12 @@ data class ModelSettings(
      * before remote API URLs and keys are filled in.
      */
     fun plannedLocalModels(): List<DesertAntModel> = when (activeSttEngine) {
+        SttEngine.STT_API -> buildList {
+            if (sttApiUseLocalEar) add(DesertAntModel.EAR)
+            if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                add(selectedLlmModel.desertAntModel)
+            }
+        }
         SttEngine.NEMOTRON_3_5_LIVE -> buildList {
             add(DesertAntModel.NEMOTRON_3_5_INT8)
             if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
@@ -2623,7 +2579,7 @@ data class ModelSettings(
         }
         SttEngine.CANARY_1B_V2 -> buildList {
             add(DesertAntModel.CANARY_1B_V2)
-            if (canaryAutoLanguage && !remoteEarEnabled) add(DesertAntModel.EAR)
+            if (canaryAutoLanguage) add(DesertAntModel.EAR)
             if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 add(selectedLlmModel.desertAntModel)
             }
@@ -2634,14 +2590,14 @@ data class ModelSettings(
         SttEngine.WHISPER_LARGE_V3,
         SttEngine.WHISPER_MEDIUM,
         SttEngine.WHISPER_SMALL -> buildList {
-            add(activeSttEngine.desertAntModel)
+            activeSttEngine.desertAntModel?.let { add(it) }
             if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 add(selectedLlmModel.desertAntModel)
             }
         }
         SttEngine.VOZ_EAR -> buildList {
-            if (!remoteVozEnabled) add(DesertAntModel.VOZ)
-            if (earEnabled && !remoteEarEnabled) add(DesertAntModel.EAR)
+            add(DesertAntModel.VOZ)
+            if (earEnabled) add(DesertAntModel.EAR)
             if (punctEnabled) add(selectedPunctModel.desertAntModel)
             if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 add(selectedLlmModel.desertAntModel)
@@ -2653,6 +2609,13 @@ data class ModelSettings(
      * Estimated peak local RAM (MB) matching [plannedLocalModels] before API credentials are entered.
      */
     fun plannedPeakRamMb(): Int = when (activeSttEngine) {
+        SttEngine.STT_API ->
+            (if (sttApiUseLocalEar) 50 else 0) +
+                if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
+                    selectedLlmModel.estimatedIncrementalRamMb
+                } else {
+                    0
+                }
         SttEngine.NEMOTRON_3_5_LIVE ->
             850 + if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                 selectedLlmModel.estimatedIncrementalRamMb
@@ -2698,7 +2661,7 @@ data class ModelSettings(
                 }
         SttEngine.CANARY_1B_V2 ->
             DesertAntModel.CANARY_1B_V2.sizeMb + 250 +
-                (if (canaryAutoLanguage && !remoteEarEnabled) 50 else 0) +
+                (if (canaryAutoLanguage) 50 else 0) +
                 if (gemmaEnabled && llmProvider == LlmProviderMode.LOCAL) {
                     selectedLlmModel.estimatedIncrementalRamMb
                 } else {
@@ -2717,8 +2680,8 @@ data class ModelSettings(
                 }
         }
         SttEngine.VOZ_EAR ->
-            (if (!remoteVozEnabled) 1400 else 0) +
-                (if (earEnabled && !remoteEarEnabled) 50 else 0) +
+            1400 +
+                (if (earEnabled) 50 else 0) +
                 when {
                     gemmaEnabled && llmProvider == LlmProviderMode.LOCAL ->
                         selectedLlmModel.estimatedIncrementalRamMb
@@ -2755,17 +2718,18 @@ data class ModelSettings(
         const val KEY_OPENAI_THINKING_EFFORT = "openai_thinking_effort"
         const val KEY_OPENAI_CUSTOM_REASONING_EFFORT = "openai_custom_reasoning_effort"
         const val KEY_OPENAI_CHUNKING_ENABLED = "openai_chunking_enabled"
-        const val KEY_REMOTE_VOZ_ENABLED = "remote_voz_enabled"
-        const val KEY_REMOTE_VOZ_BASE_URL = "remote_voz_base_url"
-        const val KEY_REMOTE_VOZ_API_KEY = "remote_voz_api_key"
-        const val KEY_REMOTE_VOZ_MODEL = "remote_voz_model"
-        const val KEY_REMOTE_VOZ_TIMEOUT_SECONDS = "remote_voz_timeout_seconds"
-        const val KEY_REMOTE_EAR_ENABLED = "remote_ear_enabled"
-        const val KEY_REMOTE_EAR_USE_SAME_ENDPOINT = "remote_ear_use_same_endpoint"
-        const val KEY_REMOTE_EAR_BASE_URL = "remote_ear_base_url"
-        const val KEY_REMOTE_EAR_API_KEY = "remote_ear_api_key"
-        const val KEY_REMOTE_EAR_MODEL = "remote_ear_model"
-        const val KEY_REMOTE_EAR_TIMEOUT_SECONDS = "remote_ear_timeout_seconds"
+        const val KEY_STT_API_BASE_URL = "stt_api_base_url"
+        const val KEY_STT_API_API_KEY = "stt_api_api_key"
+        const val KEY_STT_API_MODEL = "stt_api_model"
+        const val KEY_STT_API_TIMEOUT_SECONDS = "stt_api_timeout_seconds"
+        const val KEY_STT_API_USE_LOCAL_EAR = "stt_api_use_local_ear"
+        // Legacy keys retained strictly for one-time upgrade migration & cleanup
+        private const val KEY_REMOTE_VOZ_ENABLED = "remote_voz_enabled"
+        private const val KEY_REMOTE_VOZ_BASE_URL = "remote_voz_base_url"
+        private const val KEY_REMOTE_VOZ_API_KEY = "remote_voz_api_key"
+        private const val KEY_REMOTE_VOZ_MODEL = "remote_voz_model"
+        private const val KEY_REMOTE_VOZ_TIMEOUT_SECONDS = "remote_voz_timeout_seconds"
+        private const val KEY_REMOTE_EAR_ENABLED = "remote_ear_enabled"
         const val KEY_PREFERRED_LANGUAGE = "preferred_language"
         const val KEY_CUSTOM_VOCABULARY = "custom_vocabulary"
         const val KEY_HARDWARE_ACCELERATOR = "hardware_accelerator"
@@ -2908,29 +2872,41 @@ data class ModelSettings(
                 prefs.getString(KEY_LOCAL_THINKING_EFFORT, LlmThinkingEffort.MEDIUM.id)
             )
             val localLlmChunkingEnabled = prefs.getBoolean(KEY_LOCAL_LLM_CHUNKING_ENABLED, true)
-            val remoteVozEnabled = prefs.getBoolean(KEY_REMOTE_VOZ_ENABLED, false)
-            val remoteVozBaseUrl = (prefs.getString(KEY_REMOTE_VOZ_BASE_URL, "") ?: "").trim()
-            val remoteVozApiKey = prefs.getString(KEY_REMOTE_VOZ_API_KEY, "") ?: ""
-            val remoteVozModel = (prefs.getString(
-                KEY_REMOTE_VOZ_MODEL,
-                com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_REMOTE_VOZ_MODEL
-            ) ?: com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_REMOTE_VOZ_MODEL).trim()
-            val remoteVozTimeoutSeconds = prefs.getInt(
-                KEY_REMOTE_VOZ_TIMEOUT_SECONDS,
-                com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_AUDIO_TIMEOUT_SECONDS
-            ).coerceIn(5, 120)
-            val remoteEarEnabled = prefs.getBoolean(KEY_REMOTE_EAR_ENABLED, false)
-            val remoteEarUseSameEndpoint = prefs.getBoolean(KEY_REMOTE_EAR_USE_SAME_ENDPOINT, true)
-            val remoteEarBaseUrl = (prefs.getString(KEY_REMOTE_EAR_BASE_URL, "") ?: "").trim()
-            val remoteEarApiKey = prefs.getString(KEY_REMOTE_EAR_API_KEY, "") ?: ""
-            val remoteEarModel = (prefs.getString(
-                KEY_REMOTE_EAR_MODEL,
-                com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_REMOTE_EAR_MODEL
-            ) ?: com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_REMOTE_EAR_MODEL).trim()
-            val remoteEarTimeoutSeconds = prefs.getInt(
-                KEY_REMOTE_EAR_TIMEOUT_SECONDS,
-                com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_AUDIO_TIMEOUT_SECONDS
-            ).coerceIn(5, 120)
+            val legacyRemoteVozEnabled = prefs.getBoolean(KEY_REMOTE_VOZ_ENABLED, false)
+            val hasLegacyRemoteFlags = prefs.contains(KEY_REMOTE_VOZ_ENABLED) || prefs.contains(KEY_REMOTE_EAR_ENABLED)
+            val sttApiBaseUrl = (
+                if (prefs.contains(KEY_STT_API_BASE_URL)) {
+                    prefs.getString(KEY_STT_API_BASE_URL, "")
+                } else {
+                    prefs.getString(KEY_REMOTE_VOZ_BASE_URL, "")
+                } ?: ""
+                ).trim()
+            val sttApiApiKey = if (prefs.contains(KEY_STT_API_API_KEY)) {
+                prefs.getString(KEY_STT_API_API_KEY, "") ?: ""
+            } else {
+                prefs.getString(KEY_REMOTE_VOZ_API_KEY, "") ?: ""
+            }
+            val sttApiModel = (
+                when {
+                    prefs.contains(KEY_STT_API_MODEL) -> prefs.getString(KEY_STT_API_MODEL, "")
+                    legacyRemoteVozEnabled -> prefs.getString(KEY_REMOTE_VOZ_MODEL, "")
+                    else -> ""
+                } ?: ""
+                ).trim()
+            val sttApiTimeoutSeconds = (
+                if (prefs.contains(KEY_STT_API_TIMEOUT_SECONDS)) {
+                    prefs.getInt(
+                        KEY_STT_API_TIMEOUT_SECONDS,
+                        com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_AUDIO_TIMEOUT_SECONDS
+                    )
+                } else {
+                    prefs.getInt(
+                        KEY_REMOTE_VOZ_TIMEOUT_SECONDS,
+                        com.voicebubble.openflow.core.speech.OpenAiCompatibleClient.DEFAULT_AUDIO_TIMEOUT_SECONDS
+                    )
+                }
+                ).coerceIn(5, 120)
+            val sttApiUseLocalEar = prefs.getBoolean(KEY_STT_API_USE_LOCAL_EAR, false)
             val rawGemmaEnabled = prefs.getBoolean(KEY_GEMMA_ENABLED, false)
             val legacyLocalBackend = prefs.getString("local_llm_backend", null)
             val migratedFromSystemNano = legacyLocalBackend.equals("gemini_nano", ignoreCase = true)
@@ -3019,19 +2995,44 @@ data class ModelSettings(
             val parakeetReduxEnabled = !nemotronEnabled && !parakeetEnabled && !cohereEnabled &&
                 prefs.getBoolean(KEY_PARAKEET_REDUX_MODE_ENABLED, false)
             val storedEngine = SttEngine.fromId(prefs.getString(KEY_ACTIVE_STT_ENGINE, null))
+            val migratedLegacyRemoteToApi = !nemotronEnabled &&
+                !parakeetEnabled &&
+                !cohereEnabled &&
+                !parakeetReduxEnabled &&
+                legacyRemoteVozEnabled &&
+                (storedEngine == null || storedEngine == SttEngine.VOZ_EAR)
             val sttEngineOverride = if (!nemotronEnabled && !parakeetEnabled && !cohereEnabled && !parakeetReduxEnabled) {
-                when (storedEngine) {
-                    SttEngine.PARAKEET_V3,
-                    SttEngine.FLUID_SPEECH_PRO,
-                    SttEngine.CANARY_1B_V2,
-                    SttEngine.WHISPER_LARGE_V3_TURBO,
-                    SttEngine.WHISPER_LARGE_V3,
-                    SttEngine.WHISPER_MEDIUM,
-                    SttEngine.WHISPER_SMALL -> storedEngine
-                    else -> null
+                when {
+                    migratedLegacyRemoteToApi -> SttEngine.STT_API
+                    else -> when (storedEngine) {
+                        SttEngine.STT_API,
+                        SttEngine.PARAKEET_V3,
+                        SttEngine.FLUID_SPEECH_PRO,
+                        SttEngine.CANARY_1B_V2,
+                        SttEngine.WHISPER_LARGE_V3_TURBO,
+                        SttEngine.WHISPER_LARGE_V3,
+                        SttEngine.WHISPER_MEDIUM,
+                        SttEngine.WHISPER_SMALL -> storedEngine
+                        else -> null
+                    }
                 }
             } else {
                 null
+            }
+            if (hasLegacyRemoteFlags) {
+                val cleanupEditor = prefs.edit()
+                    .remove(KEY_REMOTE_VOZ_ENABLED)
+                    .remove(KEY_REMOTE_EAR_ENABLED)
+                if (migratedLegacyRemoteToApi) {
+                    cleanupEditor
+                        .putString(KEY_ACTIVE_STT_ENGINE, SttEngine.STT_API.id)
+                        .putString(KEY_STT_API_BASE_URL, sttApiBaseUrl)
+                        .putString(KEY_STT_API_API_KEY, sttApiApiKey.trim())
+                        .putString(KEY_STT_API_MODEL, sttApiModel)
+                        .putInt(KEY_STT_API_TIMEOUT_SECONDS, sttApiTimeoutSeconds)
+                        .putBoolean(KEY_STT_API_USE_LOCAL_EAR, sttApiUseLocalEar)
+                }
+                cleanupEditor.apply()
             }
             val rawCohereLang = prefs.getString(KEY_COHERE_LANGUAGE, defaultCohereLanguage()) ?: defaultCohereLanguage()
             val sanitizedCohereLang = if (rawCohereLang in COHERE_SUPPORTED_LANGUAGES) rawCohereLang else defaultCohereLanguage()
@@ -3102,17 +3103,11 @@ data class ModelSettings(
                 openAiThinkingEffort = openAiThinkingEffort,
                 openAiCustomReasoningEffort = openAiCustomReasoningEffort,
                 openAiChunkingEnabled = openAiChunkingEnabled,
-                remoteVozEnabled = remoteVozEnabled,
-                remoteVozBaseUrl = remoteVozBaseUrl,
-                remoteVozApiKey = remoteVozApiKey,
-                remoteVozModel = remoteVozModel,
-                remoteVozTimeoutSeconds = remoteVozTimeoutSeconds,
-                remoteEarEnabled = remoteEarEnabled,
-                remoteEarUseSameEndpoint = remoteEarUseSameEndpoint,
-                remoteEarBaseUrl = remoteEarBaseUrl,
-                remoteEarApiKey = remoteEarApiKey,
-                remoteEarModel = remoteEarModel,
-                remoteEarTimeoutSeconds = remoteEarTimeoutSeconds,
+                sttApiBaseUrl = sttApiBaseUrl,
+                sttApiApiKey = sttApiApiKey,
+                sttApiModel = sttApiModel,
+                sttApiTimeoutSeconds = sttApiTimeoutSeconds,
+                sttApiUseLocalEar = sttApiUseLocalEar,
                 preferredLanguage = sanitizedLang,
                 customVocabulary = vocabList,
                 hardwareAccelerator = accel,
@@ -3234,17 +3229,13 @@ data class ModelSettings(
                 .putString(KEY_OPENAI_THINKING_EFFORT, settings.openAiThinkingEffort.id)
                 .putString(KEY_OPENAI_CUSTOM_REASONING_EFFORT, settings.openAiCustomReasoningEffort.trim())
                 .putBoolean(KEY_OPENAI_CHUNKING_ENABLED, settings.openAiChunkingEnabled)
-                .putBoolean(KEY_REMOTE_VOZ_ENABLED, settings.remoteVozEnabled)
-                .putString(KEY_REMOTE_VOZ_BASE_URL, settings.remoteVozBaseUrl.trim())
-                .putString(KEY_REMOTE_VOZ_API_KEY, settings.remoteVozApiKey.trim())
-                .putString(KEY_REMOTE_VOZ_MODEL, settings.remoteVozModel.trim())
-                .putInt(KEY_REMOTE_VOZ_TIMEOUT_SECONDS, settings.remoteVozTimeoutSeconds.coerceIn(5, 120))
-                .putBoolean(KEY_REMOTE_EAR_ENABLED, settings.remoteEarEnabled)
-                .putBoolean(KEY_REMOTE_EAR_USE_SAME_ENDPOINT, settings.remoteEarUseSameEndpoint)
-                .putString(KEY_REMOTE_EAR_BASE_URL, settings.remoteEarBaseUrl.trim())
-                .putString(KEY_REMOTE_EAR_API_KEY, settings.remoteEarApiKey.trim())
-                .putString(KEY_REMOTE_EAR_MODEL, settings.remoteEarModel.trim())
-                .putInt(KEY_REMOTE_EAR_TIMEOUT_SECONDS, settings.remoteEarTimeoutSeconds.coerceIn(5, 120))
+                .putString(KEY_STT_API_BASE_URL, settings.sttApiBaseUrl.trim())
+                .putString(KEY_STT_API_API_KEY, settings.sttApiApiKey.trim())
+                .putString(KEY_STT_API_MODEL, settings.sttApiModel.trim())
+                .putInt(KEY_STT_API_TIMEOUT_SECONDS, settings.sttApiTimeoutSeconds.coerceIn(5, 120))
+                .putBoolean(KEY_STT_API_USE_LOCAL_EAR, settings.sttApiUseLocalEar)
+                .remove(KEY_REMOTE_VOZ_ENABLED)
+                .remove(KEY_REMOTE_EAR_ENABLED)
                 .putString(KEY_PREFERRED_LANGUAGE, validLang)
                 .putString(KEY_CUSTOM_VOCABULARY, jsonArray.toString())
                 .putString(KEY_HARDWARE_ACCELERATOR, HardwareAccelerator.AUTO.id)
@@ -4428,11 +4419,11 @@ object DesertAntModelStorage {
                 if (next != current) settings.withWhisperVariant(wf, next) else settings
             }
             SttEngine.VOZ_EAR -> {
-                if (settings.isRemoteVozActive) return settings
                 if (isVozVariantDownloaded(context, settings.vozVariant)) return settings
                 val next = selectFallbackVariant(settings.vozVariant, downloadedVozVariants(context))
                 if (next != settings.vozVariant) settings.copy(vozVariant = next) else settings
             }
+            SttEngine.STT_API,
             SttEngine.PARAKEET_REDUX,
             SttEngine.CANARY_1B_V2 -> settings
         }

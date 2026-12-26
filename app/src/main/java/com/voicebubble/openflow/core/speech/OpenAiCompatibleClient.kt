@@ -24,6 +24,7 @@ import com.voicebubble.openflow.settings.GemmaPromptPreset
 import com.voicebubble.openflow.settings.LlmModelChoice
 import com.voicebubble.openflow.settings.LlmProviderMode
 import com.voicebubble.openflow.settings.LlmThinkingEffort
+import com.voicebubble.openflow.settings.WHISPER_SUPPORTED_LANGUAGES
 import com.voicebubble.openflow.settings.supportedLanguages
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -92,22 +93,12 @@ data class RemoteAudioTranscriptionOutcome(
 )
 
 /**
- * Result of a remote OpenAI-compatible spoken language identification (`Ear`) request.
- */
-data class RemoteLanguageIdOutcome(
-    val languageCode: String?,
-    val latencyMs: Long,
-    val errorSummary: String? = null
-)
-
-/**
  * Zero-dependency OpenAI-compatible HTTP client built on Android/JDK `HttpURLConnection` + `org.json`.
  *
  * Supports both:
  * - Chat Completions (`/chat/completions`) for LLM transcript post-processing with configurable reasoning effort,
  *   full thinking-token sanitization, and optional single-pass or chunked processing.
- * - Audio Transcriptions (`/audio/transcriptions`) for remote `Voz` (STT) and remote `Ear` (language ID)
- *   hosted on the same server or separate endpoints.
+ * - Audio Transcriptions (`/audio/transcriptions`) for any OpenAI-compatible STT API endpoint.
  */
 object OpenAiCompatibleClient {
     private const val TAG = "OpenAiCompatibleClient"
@@ -116,8 +107,7 @@ object OpenAiCompatibleClient {
     const val DEFAULT_MODEL = "gpt-4o-mini"
     const val DEFAULT_TIMEOUT_SECONDS = 20
 
-    const val DEFAULT_REMOTE_VOZ_MODEL = "voz"
-    const val DEFAULT_REMOTE_EAR_MODEL = "ear"
+    const val DEFAULT_STT_API_MODEL = ""
     const val DEFAULT_AUDIO_TIMEOUT_SECONDS = 30
     const val AUDIO_SAMPLE_RATE_HZ = 16_000
 
@@ -161,31 +151,31 @@ object OpenAiCompatibleClient {
 
     val AUDIO_PRESETS: List<OpenAiEndpointPreset> = listOf(
         OpenAiEndpointPreset(
-            id = "lan_voz",
-            label = "LAN / Self-Hosted",
-            baseUrl = "http://192.168.1.50:8000/v1",
-            defaultModel = DEFAULT_REMOTE_VOZ_MODEL,
-            requiresApiKey = false
-        ),
-        OpenAiEndpointPreset(
-            id = "openai_whisper",
+            id = "openai_stt",
             label = "OpenAI",
             baseUrl = "https://api.openai.com/v1",
-            defaultModel = "whisper-1",
+            defaultModel = "gpt-4o-mini-transcribe",
             requiresApiKey = true
         ),
         OpenAiEndpointPreset(
-            id = "groq_whisper",
+            id = "groq_stt",
             label = "Groq",
             baseUrl = "https://api.groq.com/openai/v1",
             defaultModel = "whisper-large-v3-turbo",
             requiresApiKey = true
         ),
         OpenAiEndpointPreset(
-            id = "speaches_local",
-            label = "Local / Speaches",
+            id = "mistral_stt",
+            label = "Mistral",
+            baseUrl = "https://api.mistral.ai/v1",
+            defaultModel = "voxtral-mini-latest",
+            requiresApiKey = true
+        ),
+        OpenAiEndpointPreset(
+            id = "local_stt",
+            label = "Local / LAN",
             baseUrl = "http://127.0.0.1:8000/v1",
-            defaultModel = "Systran/faster-whisper-small",
+            defaultModel = "whisper-1",
             requiresApiKey = false
         )
     )
@@ -258,6 +248,8 @@ object OpenAiCompatibleClient {
         return when {
             lower.endsWith("/audio/transcriptions") -> cleaned.dropLast("/audio/transcriptions".length)
             lower.endsWith("/transcriptions") -> cleaned.dropLast("/transcriptions".length)
+            lower.endsWith("/inference") -> cleaned.dropLast("/inference".length)
+            lower.endsWith("/stt") -> cleaned.dropLast("/stt".length)
             lower.endsWith("/chat/completions") -> cleaned.dropLast("/chat/completions".length)
             lower.endsWith("/completions") -> cleaned.dropLast("/completions".length)
             else -> cleaned
@@ -288,15 +280,20 @@ object OpenAiCompatibleClient {
     }
 
     /**
-     * Normalizes a user-entered Base URL into the full `/audio/transcriptions` URL for remote `Voz` / `Ear`.
-     * Supports full endpoint URLs (`.../v1/audio/transcriptions`), versioned API roots (`.../v1`),
-     * and bare host/port (`http://192.168.1.50:8000` -> `http://192.168.1.50:8000/v1/audio/transcriptions`).
+     * Normalizes a user-entered Base URL into the full transcription endpoint URL.
+     * Preserves explicit `/audio/transcriptions`, `/transcriptions`, `/inference`, or `/stt` endpoints
+     * verbatim; appends `/v1/audio/transcriptions` to bare hosts and `/audio/transcriptions` to
+     * versioned API roots.
      */
     fun resolveAudioTranscriptionsUrl(rawBaseUrl: String): String {
         val cleaned = rawBaseUrl.trim().trimEnd('/')
         if (cleaned.isEmpty()) return ""
         val lower = cleaned.lowercase(Locale.ROOT)
-        if (lower.endsWith("/audio/transcriptions") || lower.endsWith("/transcriptions")) {
+        if (lower.endsWith("/audio/transcriptions") ||
+            lower.endsWith("/transcriptions") ||
+            lower.endsWith("/inference") ||
+            lower.endsWith("/stt")
+        ) {
             return cleaned
         }
         val base = stripEndpointSuffix(cleaned)
@@ -427,10 +424,13 @@ object OpenAiCompatibleClient {
 
     /**
      * Extracts available model IDs from OpenAI `/v1/models` (`data[].id`) or Ollama `/api/tags` (`models[].name`).
+     * When [prioritizeAudioModels] is true, likely STT/transcription model IDs are sorted to the front
+     * while preserving all other non-embedding/non-TTS/non-image models so custom server model IDs remain selectable.
      */
     fun parseModelIdsFromResponse(
         responseBody: String,
-        includeAudioModels: Boolean = false
+        includeAudioModels: Boolean = false,
+        prioritizeAudioModels: Boolean = false
     ): List<String> {
         if (responseBody.isBlank()) return emptyList()
         return runCatching {
@@ -468,9 +468,38 @@ object OpenAiCompatibleClient {
                     }
                 }
             }
-            ids.toList().sorted()
+            if (prioritizeAudioModels) {
+                val (stt, other) = ids.partition { isLikelySttModel(it) }
+                stt.sorted() + other.sorted()
+            } else {
+                ids.toList().sorted()
+            }
         }.getOrDefault(emptyList())
     }
+
+    internal fun isLikelySttModel(modelId: String): Boolean {
+        val lower = modelId.lowercase(Locale.ROOT)
+        return STT_MODEL_TOKENS.any { token -> lower.contains(token) }
+    }
+
+    private val STT_MODEL_TOKENS: List<String> = listOf(
+        "whisper",
+        "transcribe",
+        "voxtral",
+        "parakeet",
+        "canary",
+        "stt",
+        "asr",
+        "speech",
+        "audio",
+        "scribe",
+        "conformer",
+        "sensevoice",
+        "moonshine",
+        "voz",
+        "nova-2",
+        "nova-3"
+    )
 
     private fun isLikelyNonTargetModel(modelId: String, includeAudioModels: Boolean): Boolean {
         val lower = modelId.lowercase(Locale.ROOT)
@@ -492,7 +521,8 @@ object OpenAiCompatibleClient {
         baseUrl: String,
         apiKey: String,
         timeoutSeconds: Int = DEFAULT_TIMEOUT_SECONDS,
-        includeAudioModels: Boolean = false
+        includeAudioModels: Boolean = false,
+        prioritizeAudioModels: Boolean = false
     ): Result<List<String>> = withContext(Dispatchers.IO) {
         if (!isValidHttpUrl(baseUrl)) {
             return@withContext Result.failure(IllegalArgumentException("Enter a valid http:// or https:// base URL."))
@@ -509,7 +539,11 @@ object OpenAiCompatibleClient {
                 readTimeoutMs = timeoutMs
             )
             if (response.statusCode in 200..299) {
-                val models = parseModelIdsFromResponse(response.body, includeAudioModels = includeAudioModels)
+                val models = parseModelIdsFromResponse(
+                    responseBody = response.body,
+                    includeAudioModels = includeAudioModels,
+                    prioritizeAudioModels = prioritizeAudioModels
+                )
                 if (models.isEmpty()) {
                     Result.failure(IOException("Endpoint responded (HTTP ${response.statusCode}), but no models were listed."))
                 } else {
@@ -855,21 +889,20 @@ object OpenAiCompatibleClient {
     }
 
     /**
-     * Runs a live smoke test against a remote OpenAI-compatible `/audio/transcriptions` endpoint
-     * (either `Voz` STT or `Ear` language identification) using a brief silent calibration clip.
+     * Runs a live smoke test against a remote OpenAI-compatible transcription endpoint
+     * using a brief silent calibration clip.
      */
     suspend fun testAudioConnection(
         baseUrl: String,
         apiKey: String,
         model: String,
-        isEarMode: Boolean,
         timeoutSeconds: Int = DEFAULT_AUDIO_TIMEOUT_SECONDS
     ): OpenAiConnectionTestResult = withContext(Dispatchers.IO) {
         if (!isValidHttpUrl(baseUrl)) {
             return@withContext OpenAiConnectionTestResult(
                 success = false,
                 latencyMs = 0L,
-                message = "Invalid Base URL. Use http:// or https:// (e.g. http://192.168.1.50:8000/v1)."
+                message = "Invalid Base URL. Use http:// or https:// (e.g. https://api.openai.com/v1)."
             )
         }
         val cleanModel = model.trim()
@@ -897,25 +930,19 @@ object OpenAiCompatibleClient {
             )
             val elapsedMs = max(1L, (System.nanoTime() - startNs) / 1_000_000L)
             if (response.statusCode in 200..299) {
-                val roleLabel = if (isEarMode) "Remote Ear" else "Remote Voz"
-                val preview = if (isEarMode) {
-                    val lang = parseAudioLanguageDetectionResponse(response.body)
-                    if (lang != null) "lang=\"$lang\"" else "calibration clip accepted"
-                } else {
-                    val (tx, lang) = parseTranscriptionResponse(response.body, calibrationSamples.size)
-                    val clean = tx.text.trim()
-                    when {
-                        clean.isNotEmpty() -> "\"${clean.take(48)}\""
-                        lang != null -> "OK (lang=$lang)"
-                        else -> "calibration clip accepted"
-                    }
+                val (tx, lang) = parseTranscriptionResponse(response.body, calibrationSamples.size)
+                val clean = tx.text.trim()
+                val preview = when {
+                    clean.isNotEmpty() -> "\"${clean.take(48)}\""
+                    lang != null -> "OK (lang=$lang)"
+                    else -> "calibration clip accepted"
                 }
                 OpenAiConnectionTestResult(
                     success = true,
                     latencyMs = elapsedMs,
                     httpStatus = response.statusCode,
                     previewOutput = preview,
-                    message = "$roleLabel connected in ${elapsedMs} ms · $preview"
+                    message = "STT API connected in ${elapsedMs} ms · $preview"
                 )
             } else {
                 OpenAiConnectionTestResult(
@@ -936,7 +963,7 @@ object OpenAiCompatibleClient {
     }
 
     /**
-     * Transcribes 16 kHz mono audio on a remote OpenAI-compatible `/audio/transcriptions` endpoint (`Voz`).
+     * Transcribes 16 kHz mono audio on any OpenAI-compatible transcription endpoint.
      */
     suspend fun transcribeAudioRemote(
         samples: FloatArray,
@@ -960,7 +987,7 @@ object OpenAiCompatibleClient {
                 transcription = null,
                 detectedLanguage = null,
                 latencyMs = 0L,
-                errorSummary = "Remote Voz URL or model is blank"
+                errorSummary = "Transcription API URL or model is blank"
             )
         }
         val urlString = resolveAudioTranscriptionsUrl(baseUrl)
@@ -1008,61 +1035,23 @@ object OpenAiCompatibleClient {
         }
     }
 
-    /**
-     * Identifies spoken language on a remote OpenAI-compatible `/audio/transcriptions` endpoint (`Ear`).
-     */
-    suspend fun identifyLanguageRemote(
-        samples: FloatArray,
-        baseUrl: String,
-        apiKey: String,
-        model: String,
-        timeoutSeconds: Int = DEFAULT_AUDIO_TIMEOUT_SECONDS
-    ): RemoteLanguageIdOutcome = withContext(Dispatchers.IO) {
-        val cleanModel = model.trim()
-        if (samples.isEmpty() || !isValidHttpUrl(baseUrl) || cleanModel.isEmpty()) {
-            return@withContext RemoteLanguageIdOutcome(null, 0L, "Remote Ear endpoint not configured")
-        }
-        val urlString = resolveAudioTranscriptionsUrl(baseUrl)
-        val timeoutMs = timeoutSeconds.coerceIn(5, 120) * 1_000
-        val wavBytes = encodePcm16Wav(samples)
-        val startNs = System.nanoTime()
-        try {
-            val response = postAudioMultipartWithFallback(
-                urlString = urlString,
-                apiKey = apiKey,
-                model = cleanModel,
-                wavBytes = wavBytes,
-                language = null,
-                promptHint = null,
-                timeoutMs = timeoutMs
-            )
-            val elapsedMs = max(1L, (System.nanoTime() - startNs) / 1_000_000L)
-            if (response.statusCode !in 200..299) {
-                val msg = formatHttpErrorMessage(response.statusCode, response.body, urlString)
-                return@withContext RemoteLanguageIdOutcome(null, elapsedMs, msg)
-            }
-            val detected = parseAudioLanguageDetectionResponse(response.body)
-            RemoteLanguageIdOutcome(
-                languageCode = detected,
-                latencyMs = elapsedMs,
-                errorSummary = if (detected == null) "Unrecognized language output from remote Ear" else null
-            )
-        } catch (t: Throwable) {
-            val elapsedMs = max(1L, (System.nanoTime() - startNs) / 1_000_000L)
-            RemoteLanguageIdOutcome(null, elapsedMs, formatExceptionMessage(t, urlString))
-        }
+    private val ALL_KNOWN_LANGUAGE_CODES: Set<String> by lazy {
+        (WHISPER_SUPPORTED_LANGUAGES + Voz.supportedLanguages + LANGUAGE_ALIAS_MAP.values).toSet()
     }
 
     /**
      * Normalizes ISO-639-1, ISO-639-2/3, BCP-47 tags (`en-US`), or full language names (`German`)
-     * to a supported 2-letter `Voz.supportedLanguages` code.
+     * to a 2-letter ISO language code. When [allowedLanguages] is non-null, results are restricted to it.
      */
-    internal fun normalizeLanguageCode(raw: String?): String? {
+    internal fun normalizeLanguageCode(
+        raw: String?,
+        allowedLanguages: Set<String>? = null
+    ): String? {
         val cleaned = raw?.trim()?.trim('"', '\'', '.', ',', ':', ';')?.lowercase(Locale.ROOT)
         if (cleaned.isNullOrEmpty() || cleaned == "auto" || cleaned == "unknown" || cleaned == "und") {
             return null
         }
-        val supported = Voz.supportedLanguages
+        val supported = allowedLanguages ?: ALL_KNOWN_LANGUAGE_CODES
         if (cleaned in supported) return cleaned
         LANGUAGE_ALIAS_MAP[cleaned]?.takeIf { it in supported }?.let { return it }
         val primarySubtag = cleaned.substringBefore('-').substringBefore('_')
@@ -1129,57 +1118,6 @@ object OpenAiCompatibleClient {
             }
         }
         return wordsList
-    }
-
-    /**
-     * Extracts a normalized language code from a remote `Ear` endpoint response, supporting
-     * OpenAI `verbose_json` (`language` / `detected_language` / `probabilities`), JSON-inside-`text`,
-     * or bare language text (`"de"`, `"German"`).
-     */
-    internal fun parseAudioLanguageDetectionResponse(responseBody: String): String? {
-        val trimmed = responseBody.trim()
-        if (trimmed.isEmpty()) return null
-        if (!trimmed.startsWith("{")) {
-            return normalizeLanguageCode(trimmed)
-        }
-        return runCatching {
-            val root = JSONObject(trimmed)
-            val direct = listOf("language", "detected_language", "lang", "locale", "code")
-                .firstNotNullOfOrNull { key ->
-                    root.optString(key, "").takeIf { it.isNotBlank() }?.let(::normalizeLanguageCode)
-                }
-            if (direct != null) return@runCatching direct
-
-            root.optJSONObject("result")
-                ?.optString("language", "")
-                ?.takeIf { it.isNotBlank() }
-                ?.let(::normalizeLanguageCode)
-                ?.let { return@runCatching it }
-
-            val probs = root.optJSONObject("probabilities") ?: root.optJSONObject("languages")
-            if (probs != null) {
-                var bestCode: String? = null
-                var bestScore = Double.NEGATIVE_INFINITY
-                val keys = probs.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    val score = probs.optDouble(key, Double.NaN)
-                    val normalized = normalizeLanguageCode(key)
-                    if (normalized != null && score.isFinite() && score > bestScore) {
-                        bestScore = score
-                        bestCode = normalized
-                    }
-                }
-                if (bestCode != null) return@runCatching bestCode
-            }
-
-            val innerText = root.optString("text", "").trim()
-            if (innerText.startsWith("{")) {
-                parseAudioLanguageDetectionResponse(innerText)
-            } else {
-                normalizeLanguageCode(innerText)
-            }
-        }.getOrNull()
     }
 
     private fun computeRemoteMaxOutputTokens(
@@ -1292,47 +1230,43 @@ object OpenAiCompatibleClient {
         promptHint: String?,
         timeoutMs: Int
     ): HttpResult {
-        fun buildFields(verbose: Boolean): List<Pair<String, String>> = buildList {
+        fun buildFields(responseFormat: String?, includeTimestamps: Boolean, includePrompt: Boolean): List<Pair<String, String>> = buildList {
             add("model" to model)
             if (!language.isNullOrBlank()) add("language" to language)
-            if (!promptHint.isNullOrBlank()) add("prompt" to promptHint)
-            if (verbose) {
-                add("response_format" to "verbose_json")
-                add("timestamp_granularities[]" to "word")
-            } else {
-                add("response_format" to "json")
+            if (includePrompt && !promptHint.isNullOrBlank()) add("prompt" to promptHint)
+            if (responseFormat != null) {
+                add("response_format" to responseFormat)
+                if (includeTimestamps) {
+                    add("timestamp_granularities[]" to "word")
+                }
             }
         }
 
-        val boundary1 = "----OpenFlowBoundary${UUID.randomUUID().toString().replace("-", "")}"
-        val body1 = buildMultipartBody(
-            boundary = boundary1,
-            fields = buildFields(verbose = true),
-            fileBytes = wavBytes
-        )
-        var response = executeBinaryHttpPost(
-            urlString = urlString,
-            apiKey = apiKey,
-            contentType = "multipart/form-data; boundary=$boundary1",
-            bodyBytes = body1,
-            connectTimeoutMs = minOf(timeoutMs, 10_000),
-            readTimeoutMs = timeoutMs
-        )
-        if ((response.statusCode == 400 || response.statusCode == 422) && shouldRetryAudioAsSimpleJson(response.body)) {
-            val boundary2 = "----OpenFlowBoundary${UUID.randomUUID().toString().replace("-", "")}"
-            val body2 = buildMultipartBody(
-                boundary = boundary2,
-                fields = buildFields(verbose = false),
+        suspend fun sendFields(fields: List<Pair<String, String>>): HttpResult {
+            val boundary = "----OpenFlowBoundary${UUID.randomUUID().toString().replace("-", "")}"
+            val body = buildMultipartBody(
+                boundary = boundary,
+                fields = fields,
                 fileBytes = wavBytes
             )
-            response = executeBinaryHttpPost(
+            return executeBinaryHttpPost(
                 urlString = urlString,
                 apiKey = apiKey,
-                contentType = "multipart/form-data; boundary=$boundary2",
-                bodyBytes = body2,
+                contentType = "multipart/form-data; boundary=$boundary",
+                bodyBytes = body,
                 connectTimeoutMs = minOf(timeoutMs, 10_000),
                 readTimeoutMs = timeoutMs
             )
+        }
+
+        var response = sendFields(buildFields(responseFormat = "verbose_json", includeTimestamps = true, includePrompt = true))
+        if ((response.statusCode == 400 || response.statusCode == 422) && shouldRetryAudioAsSimpleJson(response.body)) {
+            response = sendFields(buildFields(responseFormat = "json", includeTimestamps = false, includePrompt = true))
+            if ((response.statusCode == 400 || response.statusCode == 422) &&
+                (shouldRetryAudioAsSimpleJson(response.body) || response.body.contains("prompt", ignoreCase = true))
+            ) {
+                response = sendFields(buildFields(responseFormat = null, includeTimestamps = false, includePrompt = false))
+            }
         }
         return response
     }

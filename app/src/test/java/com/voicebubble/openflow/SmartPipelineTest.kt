@@ -3724,13 +3724,12 @@ class SmartPipelineTest {
     }
 
     @Test
-    fun `ModelSettings resolves Remote Voz, Remote Ear shared vs two endpoints, RAM, chunking, and thinking defaults`() {
+    fun `ModelSettings resolves universal Transcription API, local Ear option, RAM, chunking, and thinking defaults`() {
         val defaults = ModelSettings()
-        assertFalse(defaults.remoteVozEnabled)
-        assertFalse(defaults.isRemoteVozActive)
-        assertFalse(defaults.remoteEarEnabled)
-        assertFalse(defaults.isRemoteEarActive)
-        assertEquals("Local", defaults.remoteAudioSummaryLabel)
+        assertFalse(defaults.isSttApiActive)
+        assertFalse(defaults.isSttApiConfigured)
+        assertFalse(defaults.sttApiUseLocalEar)
+        assertEquals("", defaults.sttApiModel)
         assertFalse(defaults.openAiChunkingEnabled)
         assertTrue(defaults.localLlmChunkingEnabled)
         assertEquals(com.voicebubble.openflow.settings.LlmThinkingEffort.DEFAULT, defaults.openAiThinkingEffort)
@@ -3763,77 +3762,58 @@ class SmartPipelineTest {
         )
         assertTrue(com.voicebubble.openflow.settings.LlmThinkingEffort.isDisabledApiValue("disabled"))
 
-        // Same endpoint shared between Remote Voz & Remote Ear
-        val sharedRemote = defaults.copy(
-            earEnabled = true,
-            remoteVozEnabled = true,
-            remoteVozBaseUrl = "http://192.168.1.50:8000/v1",
-            remoteVozApiKey = "shared-key",
-            remoteVozModel = "voz",
-            remoteVozTimeoutSeconds = 45,
-            remoteEarEnabled = true,
-            remoteEarUseSameEndpoint = true,
-            remoteEarModel = "ear"
+        // Universal Transcription API defaults to API-only auto language (no local Ear, 0 MB disk/RAM)
+        val sttApiDefault = defaults.withSttEngine(com.voicebubble.openflow.settings.SttEngine.STT_API).copy(
+            sttApiBaseUrl = "https://api.openai.com/v1",
+            sttApiApiKey = "sk-test",
+            sttApiModel = "gpt-4o-mini-transcribe",
+            sttApiTimeoutSeconds = 45
         )
-        assertTrue(sharedRemote.isRemoteVozActive)
-        assertTrue(sharedRemote.isRemoteEarActive)
-        assertEquals("http://192.168.1.50:8000/v1", sharedRemote.effectiveRemoteEarBaseUrl)
-        assertEquals("shared-key", sharedRemote.effectiveRemoteEarApiKey)
-        assertEquals(45, sharedRemote.effectiveRemoteEarTimeoutSeconds)
-        assertEquals("Voz + Ear · Shared API", sharedRemote.remoteAudioSummaryLabel)
-        assertEquals(0, sharedRemote.activeDiskFootprintMb)
-        assertEquals(0, sharedRemote.estimatedPeakRamMb)
-        assertFalse(sharedRemote.isModelEnabled(com.voicebubble.openflow.settings.DesertAntModel.VOZ))
-        assertFalse(sharedRemote.isModelEnabled(com.voicebubble.openflow.settings.DesertAntModel.EAR))
-        assertTrue(sharedRemote.enabledModels().isEmpty())
+        assertFalse(sttApiDefault.sttApiUseLocalEar)
+        assertFalse(sttApiDefault.usesEarLanguageId)
+        assertTrue(sttApiDefault.isSttApiConfigured)
+        assertTrue(sttApiDefault.isSttApiActive)
+        assertTrue(sttApiDefault.hasAnyRemoteApiActive)
+        assertEquals(0, sttApiDefault.activeDiskFootprintMb)
+        assertEquals(0, sttApiDefault.estimatedPeakRamMb)
+        assertEquals(0, sttApiDefault.plannedPeakRamMb())
+        assertTrue(sttApiDefault.enabledModels().isEmpty())
+        assertTrue(sttApiDefault.plannedLocalModels().isEmpty())
+        assertFalse(sttApiDefault.isModelEnabled(com.voicebubble.openflow.settings.DesertAntModel.VOZ))
+        assertFalse(sttApiDefault.isModelEnabled(com.voicebubble.openflow.settings.DesertAntModel.EAR))
 
-        // Two separate endpoints for Remote Voz and Remote Ear
-        val dualEndpoints = sharedRemote.copy(
-            remoteEarUseSameEndpoint = false,
-            remoteEarBaseUrl = "https://ear.example.com/v1",
-            remoteEarApiKey = "ear-key",
-            remoteEarTimeoutSeconds = 15
-        )
-        assertEquals("https://ear.example.com/v1", dualEndpoints.effectiveRemoteEarBaseUrl)
-        assertEquals("ear-key", dualEndpoints.effectiveRemoteEarApiKey)
-        assertEquals(15, dualEndpoints.effectiveRemoteEarTimeoutSeconds)
-        assertEquals("Voz + Ear · 2 Endpoints", dualEndpoints.remoteAudioSummaryLabel)
+        // Optional local Ear language detection under Transcription API
+        val sttApiWithEar = sttApiDefault.copy(sttApiUseLocalEar = true)
+        assertTrue(sttApiWithEar.usesEarLanguageId)
+        assertEquals(com.voicebubble.openflow.settings.DesertAntModel.EAR.sizeMb, sttApiWithEar.activeDiskFootprintMb)
+        assertEquals(50, sttApiWithEar.estimatedPeakRamMb)
+        assertEquals(50, sttApiWithEar.plannedPeakRamMb())
+        assertEquals(listOf(com.voicebubble.openflow.settings.DesertAntModel.EAR), sttApiWithEar.enabledModels())
+        assertEquals(listOf(com.voicebubble.openflow.settings.DesertAntModel.EAR), sttApiWithEar.plannedLocalModels())
+        assertFalse(sttApiWithEar.isModelEnabled(com.voicebubble.openflow.settings.DesertAntModel.VOZ))
+        assertTrue(sttApiWithEar.isModelEnabled(com.voicebubble.openflow.settings.DesertAntModel.EAR))
+        assertTrue(sttApiWithEar.canDeleteModel(com.voicebubble.openflow.settings.DesertAntModel.VOZ))
+        assertFalse(sttApiWithEar.canDeleteModel(com.voicebubble.openflow.settings.DesertAntModel.EAR))
 
-        // Hybrid: Remote Ear + Local Voz
-        val remoteEarOnly = defaults.copy(
-            earEnabled = true,
-            remoteVozEnabled = false,
-            remoteEarEnabled = true,
-            remoteEarUseSameEndpoint = true,
-            remoteEarBaseUrl = "http://192.168.1.51:8000/v1",
-            remoteEarModel = "ear"
-        )
-        assertFalse(remoteEarOnly.isRemoteVozActive)
-        assertTrue(remoteEarOnly.isRemoteEarActive)
-        assertEquals("Ear · API", remoteEarOnly.remoteAudioSummaryLabel)
-        assertEquals(1400, remoteEarOnly.estimatedPeakRamMb)
-        assertTrue(remoteEarOnly.isModelEnabled(com.voicebubble.openflow.settings.DesertAntModel.VOZ))
-        assertFalse(remoteEarOnly.isModelEnabled(com.voicebubble.openflow.settings.DesertAntModel.EAR))
+        // Invalid URL or blank model leaves Transcription API unconfigured
+        val badUrlApi = sttApiDefault.copy(sttApiBaseUrl = "not-a-url")
+        assertFalse(badUrlApi.isSttApiConfigured)
+        assertFalse(badUrlApi.isSttApiActive)
+        assertFalse(badUrlApi.hasAnyRemoteApiActive)
+        val blankModelApi = sttApiDefault.copy(sttApiModel = "   ")
+        assertFalse(blankModelApi.isSttApiConfigured)
+        assertFalse(blankModelApi.isSttApiActive)
 
-        // Invalid URL shows Setup needed when enabled
-        val setupNeeded = defaults.copy(remoteVozEnabled = true, remoteVozBaseUrl = "not-a-url")
-        assertFalse(setupNeeded.isRemoteVozActive)
-        assertEquals("Setup needed", setupNeeded.remoteAudioSummaryLabel)
-
-        // Startup / onboarding planned local models skip downloads whenever API mode is chosen
-        val startupApiOnly = defaults.copy(
-            remoteVozEnabled = true,
-            earEnabled = true,
-            remoteEarEnabled = true,
-            punctEnabled = false,
-            gemmaEnabled = true,
-            llmProvider = com.voicebubble.openflow.settings.LlmProviderMode.OPENAI_API
-        )
-        assertTrue(startupApiOnly.plannedLocalModels().isEmpty())
-        assertEquals(0, startupApiOnly.plannedPeakRamMb())
+        // Switching back to local Voz + Ear preserves API credentials and re-enables local Voz/Ear
+        val switchedToLocal = sttApiWithEar.withSttEngine(com.voicebubble.openflow.settings.SttEngine.VOZ_EAR)
+        assertEquals(com.voicebubble.openflow.settings.SttEngine.VOZ_EAR, switchedToLocal.activeSttEngine)
+        assertEquals("https://api.openai.com/v1", switchedToLocal.sttApiBaseUrl)
+        assertEquals("sk-test", switchedToLocal.sttApiApiKey)
+        assertEquals("gpt-4o-mini-transcribe", switchedToLocal.sttApiModel)
+        assertTrue(switchedToLocal.isModelLocallyRequired(com.voicebubble.openflow.settings.DesertAntModel.VOZ))
+        assertFalse(switchedToLocal.canDeleteModel(com.voicebubble.openflow.settings.DesertAntModel.VOZ))
 
         val startupHybridLocalVozCloudLlm = defaults.copy(
-            remoteVozEnabled = false,
             earEnabled = false,
             punctEnabled = false,
             gemmaEnabled = true,
@@ -3844,53 +3824,10 @@ class SmartPipelineTest {
             startupHybridLocalVozCloudLlm.plannedLocalModels()
         )
         assertEquals(1400, startupHybridLocalVozCloudLlm.plannedPeakRamMb())
-
-        // VozEarMode + switching helpers between Local, Remote, and Hybrid while preserving credentials
-        assertEquals(com.voicebubble.openflow.settings.VozEarMode.LOCAL, defaults.vozEarMode)
-        assertEquals(
-            com.voicebubble.openflow.settings.VozEarMode.LOCAL,
-            defaults.copy(earEnabled = false, remoteEarEnabled = true).vozEarMode
-        )
-        assertEquals(com.voicebubble.openflow.settings.VozEarMode.REMOTE, sharedRemote.vozEarMode)
-        assertEquals(
-            com.voicebubble.openflow.settings.VozEarMode.REMOTE,
-            sharedRemote.copy(earEnabled = false, remoteEarEnabled = false).vozEarMode
-        )
-        assertEquals(com.voicebubble.openflow.settings.VozEarMode.HYBRID, remoteEarOnly.vozEarMode)
-        assertEquals(
-            com.voicebubble.openflow.settings.VozEarMode.HYBRID,
-            sharedRemote.copy(remoteEarEnabled = false).vozEarMode
-        )
-
-        val switchedToLocal = sharedRemote
-            .withSttEngine(com.voicebubble.openflow.settings.SttEngine.PARAKEET_ULTRA)
-            .withLocalVozAndEar()
-        assertEquals(com.voicebubble.openflow.settings.SttEngine.VOZ_EAR, switchedToLocal.activeSttEngine)
-        assertEquals(com.voicebubble.openflow.settings.VozEarMode.LOCAL, switchedToLocal.vozEarMode)
-        assertFalse(switchedToLocal.remoteVozEnabled)
-        assertFalse(switchedToLocal.remoteEarEnabled)
-        assertTrue(switchedToLocal.earEnabled)
-        assertEquals("http://192.168.1.50:8000/v1", switchedToLocal.remoteVozBaseUrl)
-        assertEquals("shared-key", switchedToLocal.remoteVozApiKey)
-        assertEquals("voz", switchedToLocal.remoteVozModel)
-
-        val switchedToRemote = switchedToLocal.withRemoteVozAndEar()
-        assertEquals(com.voicebubble.openflow.settings.SttEngine.VOZ_EAR, switchedToRemote.activeSttEngine)
-        assertEquals(com.voicebubble.openflow.settings.VozEarMode.REMOTE, switchedToRemote.vozEarMode)
-        assertTrue(switchedToRemote.remoteVozEnabled)
-        assertTrue(switchedToRemote.remoteEarEnabled)
-
-        val perModelToggle = defaults.withVozRemote(true).withEarRemote(true)
-        assertTrue(perModelToggle.remoteVozEnabled)
-        assertTrue(perModelToggle.earEnabled)
-        assertTrue(perModelToggle.remoteEarEnabled)
-        val backToLocal = perModelToggle.withVozRemote(false).withEarRemote(false)
-        assertEquals(com.voicebubble.openflow.settings.VozEarMode.LOCAL, backToLocal.vozEarMode)
-        assertTrue(backToLocal.earEnabled)
     }
 
     @Test
-    fun `ModelSettings allows deleting Voz and bypassed Punct when Cloud APIs are connected, and directory cleanup deletes model and LiteRT cache trees`() {
+    fun `ModelSettings allows deleting Voz and bypassed Punct when Transcription API and Cloud LLM are active, and directory cleanup deletes model and LiteRT cache trees`() {
         val defaults = ModelSettings()
         assertTrue(defaults.isModelLocallyRequired(com.voicebubble.openflow.settings.DesertAntModel.VOZ))
         assertFalse(defaults.canDeleteModel(com.voicebubble.openflow.settings.DesertAntModel.VOZ))
@@ -3898,22 +3835,21 @@ class SmartPipelineTest {
         assertTrue(defaults.canDeleteModel(com.voicebubble.openflow.settings.DesertAntModel.PUNCT))
         assertTrue(defaults.canDeleteModel(com.voicebubble.openflow.settings.DesertAntModel.GEMMA_4_E2B))
 
-        // Remote Voz + Remote Ear + OpenAI API active (even if Punct toggle was left ON):
-        // every local model (including Voz and bypassed Punct) is safely deletable.
-        val remoteAll = defaults.copy(
-            earEnabled = true,
-            punctEnabled = true,
-            gemmaEnabled = true,
-            llmProvider = com.voicebubble.openflow.settings.LlmProviderMode.OPENAI_API,
-            openAiBaseUrl = "https://api.openai.com/v1",
-            openAiModel = "gpt-4o-mini",
-            remoteVozEnabled = true,
-            remoteVozBaseUrl = "https://api.openai.com/v1",
-            remoteVozModel = "whisper-1",
-            remoteEarEnabled = true,
-            remoteEarUseSameEndpoint = true,
-            remoteEarModel = "ear"
-        )
+        // Transcription API (default local Ear OFF) + OpenAI LLM API active (even if Punct toggle was left ON):
+        // every local model (including Voz, Ear, and bypassed Punct) is safely deletable.
+        val remoteAll = defaults
+            .withSttEngine(com.voicebubble.openflow.settings.SttEngine.STT_API)
+            .copy(
+                earEnabled = true,
+                punctEnabled = true,
+                gemmaEnabled = true,
+                llmProvider = com.voicebubble.openflow.settings.LlmProviderMode.OPENAI_API,
+                openAiBaseUrl = "https://api.openai.com/v1",
+                openAiModel = "gpt-4o-mini",
+                sttApiBaseUrl = "https://api.openai.com/v1",
+                sttApiModel = "gpt-4o-mini-transcribe",
+                sttApiUseLocalEar = false
+            )
         assertTrue(remoteAll.hasAnyRemoteApiActive)
         assertFalse(remoteAll.isModelLocallyRequired(com.voicebubble.openflow.settings.DesertAntModel.VOZ))
         com.voicebubble.openflow.settings.DesertAntModel.entries.forEach { model ->

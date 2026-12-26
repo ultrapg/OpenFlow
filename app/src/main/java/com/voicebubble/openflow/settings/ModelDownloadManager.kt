@@ -1320,7 +1320,7 @@ object ModelDownloadManager {
      * Cancels all pending STT engine auto-enable entries (or all except [keepModel]) when switching engines.
      */
     fun cancelAllSttAutoEnables(keepModel: DesertAntModel? = null) {
-        val sttModels = SttEngine.entries.map { it.desertAntModel }.toSet()
+        val sttModels = SttEngine.entries.mapNotNull { it.desertAntModel }.toSet()
         val snapshotPending = synchronized(queueLock) {
             pendingAutoEnable.removeAll { it in sttModels && it != keepModel }
             if (keepModel != DesertAntModel.VOZ) targetVozVariant = null
@@ -1417,10 +1417,10 @@ object ModelDownloadManager {
                 model == DesertAntModel.VOZ && vozVariant != null ->
                     current.copy(vozVariant = vozVariant)
                 model == DesertAntModel.EAR ->
-                    if (current.activeSttEngine == SttEngine.CANARY_1B_V2) {
-                        current.copy(canaryAutoLanguage = true)
-                    } else {
-                        current.copy(earEnabled = true)
+                    when (current.activeSttEngine) {
+                        SttEngine.CANARY_1B_V2 -> current.copy(canaryAutoLanguage = true)
+                        SttEngine.STT_API -> current.copy(sttApiUseLocalEar = true)
+                        else -> current.copy(earEnabled = true)
                     }
                 model.isPunctuationModel -> {
                     val punctChoice = PunctuationModelChoice.fromDesertAntModel(model) ?: current.selectedPunctModel

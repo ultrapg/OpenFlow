@@ -585,7 +585,7 @@ class OpenAiCompatibleClientTest {
     }
 
     @Test
-    fun `audio URL resolution, WAV encoding, language normalization, and model discovery with audio models work`() {
+    fun `audio URL resolution, WAV encoding, broad language normalization, and STT model prioritization work`() {
         assertEquals(
             "http://192.168.1.50:8000/v1/audio/transcriptions",
             OpenAiCompatibleClient.resolveAudioTranscriptionsUrl("http://192.168.1.50:8000")
@@ -597,6 +597,14 @@ class OpenAiCompatibleClientTest {
         assertEquals(
             "https://host.example.com/custom/audio/transcriptions",
             OpenAiCompatibleClient.resolveAudioTranscriptionsUrl("https://host.example.com/custom/audio/transcriptions")
+        )
+        assertEquals(
+            "http://127.0.0.1:8080/inference",
+            OpenAiCompatibleClient.resolveAudioTranscriptionsUrl("http://127.0.0.1:8080/inference")
+        )
+        assertEquals(
+            "http://127.0.0.1:8080/v1/models",
+            OpenAiCompatibleClient.resolveModelsUrl("http://127.0.0.1:8080/inference")
         )
         assertEquals(
             "https://host.example.com/custom/models",
@@ -611,168 +619,157 @@ class OpenAiCompatibleClientTest {
         assertEquals("de", OpenAiCompatibleClient.normalizeLanguageCode("German"))
         assertEquals("en", OpenAiCompatibleClient.normalizeLanguageCode("en-US"))
         assertEquals("fr", OpenAiCompatibleClient.normalizeLanguageCode("fra"))
+        assertEquals("ja", OpenAiCompatibleClient.normalizeLanguageCode("ja"))
+        assertEquals("zh", OpenAiCompatibleClient.normalizeLanguageCode("zh"))
+        assertEquals("tr", OpenAiCompatibleClient.normalizeLanguageCode("tr"))
+        assertEquals(null, OpenAiCompatibleClient.normalizeLanguageCode("ja", allowedLanguages = Voz.supportedLanguages))
         assertEquals(null, OpenAiCompatibleClient.normalizeLanguageCode("auto"))
 
         val modelsJson = JSONObject().put(
             "data",
             JSONArray()
-                .put(JSONObject().put("id", "voz"))
-                .put(JSONObject().put("id", "ear"))
+                .put(JSONObject().put("id", "gpt-4o-mini"))
+                .put(JSONObject().put("id", "my-custom-endpoint"))
+                .put(JSONObject().put("id", "gpt-4o-mini-transcribe"))
+                .put(JSONObject().put("id", "voxtral-mini-latest"))
                 .put(JSONObject().put("id", "whisper-1"))
                 .put(JSONObject().put("id", "text-embedding-3-small"))
         ).toString()
         assertEquals(
-            listOf("ear", "voz"),
+            listOf("gpt-4o-mini", "gpt-4o-mini-transcribe", "my-custom-endpoint", "voxtral-mini-latest"),
             OpenAiCompatibleClient.parseModelIdsFromResponse(modelsJson, includeAudioModels = false)
         )
         assertEquals(
-            listOf("ear", "voz", "whisper-1"),
-            OpenAiCompatibleClient.parseModelIdsFromResponse(modelsJson, includeAudioModels = true)
+            listOf("gpt-4o-mini-transcribe", "voxtral-mini-latest", "whisper-1", "gpt-4o-mini", "my-custom-endpoint"),
+            OpenAiCompatibleClient.parseModelIdsFromResponse(
+                modelsJson,
+                includeAudioModels = true,
+                prioritizeAudioModels = true
+            )
         )
     }
 
     @Test
-    fun `remote Voz and remote Ear support two separate endpoints, WAV upload, word timestamps, and fallbacks`() = runBlocking {
-        val vozRequests = AtomicInteger(0)
-        var vozAuth: String? = null
-        var vozHasRiffHeader = false
-        var vozSawLanguageHint = false
-        var vozSawVocabPrompt = false
-        var rejectVerboseJsonOnce = true
-
-        val earRequests = AtomicInteger(0)
-        var earAuth: String? = null
-        var earModelSeen: String? = null
+    fun `universal STT API supports WAV upload, word timestamps, optional language hint, and 3-level fallback`() = runBlocking {
+        val sttRequests = AtomicInteger(0)
+        var sttAuth: String? = null
+        var sttHasRiffHeader = false
+        var sttSawLanguageHint = false
+        var sttSawNoLanguageHint = false
+        var sttSawVocabPrompt = false
+        val seenFormats = mutableListOf<String>()
 
         MiniHttpTestServer.binary { _, path, headers, bytes ->
             when (path) {
                 "/v1/audio/transcriptions" -> {
-                    vozAuth = headers["authorization"]
-                    val attempt = vozRequests.incrementAndGet()
+                    sttAuth = headers["authorization"]
+                    val attempt = sttRequests.incrementAndGet()
                     val bodyLatin = String(bytes, StandardCharsets.ISO_8859_1)
-                    vozHasRiffHeader = bodyLatin.contains("RIFF") && bodyLatin.contains("WAVEfmt ")
-                    vozSawLanguageHint = bodyLatin.contains("name=\"language\"\r\n\r\nde")
-                    vozSawVocabPrompt = bodyLatin.contains("OpenFlow")
+                    sttHasRiffHeader = bodyLatin.contains("RIFF") && bodyLatin.contains("WAVEfmt ")
+                    val hasLang = bodyLatin.contains("name=\"language\"\r\n\r\nde")
+                    if (hasLang) sttSawLanguageHint = true else sttSawNoLanguageHint = true
+                    sttSawVocabPrompt = bodyLatin.contains("OpenFlow")
+                    val fmt = when {
+                        bodyLatin.contains("verbose_json") -> "verbose_json"
+                        bodyLatin.contains("\"response_format\"\r\n\r\njson") -> "json"
+                        else -> "minimal"
+                    }
+                    seenFormats.add(fmt)
 
-                    if (rejectVerboseJsonOnce && attempt == 1 && bodyLatin.contains("verbose_json")) {
-                        400 to JSONObject()
-                            .put("error", JSONObject().put("message", "timestamp_granularities is not supported"))
-                            .toString()
-                    } else if (bodyLatin.contains("whisper-words")) {
-                        // Return nested segments[].words[] shape
-                        200 to JSONObject()
-                            .put("text", "Hallo OpenFlow.")
-                            .put("duration", 1.25)
-                            .put("language", "de")
-                            .put(
-                                "segments",
-                                JSONArray().put(
-                                    JSONObject().put(
-                                        "words",
-                                        JSONArray()
-                                            .put(JSONObject().put("word", "Hallo").put("start", 0.1).put("end", 0.5))
-                                            .put(JSONObject().put("word", "OpenFlow.").put("start", 0.55).put("end", 1.1))
+                    when {
+                        // Force 3-level fallback on the first transcription call
+                        attempt == 1 && fmt == "verbose_json" ->
+                            400 to JSONObject()
+                                .put("error", JSONObject().put("message", "timestamp_granularities is not supported"))
+                                .toString()
+                        attempt == 2 && fmt == "json" ->
+                            400 to JSONObject()
+                                .put("error", JSONObject().put("message", "unsupported response_format and prompt"))
+                                .toString()
+                        bodyLatin.contains("whisper-words") ->
+                            200 to JSONObject()
+                                .put("text", "Hallo OpenFlow.")
+                                .put("duration", 1.25)
+                                .put("language", "de")
+                                .put(
+                                    "segments",
+                                    JSONArray().put(
+                                        JSONObject().put(
+                                            "words",
+                                            JSONArray()
+                                                .put(JSONObject().put("word", "Hallo").put("start", 0.1).put("end", 0.5))
+                                                .put(JSONObject().put("word", "OpenFlow.").put("start", 0.55).put("end", 1.1))
+                                        )
                                     )
                                 )
-                            )
-                            .toString()
-                    } else {
-                        200 to JSONObject().put("text", "Guten Tag OpenFlow").toString()
+                                .toString()
+                        else ->
+                            200 to JSONObject().put("text", "Guten Tag OpenFlow").toString()
                     }
                 }
                 "/v1/models" -> {
                     200 to JSONObject().put(
                         "data",
                         JSONArray()
-                            .put(JSONObject().put("id", "voz"))
+                            .put(JSONObject().put("id", "gpt-4o-mini"))
                             .put(JSONObject().put("id", "whisper-large-v3"))
+                            .put(JSONObject().put("id", "voxtral-mini-latest"))
                     ).toString()
                 }
                 else -> 404 to "{}"
             }
-        }.use { vozServer ->
-            MiniHttpTestServer.binary { _, path, headers, bytes ->
-                if (path == "/v1/audio/transcriptions") {
-                    earAuth = headers["authorization"]
-                    earRequests.incrementAndGet()
-                    val bodyLatin = String(bytes, StandardCharsets.ISO_8859_1)
-                    earModelSeen = if (bodyLatin.contains("\r\n\r\near-v1\r\n")) "ear-v1" else "other"
-                    200 to JSONObject().put("language", "German").put("text", "").toString()
-                } else {
-                    404 to "{}"
-                }
-            }.use { earServer ->
-                val vozUrl = "http://127.0.0.1:${vozServer.port}/v1"
-                val earUrl = "http://127.0.0.1:${earServer.port}/v1"
+        }.use { sttServer ->
+            val sttUrl = "http://127.0.0.1:${sttServer.port}/v1"
 
-                // Fetch audio models keeps whisper-* model IDs
-                val audioModels = OpenAiCompatibleClient.fetchAvailableModels(
-                    baseUrl = vozUrl,
-                    apiKey = "voz-secret",
-                    includeAudioModels = true
-                )
-                assertTrue(audioModels.isSuccess)
-                assertEquals(listOf("voz", "whisper-large-v3"), audioModels.getOrThrow())
+            // Fetch audio models prioritizes STT models while keeping other models visible
+            val audioModels = OpenAiCompatibleClient.fetchAvailableModels(
+                baseUrl = sttUrl,
+                apiKey = "stt-secret",
+                includeAudioModels = true,
+                prioritizeAudioModels = true
+            )
+            assertTrue(audioModels.isSuccess)
+            assertEquals(listOf("voxtral-mini-latest", "whisper-large-v3", "gpt-4o-mini"), audioModels.getOrThrow())
 
-                // Remote Ear on Endpoint #2 identifies German
-                val samples = FloatArray(16_000) { i -> kotlin.math.sin(i * 0.05f) * 0.25f }
-                val earOutcome = OpenAiCompatibleClient.identifyLanguageRemote(
-                    samples = samples,
-                    baseUrl = earUrl,
-                    apiKey = "ear-secret",
-                    model = "ear-v1"
-                )
-                assertEquals("de", earOutcome.languageCode)
-                assertEquals("Bearer ear-secret", earAuth)
-                assertEquals("ear-v1", earModelSeen)
-                assertEquals(1, earRequests.get())
+            val samples = FloatArray(16_000) { i -> kotlin.math.sin(i * 0.05f) * 0.25f }
 
-                // Remote Voz on Endpoint #1 retries verbose_json HTTP 400 -> json cleanly
-                val vozFallbackOutcome = OpenAiCompatibleClient.transcribeAudioRemote(
-                    samples = samples,
-                    baseUrl = vozUrl,
-                    apiKey = "voz-secret",
-                    model = "voz",
-                    language = "de",
-                    customVocabulary = listOf("OpenFlow")
-                )
-                assertEquals("Bearer voz-secret", vozAuth)
-                assertEquals(2, vozRequests.get())
-                assertTrue(vozHasRiffHeader)
-                assertTrue(vozSawLanguageHint)
-                assertTrue(vozSawVocabPrompt)
-                assertEquals("Guten Tag OpenFlow", vozFallbackOutcome.transcription?.text)
-                assertTrue(Voz.supportedLanguages.contains(earOutcome.languageCode))
+            // 3-level fallback: verbose_json -> json -> minimal (no response_format/prompt)
+            val fallbackOutcome = OpenAiCompatibleClient.transcribeAudioRemote(
+                samples = samples,
+                baseUrl = sttUrl,
+                apiKey = "stt-secret",
+                model = "custom-asr",
+                language = "de",
+                customVocabulary = listOf("OpenFlow")
+            )
+            assertEquals("Bearer stt-secret", sttAuth)
+            assertEquals(listOf("verbose_json", "json", "minimal"), seenFormats)
+            assertTrue(sttHasRiffHeader)
+            assertTrue(sttSawLanguageHint)
+            assertTrue(sttSawVocabPrompt)
+            assertEquals("Guten Tag OpenFlow", fallbackOutcome.transcription?.text)
 
-                // Remote Voz nested segments[].words[] parsing + calibration clip smoke test
-                rejectVerboseJsonOnce = false
-                val vozWordsOutcome = OpenAiCompatibleClient.transcribeAudioRemote(
-                    samples = samples,
-                    baseUrl = vozUrl,
-                    apiKey = "voz-secret",
-                    model = "whisper-words",
-                    language = "de"
-                )
-                assertEquals("Hallo OpenFlow.", vozWordsOutcome.transcription?.text)
-                assertEquals(2, vozWordsOutcome.transcription?.words?.size)
-                assertEquals(1.25, vozWordsOutcome.transcription?.duration ?: 0.0, 1e-4)
+            // Auto-detect call omits language hint and parses nested segments[].words[]
+            val wordsOutcome = OpenAiCompatibleClient.transcribeAudioRemote(
+                samples = samples,
+                baseUrl = sttUrl,
+                apiKey = "stt-secret",
+                model = "whisper-words",
+                language = null
+            )
+            assertTrue(sttSawNoLanguageHint)
+            assertEquals("Hallo OpenFlow.", wordsOutcome.transcription?.text)
+            assertEquals(2, wordsOutcome.transcription?.words?.size)
+            assertEquals("de", wordsOutcome.detectedLanguage)
+            assertEquals(1.25, wordsOutcome.transcription?.duration ?: 0.0, 1e-4)
 
-                val testVozConn = OpenAiCompatibleClient.testAudioConnection(
-                    baseUrl = vozUrl,
-                    apiKey = "voz-secret",
-                    model = "voz",
-                    isEarMode = false
-                )
-                assertTrue(testVozConn.success)
-                val testEarConn = OpenAiCompatibleClient.testAudioConnection(
-                    baseUrl = earUrl,
-                    apiKey = "ear-secret",
-                    model = "ear-v1",
-                    isEarMode = true
-                )
-                assertTrue(testEarConn.success)
-                assertTrue(testEarConn.message.contains("lang=\"de\""))
-            }
+            val testConn = OpenAiCompatibleClient.testAudioConnection(
+                baseUrl = sttUrl,
+                apiKey = "stt-secret",
+                model = "whisper-words"
+            )
+            assertTrue(testConn.success)
+            assertTrue(testConn.message.contains("STT API connected"))
         }
     }
 }

@@ -85,9 +85,9 @@ class VozFastLoadTest {
         assertTrue(fp16.canDeleteVozVariant(VozVariant.ANT_INT8))
         assertFalse(fp16.canDeleteVozVariant(VozVariant.LITERT_FP16))
 
-        val remote = fp16.copy(remoteVozEnabled = true, remoteVozBaseUrl = "https://api.example.com/v1")
-        assertTrue(remote.canDeleteVozVariant(VozVariant.LITERT_FP16))
-        assertTrue(remote.canDeleteVozVariant(VozVariant.ANT_INT8))
+        val sttApi = fp16.withSttEngine(SttEngine.STT_API)
+        assertTrue(sttApi.canDeleteVozVariant(VozVariant.LITERT_FP16))
+        assertTrue(sttApi.canDeleteVozVariant(VozVariant.ANT_INT8))
     }
 
     @Test

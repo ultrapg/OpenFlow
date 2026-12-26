@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -363,8 +364,8 @@ internal fun ThinkingEffortDropdown(
 }
 
 /**
- * Shared OpenAI-compatible endpoint editor (presets, URL, API key, model ID + Fetch dropdown,
- * timeout selector, and Test Connection banner) used for Chat Completions as well as Remote Voz / Ear.
+ * Shared OpenAI-compatible endpoint editor (presets, URL, API key, type-in Model box + Fetch dropdown,
+ * timeout selector, and Test Connection banner) used for both Transcription API and Chat Completions.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -379,13 +380,10 @@ internal fun RemoteEndpointFieldsBlock(
     urlSupportingDefault: String,
     resolveEndpointPreview: (String) -> String,
     includeAudioModelsInFetch: Boolean,
+    prioritizeAudioModels: Boolean = false,
     timeoutOptions: List<Int>,
     testButtonLabel: String = "Test",
     testingButtonLabel: String = "Testing...",
-    showEndpointFields: Boolean = true,
-    effectiveBaseUrlForActions: String = baseUrl,
-    effectiveApiKeyForActions: String = apiKey,
-    effectiveTimeoutForActions: Int = timeoutSeconds,
     onFieldsCommit: (baseUrl: String, apiKey: String, model: String) -> Unit,
     onTimeoutChange: (Int) -> Unit,
     onTestConnection: suspend (baseUrl: String, apiKey: String, model: String, timeoutSeconds: Int) -> OpenAiConnectionTestResult,
@@ -426,14 +424,22 @@ internal fun RemoteEndpointFieldsBlock(
         onFieldsCommit(cleanUrl, cleanKey, cleanModel)
     }
 
-    val activeUrlForActions = if (showEndpointFields) urlDraft.trim() else effectiveBaseUrlForActions.trim()
-    val activeKeyForActions = if (showEndpointFields) apiKeyDraft.trim() else effectiveApiKeyForActions.trim()
-    val activeTimeoutForActions = if (showEndpointFields) timeoutSeconds else effectiveTimeoutForActions
+    val activeUrlForActions = urlDraft.trim()
+    val activeKeyForActions = apiKeyDraft.trim()
+    val activeTimeoutForActions = timeoutSeconds
     val urlValid = OpenAiCompatibleClient.isValidHttpUrl(activeUrlForActions)
-    val ownUrlValid = OpenAiCompatibleClient.isValidHttpUrl(urlDraft)
+    val ownUrlValid = urlValid
     val modelReady = modelDraft.trim().isNotEmpty()
     val resolvedUrlPreview = remember(urlDraft) {
         if (urlDraft.isBlank()) "" else resolveEndpointPreview(urlDraft)
+    }
+    val menuModels = remember(fetchedModels, modelDraft) {
+        val query = modelDraft.trim()
+        when {
+            fetchedModels.isEmpty() -> emptyList()
+            query.isEmpty() || fetchedModels.any { it.equals(query, ignoreCase = true) } -> fetchedModels
+            else -> fetchedModels.filter { it.contains(query, ignoreCase = true) }.ifEmpty { fetchedModels }
+        }
     }
 
     Surface(
@@ -445,124 +451,152 @@ internal fun RemoteEndpointFieldsBlock(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (showEndpointFields) {
-                Text(
-                    text = "Presets",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary
-                )
+            Text(
+                text = "Presets",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
 
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    presets.forEach { preset ->
-                        val isSelectedPreset = urlDraft.trim().trimEnd('/').equals(
-                            preset.baseUrl.trimEnd('/'),
-                            ignoreCase = true
-                        )
-                        FilterChip(
-                            selected = isSelectedPreset,
-                            onClick = {
-                                urlDraft = preset.baseUrl
-                                modelDraft = preset.defaultModel
-                                fetchedModels = emptyList()
-                                fetchError = null
-                                connectionResult = null
-                                onFieldsCommit(preset.baseUrl, apiKeyDraft.trim(), preset.defaultModel)
-                            },
-                            label = { Text(preset.label) }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                presets.forEach { preset ->
+                    val isSelectedPreset = urlDraft.trim().trimEnd('/').equals(
+                        preset.baseUrl.trimEnd('/'),
+                        ignoreCase = true
+                    )
+                    FilterChip(
+                        selected = isSelectedPreset,
+                        onClick = {
+                            urlDraft = preset.baseUrl
+                            modelDraft = preset.defaultModel
+                            fetchedModels = emptyList()
+                            fetchError = null
+                            connectionResult = null
+                            onFieldsCommit(preset.baseUrl, apiKeyDraft.trim(), preset.defaultModel)
+                        },
+                        label = { Text(preset.label) }
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = urlDraft,
+                onValueChange = {
+                    urlDraft = it
+                    fetchedModels = emptyList()
+                    connectionResult = null
+                },
+                label = { Text("Base URL") },
+                placeholder = { Text(urlPlaceholder) },
+                isError = urlDraft.isNotBlank() && !ownUrlValid,
+                supportingText = {
+                    Text(
+                        text = when {
+                            urlDraft.isBlank() -> urlSupportingDefault
+                            !ownUrlValid -> "Invalid URL"
+                            else -> "Endpoint: $resolvedUrlPreview"
+                        },
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = apiKeyDraft,
+                onValueChange = {
+                    apiKeyDraft = it
+                    fetchedModels = emptyList()
+                    connectionResult = null
+                },
+                label = { Text("API Key (optional)") },
+                placeholder = { Text("sk-...") },
+                visualTransformation = if (apiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
+                        Icon(
+                            imageVector = if (apiKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (apiKeyVisible) "Hide API Key" else "Show API Key"
                         )
                     }
-                }
-
-                OutlinedTextField(
-                    value = urlDraft,
-                    onValueChange = {
-                        urlDraft = it
-                        fetchedModels = emptyList()
-                        connectionResult = null
-                    },
-                    label = { Text("Base URL") },
-                    placeholder = { Text(urlPlaceholder) },
-                    isError = urlDraft.isNotBlank() && !ownUrlValid,
-                    supportingText = {
-                        Text(
-                            text = when {
-                                urlDraft.isBlank() -> urlSupportingDefault
-                                !ownUrlValid -> "Invalid URL"
-                                else -> "Endpoint: $resolvedUrlPreview"
-                            },
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = apiKeyDraft,
-                    onValueChange = {
-                        apiKeyDraft = it
-                        fetchedModels = emptyList()
-                        connectionResult = null
-                    },
-                    label = { Text("API Key (optional)") },
-                    placeholder = { Text("sk-...") },
-                    visualTransformation = if (apiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
-                            Icon(
-                                imageVector = if (apiKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = if (apiKeyVisible) "Hide API Key" else "Show API Key"
-                            )
-                        }
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else {
-                Text(
-                    text = if (urlValid) {
-                        "Uses Remote Voz endpoint"
-                    } else {
-                        "Set Remote Voz URL above"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (urlValid) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                )
-            }
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
-                    value = modelDraft,
-                    onValueChange = {
-                        modelDraft = it
-                        connectionResult = null
-                    },
-                    label = { Text("Model ID") },
-                    placeholder = { Text(modelPlaceholder) },
-                    trailingIcon = if (fetchedModels.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { showModelMenu = true }) {
-                                Icon(
-                                    imageVector = Icons.Default.ArrowDropDown,
-                                    contentDescription = "Choose fetched model"
-                                )
+                Box(modifier = Modifier.weight(1f)) {
+                    OutlinedTextField(
+                        value = modelDraft,
+                        onValueChange = {
+                            modelDraft = it
+                            connectionResult = null
+                        },
+                        label = { Text("Model") },
+                        placeholder = { Text(modelPlaceholder) },
+                        trailingIcon = if (fetchedModels.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { showModelMenu = !showModelMenu }) {
+                                    Icon(
+                                        imageVector = Icons.Default.ArrowDropDown,
+                                        contentDescription = "Choose fetched model"
+                                    )
+                                }
                             }
+                        } else {
+                            null
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    DropdownMenu(
+                        expanded = showModelMenu && menuModels.isNotEmpty(),
+                        onDismissRequest = { showModelMenu = false },
+                        modifier = Modifier.heightIn(max = 280.dp)
+                    ) {
+                        menuModels.take(200).forEach { candidateModel ->
+                            val isSelectedModel = candidateModel.equals(modelDraft.trim(), ignoreCase = true)
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = candidateModel,
+                                        fontWeight = if (isSelectedModel) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                trailingIcon = if (isSelectedModel) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Filled.CheckCircle,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    modelDraft = candidateModel
+                                    showModelMenu = false
+                                    connectionResult = null
+                                    onFieldsCommit(urlDraft.trim(), apiKeyDraft.trim(), candidateModel)
+                                }
+                            )
                         }
-                    } else {
-                        null
-                    },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
+                    }
+                }
 
                 Box(modifier = Modifier.padding(top = 6.dp)) {
                     OutlinedButton(
@@ -576,7 +610,8 @@ internal fun RemoteEndpointFieldsBlock(
                                     baseUrl = activeUrlForActions,
                                     apiKey = activeKeyForActions,
                                     timeoutSeconds = activeTimeoutForActions,
-                                    includeAudioModels = includeAudioModelsInFetch
+                                    includeAudioModels = includeAudioModelsInFetch,
+                                    prioritizeAudioModels = prioritizeAudioModels
                                 )
                                 isFetchingModels = false
                                 res.onSuccess { list ->
@@ -607,23 +642,6 @@ internal fun RemoteEndpointFieldsBlock(
                             Text("Fetch")
                         }
                     }
-
-                    DropdownMenu(
-                        expanded = showModelMenu && fetchedModels.isNotEmpty(),
-                        onDismissRequest = { showModelMenu = false }
-                    ) {
-                        fetchedModels.take(40).forEach { candidateModel ->
-                            DropdownMenuItem(
-                                text = { Text(candidateModel) },
-                                onClick = {
-                                    modelDraft = candidateModel
-                                    showModelMenu = false
-                                    connectionResult = null
-                                    onFieldsCommit(urlDraft.trim(), apiKeyDraft.trim(), candidateModel)
-                                }
-                            )
-                        }
-                    }
                 }
             }
 
@@ -635,31 +653,29 @@ internal fun RemoteEndpointFieldsBlock(
                 )
             }
 
-            if (showEndpointFields) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Timeout",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        timeoutOptions.forEach { seconds ->
-                            FilterChip(
-                                selected = timeoutSeconds == seconds,
-                                onClick = { onTimeoutChange(seconds) },
-                                label = {
-                                    Text(
-                                        text = "${seconds}s",
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            )
-                        }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Timeout",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    timeoutOptions.forEach { seconds ->
+                        FilterChip(
+                            selected = timeoutSeconds == seconds,
+                            onClick = { onTimeoutChange(seconds) },
+                            label = {
+                                Text(
+                                    text = "${seconds}s",
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        )
                     }
                 }
             }
@@ -757,205 +773,4 @@ internal data class OpenAiEndpointPresetCompat(
 
 internal fun List<com.voicebubble.openflow.core.speech.OpenAiEndpointPreset>.asCompat(): List<OpenAiEndpointPresetCompat> {
     return map { OpenAiEndpointPresetCompat(it.label, it.baseUrl, it.defaultModel) }
-}
-
-/**
- * Collapsible section rendered at the bottom of the Desert Ant Audio Models selector card
- * allowing users to run `Voz` (STT) and/or `Ear` (language ID) remotely via OpenAI-compatible
- * `/audio/transcriptions` endpoints (either sharing one endpoint or on two separate endpoints).
- */
-@Composable
-internal fun RemoteAudioModelsCollapsibleSection(
-    settings: ModelSettings,
-    onPersistSettings: (ModelSettings) -> Unit
-) {
-    val anyRemoteActive = settings.isRemoteVozActive || settings.isRemoteEarActive
-    val anySetupNeeded = !anyRemoteActive &&
-        (settings.remoteVozEnabled || (settings.earEnabled && settings.remoteEarEnabled))
-    var expanded by rememberSaveable { mutableStateOf(anySetupNeeded) }
-    LaunchedEffect(anySetupNeeded) {
-        if (anySetupNeeded) {
-            expanded = true
-        }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        HorizontalDivider()
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .clickable { expanded = !expanded }
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Cloud,
-                contentDescription = null,
-                tint = if (anyRemoteActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Remote Endpoint Settings",
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium
-                )
-                Text(
-                    text = "URL, API key & model",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = when {
-                    anyRemoteActive -> MaterialTheme.colorScheme.primaryContainer
-                    anySetupNeeded -> MaterialTheme.colorScheme.errorContainer
-                    else -> MaterialTheme.colorScheme.surface
-                }
-            ) {
-                Text(
-                    text = settings.remoteAudioSummaryLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Medium,
-                    color = when {
-                        anyRemoteActive -> MaterialTheme.colorScheme.onPrimaryContainer
-                        anySetupNeeded -> MaterialTheme.colorScheme.onErrorContainer
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-            Icon(
-                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = if (expanded) "Collapse" else "Expand",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        AnimatedVisibility(visible = expanded) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                val remoteEarVisible = settings.earEnabled && settings.remoteEarEnabled
-
-                if (settings.remoteVozEnabled) {
-                    Text(
-                        text = "Remote Voz Endpoint",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    key("remote_voz_endpoint") {
-                        RemoteEndpointFieldsBlock(
-                            baseUrl = settings.remoteVozBaseUrl,
-                            apiKey = settings.remoteVozApiKey,
-                            model = settings.remoteVozModel,
-                            timeoutSeconds = settings.remoteVozTimeoutSeconds,
-                            presets = OpenAiCompatibleClient.AUDIO_PRESETS.asCompat(),
-                            urlPlaceholder = "http://192.168.1.50:8000/v1",
-                            modelPlaceholder = OpenAiCompatibleClient.DEFAULT_REMOTE_VOZ_MODEL,
-                            urlSupportingDefault = "Base URL or endpoint path",
-                            resolveEndpointPreview = OpenAiCompatibleClient::resolveAudioTranscriptionsUrl,
-                            includeAudioModelsInFetch = true,
-                            timeoutOptions = listOf(10, 20, 30, 60),
-                            testButtonLabel = "Test",
-                            testingButtonLabel = "Testing...",
-                            onFieldsCommit = { url, key, model ->
-                                onPersistSettings(
-                                    settings.copy(
-                                        remoteVozBaseUrl = url,
-                                        remoteVozApiKey = key,
-                                        remoteVozModel = model
-                                    )
-                                )
-                            },
-                            onTimeoutChange = { seconds ->
-                                onPersistSettings(settings.copy(remoteVozTimeoutSeconds = seconds))
-                            },
-                            onTestConnection = { url, key, model, timeout ->
-                                OpenAiCompatibleClient.testAudioConnection(
-                                    baseUrl = url,
-                                    apiKey = key,
-                                    model = model,
-                                    isEarMode = false,
-                                    timeoutSeconds = timeout
-                                )
-                            },
-                            footerTip = null
-                        )
-                    }
-                }
-
-                if (settings.remoteVozEnabled && remoteEarVisible) {
-                    HorizontalDivider()
-                }
-
-                if (remoteEarVisible) {
-                    Text(
-                        text = "Remote Ear Endpoint",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    if (settings.remoteVozEnabled) {
-                        SettingToggleRow(
-                            title = "Use Voz endpoint",
-                            subtitle = null,
-                            checked = settings.remoteEarUseSameEndpoint,
-                            onCheckedChange = { same ->
-                                onPersistSettings(settings.copy(remoteEarUseSameEndpoint = same))
-                            }
-                        )
-                    }
-
-                    val shareWithVoz = settings.remoteVozEnabled && settings.remoteEarUseSameEndpoint
-                    key("remote_ear_endpoint") {
-                        RemoteEndpointFieldsBlock(
-                            baseUrl = settings.remoteEarBaseUrl,
-                            apiKey = settings.remoteEarApiKey,
-                            model = settings.remoteEarModel,
-                            timeoutSeconds = settings.remoteEarTimeoutSeconds,
-                            presets = OpenAiCompatibleClient.AUDIO_PRESETS.asCompat(),
-                            urlPlaceholder = "http://192.168.1.51:8000/v1",
-                            modelPlaceholder = OpenAiCompatibleClient.DEFAULT_REMOTE_EAR_MODEL,
-                            urlSupportingDefault = "Base URL or endpoint path",
-                            resolveEndpointPreview = OpenAiCompatibleClient::resolveAudioTranscriptionsUrl,
-                            includeAudioModelsInFetch = true,
-                            timeoutOptions = listOf(10, 20, 30, 60),
-                            testButtonLabel = "Test",
-                            testingButtonLabel = "Testing...",
-                            showEndpointFields = !shareWithVoz,
-                            effectiveBaseUrlForActions = settings.effectiveRemoteEarBaseUrl,
-                            effectiveApiKeyForActions = settings.effectiveRemoteEarApiKey,
-                            effectiveTimeoutForActions = settings.effectiveRemoteEarTimeoutSeconds,
-                            onFieldsCommit = { url, key, model ->
-                                onPersistSettings(
-                                    settings.copy(
-                                        remoteEarBaseUrl = url,
-                                        remoteEarApiKey = key,
-                                        remoteEarModel = model
-                                    )
-                                )
-                            },
-                            onTimeoutChange = { seconds ->
-                                onPersistSettings(settings.copy(remoteEarTimeoutSeconds = seconds))
-                            },
-                            onTestConnection = { url, key, model, timeout ->
-                                OpenAiCompatibleClient.testAudioConnection(
-                                    baseUrl = url,
-                                    apiKey = key,
-                                    model = model,
-                                    isEarMode = true,
-                                    timeoutSeconds = timeout
-                                )
-                            },
-                            footerTip = null
-                        )
-                    }
-                }
-            }
-        }
-    }
 }

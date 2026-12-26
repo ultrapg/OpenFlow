@@ -235,9 +235,12 @@ class StreamingDictationSession(
             return false
         }
         val activeSnap = pipeline.currentSettings()
-        return activeSnap.activeSttEngine == SttEngine.VOZ_EAR &&
+        return (activeSnap.activeSttEngine == SttEngine.VOZ_EAR &&
             activeSnap.earEnabled &&
-            pipeline.isVozReady
+            pipeline.isVozReady) ||
+            (activeSnap.activeSttEngine == SttEngine.STT_API &&
+                activeSnap.sttApiUseLocalEar &&
+                activeSnap.isSttApiConfigured)
     }
 
     /**
