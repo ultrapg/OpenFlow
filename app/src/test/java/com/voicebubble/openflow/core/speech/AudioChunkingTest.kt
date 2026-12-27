@@ -237,31 +237,24 @@ class AudioChunkingTest {
 
         val off = d.copy(chunkingEnabled = false)
         assertFalse("live transcription needs chunking", off.liveActive)
-        assertEquals("one piece up to the 60 s safety ceiling", 60 * sr, off.effectiveMaxChunkSamples)
+        assertEquals("single pass disables automatic chunk ceiling", Int.MAX_VALUE, off.effectiveMaxChunkSamples)
+        assertEquals("single pass disables offline min chunk split", Int.MAX_VALUE, off.effectiveOfflineMinChunkSamples)
         assertEquals(18 * sr, off.maxChunkSamples)
         assertEquals(18 * sr, d.effectiveMaxChunkSamples)
     }
 
     @Test
-    fun `disabled chunking keeps a 45 second dictation in one piece but still splits past the safety ceiling`() {
+    fun `disabled chunking keeps even a 10 minute dictation in a single unchunked pass`() {
         val off = DictationChunkSettings(chunkingEnabled = false).sanitized()
-        val clip45 = FloatArray(45 * sr) { speech }
-        val one = splitAudioIntoSmartChunks(
-            samples = clip45,
+        val clip600 = FloatArray(600 * sr) { speech }
+        val ranges = computeSmartChunkRanges(
+            samples = clip600,
             maxChunkSamples = off.effectiveMaxChunkSamples,
             minChunkSamples = off.effectiveOfflineMinChunkSamples
         )
-        assertEquals(1, one.size)
-
-        val clip90 = FloatArray(90 * sr) { speech }
-        val split = splitAudioIntoSmartChunks(
-            samples = clip90,
-            maxChunkSamples = off.effectiveMaxChunkSamples,
-            minChunkSamples = off.effectiveOfflineMinChunkSamples
-        )
-        assertTrue(split.size >= 2)
-        assertEquals(clip90.size, split.sumOf { it.size })
-        assertTrue(split.all { it.size <= off.effectiveMaxChunkSamples })
+        assertEquals(1, ranges.size)
+        assertEquals(0, ranges[0].start)
+        assertEquals(clip600.size, ranges[0].endExclusive)
     }
 
     @Test

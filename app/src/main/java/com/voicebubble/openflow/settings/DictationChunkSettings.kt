@@ -11,7 +11,7 @@ import android.content.Context
 data class DictationChunkSettings(
     /**
      * Master switch. When on, long audio is split at natural pauses (offline auto-chunking and, if enabled,
-     * live transcription). When off, audio is processed in one piece (see [HARD_MAX_CHUNK_SECONDS]).
+     * live transcription). When off, audio is processed in a single pass with no automatic splitting.
      */
     val chunkingEnabled: Boolean = DEFAULT_CHUNKING_ENABLED,
     /** Transcribe finished chunks while the user is still recording (pause-triggered). Needs [chunkingEnabled]. */
@@ -37,15 +37,16 @@ data class DictationChunkSettings(
     val liveActive: Boolean get() = chunkingEnabled && liveTranscriptionEnabled
 
     /**
-     * Longest chunk the offline chunker may produce. With chunking off this is only the safety ceiling
-     * [HARD_MAX_CHUNK_SECONDS] that protects the native models from multi-minute single inputs.
+     * Longest chunk the offline chunker may produce. With chunking off, automatic splitting is disabled
+     * completely so recordings are sent in a single pass.
      */
     val effectiveMaxChunkSamples: Int
-        get() = if (chunkingEnabled) maxChunkSamples else (HARD_MAX_CHUNK_SECONDS * SAMPLE_RATE).toInt()
+        get() = if (chunkingEnabled) maxChunkSamples else Int.MAX_VALUE
 
     /** Offline auto-chunking never cuts before ~55% of the max length (20 s max -> 11 s min). */
     val offlineMinChunkSamples: Int get() = (maxChunkSamples * OFFLINE_MIN_RATIO).toInt()
-    val effectiveOfflineMinChunkSamples: Int get() = (effectiveMaxChunkSamples * OFFLINE_MIN_RATIO).toInt()
+    val effectiveOfflineMinChunkSamples: Int
+        get() = if (chunkingEnabled) offlineMinChunkSamples else Int.MAX_VALUE
 
     fun sanitized(): DictationChunkSettings {
         val max = if (maxChunkSeconds.isFinite()) maxChunkSeconds.coerceIn(MIN_MAX_CHUNK_SECONDS, MAX_MAX_CHUNK_SECONDS) else DEFAULT_MAX_CHUNK_SECONDS
@@ -123,9 +124,6 @@ data class DictationChunkSettings(
         const val MAX_MAX_CHUNK_SECONDS = 30f
         const val MIN_SILENCE_THRESHOLD = 0.002f
         const val MAX_SILENCE_THRESHOLD = 0.03f
-
-        /** Safety ceiling for a single input when chunking is switched off. */
-        const val HARD_MAX_CHUNK_SECONDS = 60f
 
         /**
          * One-time migration: users who never touched the pause / chunk-length sliders (their stored values

@@ -3664,7 +3664,7 @@ class SmartPipelineTest {
 
     @Test
     fun `OpenAI API uses provider-neutral cloud-optimized prompts and accurately marks Punct as bypassed`() {
-        val localBiasTags = listOf("Gemma", "Qwen", "Granite", "LiteRT-LM", "Voz", "NPU", "OpenFlow")
+        val localBiasTags = listOf("Gemma", "Qwen", "Granite", "LiteRT-LM", "Voz", "NPU")
         for (preset in com.voicebubble.openflow.settings.GemmaPromptPreset.entries) {
             val apiTask = preset.promptForProvider(
                 provider = com.voicebubble.openflow.settings.LlmProviderMode.OPENAI_API,
@@ -3680,6 +3680,12 @@ class SmartPipelineTest {
             }
         }
 
+        val cloudDefault = com.voicebubble.openflow.settings.GemmaPromptPreset.CLOUD_DEFAULT_SYSTEM_PROMPT
+        assertEquals(
+            cloudDefault,
+            com.voicebubble.openflow.settings.GemmaPromptPreset.CLEAN_AND_POLISH.cloudSystemPrompt
+        )
+
         val apiSystemInstruction = com.voicebubble.openflow.core.speech.GemmaTextProcessor.buildSystemInstruction(
             preset = com.voicebubble.openflow.settings.GemmaPromptPreset.CLEAN_AND_POLISH,
             customVocabulary = listOf("Bifrost", "PostgreSQL"),
@@ -3690,13 +3696,52 @@ class SmartPipelineTest {
         assertFalse(apiSystemInstruction.contains("Gemma", ignoreCase = true))
         assertFalse(apiSystemInstruction.contains("on-device", ignoreCase = true))
         assertFalse(Regex("\\bNPU\\b", RegexOption.IGNORE_CASE).containsMatchIn(apiSystemInstruction))
-        assertFalse(apiSystemInstruction.contains("OpenFlow", ignoreCase = true))
         assertFalse(apiSystemInstruction.contains("under 35 words", ignoreCase = true))
-        assertTrue(apiSystemInstruction.contains("clause-level backtracks"))
-        assertTrue(apiSystemInstruction.contains("paragraph breaks"))
-        assertTrue(apiSystemInstruction.contains("phonetically close"))
+        assertFalse(apiSystemInstruction.contains("You are a precision speech-to-text dictation editor"))
+        assertFalse(apiSystemInstruction.contains("REFERENCE EXAMPLES:"))
+        assertTrue(apiSystemInstruction.startsWith(cloudDefault))
+        assertTrue(apiSystemInstruction.contains("You are OpenFlow's dictation formatting engine."))
+        assertTrue(apiSystemInstruction.contains("CORE PRINCIPLES"))
+        assertTrue(apiSystemInstruction.contains("1. INTENT AND SELF-CORRECTIONS"))
+        assertTrue(apiSystemInstruction.contains("2. SPEECH CLEANUP"))
+        assertTrue(apiSystemInstruction.contains("3. STYLE AND LANGUAGE"))
+        assertTrue(apiSystemInstruction.contains("4. STRUCTURE AND LAYOUT"))
+        assertTrue(apiSystemInstruction.contains("5. NUMBERS AND TECHNICAL NOTATION"))
+        assertTrue(apiSystemInstruction.contains("6. OUTPUT CONTRACT"))
+        assertTrue(apiSystemInstruction.contains("When in doubt, prioritize faithful preservation over aggressive rewriting."))
+        assertTrue(apiSystemInstruction.contains("<transcript>"))
         assertTrue(apiSystemInstruction.contains("Bifrost, PostgreSQL"))
         assertTrue(apiSystemInstruction.contains("Keep any internal reasoning silent"))
+
+        val emailApiInstruction = com.voicebubble.openflow.core.speech.GemmaTextProcessor.buildSystemInstruction(
+            preset = com.voicebubble.openflow.settings.GemmaPromptPreset.PROFESSIONAL_MESSAGE,
+            disableThinking = true,
+            llmChoice = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B,
+            llmProvider = com.voicebubble.openflow.settings.LlmProviderMode.OPENAI_API
+        )
+        assertTrue(emailApiInstruction.startsWith(cloudDefault))
+        assertTrue(emailApiInstruction.contains("STYLE FOCUS (EMAIL & WORK)"))
+        assertTrue(emailApiInstruction.contains(com.voicebubble.openflow.settings.GemmaPromptPreset.PROFESSIONAL_MESSAGE.cloudSystemPrompt))
+        assertFalse(emailApiInstruction.contains("Keep any internal reasoning silent"))
+
+        val customApiInstruction = com.voicebubble.openflow.core.speech.GemmaTextProcessor.buildSystemInstruction(
+            preset = com.voicebubble.openflow.settings.GemmaPromptPreset.CUSTOM,
+            customPrompt = "  Format as concise release notes.  ",
+            disableThinking = true,
+            llmChoice = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B,
+            llmProvider = com.voicebubble.openflow.settings.LlmProviderMode.OPENAI_API
+        )
+        assertTrue(customApiInstruction.startsWith("Format as concise release notes."))
+        assertFalse(customApiInstruction.contains("You are OpenFlow's dictation formatting engine."))
+
+        val blankCustomApiInstruction = com.voicebubble.openflow.core.speech.GemmaTextProcessor.buildSystemInstruction(
+            preset = com.voicebubble.openflow.settings.GemmaPromptPreset.CUSTOM,
+            customPrompt = "   ",
+            disableThinking = true,
+            llmChoice = com.voicebubble.openflow.settings.LlmModelChoice.GEMMA_4_E2B,
+            llmProvider = com.voicebubble.openflow.settings.LlmProviderMode.OPENAI_API
+        )
+        assertTrue(blankCustomApiInstruction.startsWith(cloudDefault))
 
         val punctWithOpenAiApi = ModelSettings(
             punctEnabled = true,
@@ -3708,7 +3753,7 @@ class SmartPipelineTest {
         assertTrue(punctWithOpenAiApi.isAiPostProcessingActive)
         assertFalse(punctWithOpenAiApi.isPunctEffectivelyActive)
         assertEquals(
-            com.voicebubble.openflow.settings.GemmaPromptPreset.CLEAN_AND_POLISH.cloudSystemPrompt,
+            cloudDefault,
             punctWithOpenAiApi.resolvedGemmaTaskInstruction()
         )
 

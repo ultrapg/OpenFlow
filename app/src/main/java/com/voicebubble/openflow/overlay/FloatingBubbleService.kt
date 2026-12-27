@@ -131,8 +131,8 @@ class FloatingBubbleService : LifecycleService(), ViewModelStoreOwner, SavedStat
         private const val CHANNEL_ID = "bubble_service_channel_min"
         private const val NOTIFICATION_ID = 1001
         private const val REQUEST_CODE_RESTORE_NOTIFICATION = 1002
-        private const val DICTATION_WAKE_LOCK_LEASE_MS = 15 * 60 * 1000L
-        private const val SCREEN_WAKE_LOCK_LEASE_MS = 15 * 60 * 1000L
+        private const val DICTATION_WAKE_LOCK_LEASE_MS = 35 * 60 * 1000L
+        private const val SCREEN_WAKE_LOCK_LEASE_MS = 35 * 60 * 1000L
         private const val SCREEN_WAKE_LOCK_REFRESH_INTERVAL_MS = 60_000L
 
         private val SPACE_BEFORE_PUNCT_REGEX = Regex(" +([.,!?:;%€])")

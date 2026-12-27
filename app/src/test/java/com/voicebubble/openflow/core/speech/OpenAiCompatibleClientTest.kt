@@ -336,6 +336,9 @@ class OpenAiCompatibleClientTest {
             assertFalse(outcome.text.contains("<think>"))
             assertFalse(outcome.text.contains("Sure, here is"))
             assertEquals("gpt-4o-mini", lastRequestJson?.getString("model"))
+            val sentSystemMessage = lastRequestJson!!.getJSONArray("messages").getJSONObject(0)
+            assertEquals("system", sentSystemMessage.getString("role"))
+            assertTrue(sentSystemMessage.getString("content").startsWith(GemmaPromptPreset.CLOUD_DEFAULT_SYSTEM_PROMPT))
 
             // 3b. Unspoken hallucinated answer to a dictated question is rejected cleanly
             val questionInput = "um why is the database timing out every afternoon"
@@ -771,5 +774,14 @@ class OpenAiCompatibleClientTest {
             assertTrue(testConn.success)
             assertTrue(testConn.message.contains("STT API connected"))
         }
+    }
+
+    @Test
+    fun `computeEffectiveAudioTimeoutMs honors short clip settings and scales for long single-pass recordings`() {
+        val sr = OpenAiCompatibleClient.AUDIO_SAMPLE_RATE_HZ
+        assertEquals(10_000, OpenAiCompatibleClient.computeEffectiveAudioTimeoutMs(30 * sr, 10))
+        assertEquals(30_000, OpenAiCompatibleClient.computeEffectiveAudioTimeoutMs(60 * sr, 30))
+        assertEquals(230_000, OpenAiCompatibleClient.computeEffectiveAudioTimeoutMs(600 * sr, 30))
+        assertEquals(300_000, OpenAiCompatibleClient.computeEffectiveAudioTimeoutMs(1800 * sr, 30))
     }
 }

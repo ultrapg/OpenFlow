@@ -146,7 +146,7 @@ fun DictationChunkingSettingsSection(
                 if (!settings.liveTranscriptionEnabled) {
                     ChunkSwitchRow(
                         title = "Split at pauses",
-                        subtitle = null,
+                        subtitle = if (!settings.chunkingEnabled) "Single pass (no auto-splitting)" else null,
                         checked = settings.chunkingEnabled,
                         onCheckedChange = { apply(settings.copy(chunkingEnabled = it), persist = true) }
                     )
@@ -175,7 +175,7 @@ fun DictationChunkingSettingsSection(
                 ChunkSwitchRow(
                     title = "Audio chunking",
                     subtitle = if (!settings.chunkingEnabled) {
-                        "Single pass (auto-splits >60s)"
+                        "Single pass (no auto-splitting)"
                     } else {
                         null
                     },

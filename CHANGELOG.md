@@ -2,6 +2,12 @@
 
 All notable changes to the **OpenFlow** project are documented in this file.
 
+## [2.62.1] - 2026-12-27
+
+### Changed
+- **Cloud AI Formatting System Prompt (`ModelSettings`, `GemmaTextProcessor`):** Replaced the default OpenAI-compatible Cloud API system prompt (`GemmaPromptPreset.CLOUD_DEFAULT_SYSTEM_PROMPT` / `Auto-Edit`) with OpenFlow's new structured dictation formatting engine prompt (covering core principles, semantic self-corrections, speech cleanup, style/language fidelity, structure & layout commands, numbers & technical notation, and strict output contract), removing redundant wrapper headers and reference examples while keeping compact runtime context (`<transcript>` tags, detected language, app/cursor hints, custom vocabulary, and silent reasoning instructions when reasoning is enabled) and preserving non-default style overrides and Custom prompts.
+- **Truly Single-Pass Transcription (`DictationChunkSettings`, `SmartPipeline`, `AudioRecordingController`, `OpenAiCompatibleClient`, `FloatingBubbleService`, `TextInjectionAccessibilityService`, `DictationChunkingSettingsSection`):** Removed the `60 s` auto-split ceiling (`HARD_MAX_CHUNK_SECONDS`) and low-memory/Redux chunk overrides whenever **Audio chunking** is turned OFF, raised the microphone capture buffer ceiling from `5 min` to `30 min` (dynamically bounded by JVM heap headroom), raised dictation wake-lock and pinned accessibility-node lifetimes to `35 min`, and switched remote STT multipart uploads to zero-copy fixed-length streaming with automatic read-timeout scaling for multi-minute single-pass clips (e.g., `10+ min`).
+
 ## [2.62.0] - 2026-12-26
 
 ### Added & Changed

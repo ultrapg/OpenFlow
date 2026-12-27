@@ -3190,37 +3190,40 @@ class SmartPipeline(
                 )
 
                 val dynamicStageRelease = shouldStageAuxiliaryModelsDynamically(activeSettings, initialMem)
-                // User-configurable chunk limit (default 18 s). With chunking switched off only the 60 s safety
-                // ceiling applies; low-memory devices are always additionally capped to protect the native models.
+                // User-configurable chunk limit (default 18 s). With chunking switched off, skip automatic
+                // splitting (and low-memory/Redux chunk clamps) so the full recording runs in one pass.
                 val chunkSettings = DictationChunkSettings.load(appContext)
-                val maxChunkSamples = when {
-                    initialMem.isAnyMemoryTight ||
-                        (activeSettings.parakeetReduxModeEnabled && initialMem.systemTotalMb <= 4_500L) ->
-                        min(chunkSettings.effectiveMaxChunkSamples, LOW_MEM_MAX_CHUNK_SAMPLES)
-                    activeSettings.parakeetReduxModeEnabled ->
-                        min(chunkSettings.effectiveMaxChunkSamples, DEFAULT_MAX_CHUNK_SAMPLES)
-                    else ->
-                        chunkSettings.effectiveMaxChunkSamples
-                }
-                val minChunkSamples = if (initialMem.isAnyMemoryTight) {
-                    min(chunkSettings.effectiveOfflineMinChunkSamples, LOW_MEM_MIN_CHUNK_SAMPLES)
+                val chunkRanges = if (!chunkSettings.chunkingEnabled) {
+                    listOf(ChunkSliceRange(0, initialTrimmed.size))
                 } else {
-                    chunkSettings.effectiveOfflineMinChunkSamples
+                    val maxChunkSamples = when {
+                        initialMem.isAnyMemoryTight ||
+                            (activeSettings.parakeetReduxModeEnabled && initialMem.systemTotalMb <= 4_500L) ->
+                            min(chunkSettings.effectiveMaxChunkSamples, LOW_MEM_MAX_CHUNK_SAMPLES)
+                        activeSettings.parakeetReduxModeEnabled ->
+                            min(chunkSettings.effectiveMaxChunkSamples, DEFAULT_MAX_CHUNK_SAMPLES)
+                        else ->
+                            chunkSettings.effectiveMaxChunkSamples
+                    }
+                    val minChunkSamples = if (initialMem.isAnyMemoryTight) {
+                        min(chunkSettings.effectiveOfflineMinChunkSamples, LOW_MEM_MIN_CHUNK_SAMPLES)
+                    } else {
+                        chunkSettings.effectiveOfflineMinChunkSamples
+                    }
+                    computeSmartChunkRanges(
+                        samples = initialTrimmed,
+                        maxChunkSamples = maxChunkSamples,
+                        minChunkSamples = minChunkSamples,
+                        silenceThreshold = chunkSettings.silenceThreshold,
+                        overlapSamplesOnValleyCut = FORCED_CUT_OVERLAP_SAMPLES
+                    )
                 }
-
-                val chunkRanges = computeSmartChunkRanges(
-                    samples = initialTrimmed,
-                    maxChunkSamples = maxChunkSamples,
-                    minChunkSamples = minChunkSamples,
-                    silenceThreshold = chunkSettings.silenceThreshold,
-                    overlapSamplesOnValleyCut = FORCED_CUT_OVERLAP_SAMPLES
-                )
                 val totalChunks = chunkRanges.size
 
                 DebugLogManager.logInfo(
                     TAG,
                     "transcribe() start • raw=${samples.size}, trimmed=${initialTrimmed.size} (${audioDurationMs}ms), " +
-                        "chunks=$totalChunks, criticalStaging=$dynamicStageRelease, " +
+                        "chunking=${chunkSettings.chunkingEnabled}, chunks=$totalChunks, criticalStaging=$dynamicStageRelease, " +
                         "jvmFree=${initialMem.jvmFreeHeadroomMb}MB, sysAvail=${initialMem.systemAvailMb}MB",
                     includeMemory = true
                 )

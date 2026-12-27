@@ -39,8 +39,8 @@ android {
         applicationId = "com.voicebubble.openflow"
         minSdk = 26
         targetSdk = 35
-        versionCode = 106
-        versionName = "2.62.0"
+        versionCode = 107
+        versionName = "2.62.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

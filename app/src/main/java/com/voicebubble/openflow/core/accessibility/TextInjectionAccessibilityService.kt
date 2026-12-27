@@ -55,7 +55,7 @@ class TextInjectionAccessibilityService : AccessibilityService() {
         private const val TAG = "TextInjectionA11y"
         private const val MAX_DRILL_NODES = 192
         private const val MAX_BFS_NODES = 320
-        private const val MAX_PINNED_NODE_AGE_MS = 10 * 60_000L
+        private const val MAX_PINNED_NODE_AGE_MS = 35 * 60_000L
 
         private val NO_SPACE_AFTER_CHARS = charArrayOf(
             '(', '[', '{', '"', '“', '‘', '/', '@', '#', '$', '-', '–', '—', '\n', '\r', '\t'

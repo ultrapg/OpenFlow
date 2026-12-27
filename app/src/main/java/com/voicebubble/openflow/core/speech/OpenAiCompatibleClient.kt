@@ -962,6 +962,19 @@ object OpenAiCompatibleClient {
         }
     }
 
+    internal fun computeEffectiveAudioTimeoutMs(
+        sampleCount: Int,
+        configuredTimeoutSeconds: Int
+    ): Int {
+        val audioSeconds = sampleCount.coerceAtLeast(0) / AUDIO_SAMPLE_RATE_HZ
+        val longClipFloorSeconds = if (audioSeconds > 60) {
+            (30 + audioSeconds / 3).coerceAtMost(300)
+        } else {
+            0
+        }
+        return maxOf(configuredTimeoutSeconds.coerceIn(5, 300), longClipFloorSeconds) * 1_000
+    }
+
     /**
      * Transcribes 16 kHz mono audio on any OpenAI-compatible transcription endpoint.
      */
@@ -991,7 +1004,7 @@ object OpenAiCompatibleClient {
             )
         }
         val urlString = resolveAudioTranscriptionsUrl(baseUrl)
-        val timeoutMs = timeoutSeconds.coerceIn(5, 120) * 1_000
+        val timeoutMs = computeEffectiveAudioTimeoutMs(samples.size, timeoutSeconds)
         val wavBytes = encodePcm16Wav(samples)
         val promptHint = customVocabulary
             .asSequence()
@@ -1244,16 +1257,18 @@ object OpenAiCompatibleClient {
 
         suspend fun sendFields(fields: List<Pair<String, String>>): HttpResult {
             val boundary = "----OpenFlowBoundary${UUID.randomUUID().toString().replace("-", "")}"
-            val body = buildMultipartBody(
+            val headerBytes = buildMultipartHeaderBytes(
                 boundary = boundary,
-                fields = fields,
-                fileBytes = wavBytes
+                fields = fields
             )
-            return executeBinaryHttpPost(
+            val footerBytes = "\r\n--$boundary--\r\n".toByteArray(StandardCharsets.UTF_8)
+            return executeMultipartHttpPost(
                 urlString = urlString,
                 apiKey = apiKey,
                 contentType = "multipart/form-data; boundary=$boundary",
-                bodyBytes = body,
+                headerBytes = headerBytes,
+                fileBytes = wavBytes,
+                footerBytes = footerBytes,
                 connectTimeoutMs = minOf(timeoutMs, 10_000),
                 readTimeoutMs = timeoutMs
             )
@@ -1271,15 +1286,14 @@ object OpenAiCompatibleClient {
         return response
     }
 
-    private fun buildMultipartBody(
+    private fun buildMultipartHeaderBytes(
         boundary: String,
         fields: List<Pair<String, String>>,
         fileFieldName: String = "file",
         fileName: String = "audio.wav",
-        fileContentType: String = "audio/wav",
-        fileBytes: ByteArray
+        fileContentType: String = "audio/wav"
     ): ByteArray {
-        val out = ByteArrayOutputStream(fileBytes.size + 1024)
+        val out = ByteArrayOutputStream(1024)
         for ((name, value) in fields) {
             out.write("--$boundary\r\n".toByteArray(StandardCharsets.UTF_8))
             out.write("Content-Disposition: form-data; name=\"$name\"\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
@@ -1292,8 +1306,6 @@ object OpenAiCompatibleClient {
                 .toByteArray(StandardCharsets.UTF_8)
         )
         out.write("Content-Type: $fileContentType\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
-        out.write(fileBytes)
-        out.write("\r\n--$boundary--\r\n".toByteArray(StandardCharsets.UTF_8))
         return out.toByteArray()
     }
 
@@ -1316,22 +1328,60 @@ object OpenAiCompatibleClient {
         readTimeoutMs = readTimeoutMs
     )
 
-    private suspend fun executeBinaryHttpPost(
+    private suspend fun executeMultipartHttpPost(
         urlString: String,
         apiKey: String,
         contentType: String,
-        bodyBytes: ByteArray,
+        headerBytes: ByteArray,
+        fileBytes: ByteArray,
+        footerBytes: ByteArray,
         connectTimeoutMs: Int,
         readTimeoutMs: Int
-    ): HttpResult = executeRawHttpRequest(
-        urlString = urlString,
-        method = "POST",
-        apiKey = apiKey,
-        contentType = contentType,
-        bodyBytes = bodyBytes,
-        connectTimeoutMs = connectTimeoutMs,
-        readTimeoutMs = readTimeoutMs
-    )
+    ): HttpResult = suspendCancellableCoroutine { cont ->
+        val totalLength = headerBytes.size.toLong() + fileBytes.size.toLong() + footerBytes.size.toLong()
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            useCaches = false
+            doOutput = true
+            setFixedLengthStreamingMode(totalLength)
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Content-Type", contentType)
+            if (apiKey.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+            }
+        }
+        cont.invokeOnCancellation {
+            runCatching { conn.disconnect() }
+        }
+        try {
+            conn.outputStream.use { os ->
+                os.write(headerBytes)
+                var offset = 0
+                val chunkBytes = 64 * 1024
+                while (offset < fileBytes.size) {
+                    val count = minOf(chunkBytes, fileBytes.size - offset)
+                    os.write(fileBytes, offset, count)
+                    offset += count
+                }
+                os.write(footerBytes)
+                os.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val responseText = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (cont.isActive) {
+                cont.resume(HttpResult(code, responseText))
+            }
+        } catch (t: Throwable) {
+            if (cont.isActive) {
+                cont.resumeWith(Result.failure(t))
+            }
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+    }
 
     private suspend fun executeRawHttpRequest(
         urlString: String,

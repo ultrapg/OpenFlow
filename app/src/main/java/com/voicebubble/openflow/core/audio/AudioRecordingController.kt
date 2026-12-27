@@ -43,8 +43,8 @@ class AudioRecordingController {
         private const val RECENT_SPEECH_RMS_THRESHOLD = 0.0030f
         // Initial capacity: 15 seconds (240,000 floats = ~960 KB) — avoids repeated small allocations
         private const val INITIAL_CAPACITY_SAMPLES = SAMPLE_RATE * 15
-        // Hard safety ceiling: 5 minutes at 16 kHz (4,800,000 floats = ~19.2 MB) to prevent unbounded RAM growth
-        private const val MAX_RECORDING_SAMPLES = SAMPLE_RATE * 300
+        // Hard safety ceiling: 30 minutes at 16 kHz (28,800,000 floats, dynamically bounded by JVM heap headroom)
+        private const val MAX_RECORDING_SAMPLES = SAMPLE_RATE * 1_800
 
         /**
          * Returns `true` if the trailing [windowSamples] of [samples] (up to [size]) still contain
@@ -368,10 +368,11 @@ class AudioRecordingController {
             if (toCopy > 0) {
                 val requiredSize = pcmSize + toCopy
                 val targetBuf = if (requiredSize > currentBuf.size) {
-                    // Grow by +20s up to MAX_RECORDING_SAMPLES, checking JVM heap headroom first to avoid 2x copyOf OOM spikes
+                    // Grow by +20s initially (+60s past 2 min) up to MAX_RECORDING_SAMPLES, checking JVM heap headroom first to avoid 2x copyOf OOM spikes
+                    val growStepSamples = if (currentBuf.size >= SAMPLE_RATE * 120) SAMPLE_RATE * 60 else SAMPLE_RATE * 20
                     val desiredCapacity = min(
                         MAX_RECORDING_SAMPLES,
-                        maxOf(requiredSize, currentBuf.size + (SAMPLE_RATE * 20))
+                        maxOf(requiredSize, currentBuf.size + growStepSamples)
                     )
                     val freeBytes = jvmFreeHeadroomBytes()
                     val neededBytes = desiredCapacity.toLong() * 4L + (20L * 1024L * 1024L)
